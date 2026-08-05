@@ -1,0 +1,87 @@
+{
+  "schemaVersion": 1,
+  "capturedAt": "2026-08-05T19:00:00Z",
+  "source": {
+    "repository": "git@github.com:t54-labs/commons.git",
+    "productCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+    "tree": "87813522bede15d292f1fddef8b2377539a019b2",
+    "auditedWorktreeCommit": "2a5e0b6f2427fce81b9e3d65998424bfe4fe6945"
+  },
+  "distribution": {
+    "name": "agent-commons",
+    "version": "0.4.0",
+    "python": ">=3.11",
+    "license": "Apache-2.0",
+    "consoleExecutables": [
+      "commons",
+      "commonsd"
+    ],
+    "runtimeDependencies": []
+  },
+  "protocol": {
+    "version": 1,
+    "localModes": [
+      "unknown",
+      "remote",
+      "local",
+      "disabled"
+    ],
+    "remoteFeatures": [
+      "console",
+      "fenced_release",
+      "fenced_renewal",
+      "inbox_envelope",
+      "message_audience",
+      "message_receipts",
+      "remote_tasks",
+      "sequence_cursor"
+    ]
+  },
+  "sqlite": {
+    "canonicalSchemaHashAlgorithm": "sha256(sorted sqlite3 .schema lines)",
+    "localSchemaHash": "0e1af3ec796435c18875377c99fd6ed09cd7d88fb1a60e6825026a31ab311413",
+    "relaySchemaHash": "c10f1c42ee0c7bef5fd5443a88379633b644ee014a78471a26d65f668f397f85"
+  },
+  "tests": {
+    "command": "make test-python",
+    "pythonTestsPassed": 43,
+    "compileCheck": "python3 -m compileall -q commons",
+    "result": "passed"
+  },
+  "pythonFiles": [
+    "commons/__init__.py",
+    "commons/board.py",
+    "commons/cli.py",
+    "commons/daemon.py",
+    "commons/daemon_control.py",
+    "commons/db.py",
+    "commons/http_server.py",
+    "commons/identity.py",
+    "commons/paths.py",
+    "commons/relay.py",
+    "commons/remote.py",
+    "commons/scope.py",
+    "commons/service.py",
+    "commons/skill_template/__init__.py",
+    "commons/test_runner.py",
+    "commons/util.py",
+    "examples/multi-agent-demo/src/payment_api.py",
+    "examples/multi-agent-demo/src/worker.py",
+    "scripts/check_docs.py",
+    "scripts/check_public_tree.py",
+    "scripts/check_release_artifacts.py",
+    "tests/test_commons_core.py",
+    "tests/test_release_artifacts.py",
+    "web/e2e/fixture_server.py",
+    "web/scripts/build_layered_village_assets.py",
+    "web/scripts/build_village_object_atlas.py",
+    "web/scripts/build_village_walk_sheets.py",
+    "web/scripts/render_layered_village_debug.py",
+    "web/scripts/render_village_level_debug.py"
+  ],
+  "existingTypeScriptSurfaces": [
+    "web/src",
+    "web/e2e/console.spec.ts",
+    "video"
+  ]
+}
