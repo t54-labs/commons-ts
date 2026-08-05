@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "capturedAt": "2026-08-05T19:10:00Z",
+  "environment": {
+    "platform": "darwin",
+    "architecture": "arm64"
+  },
+  "commands": [
+    {
+      "command": "python3 -m unittest discover -s tests -v",
+      "result": "passed",
+      "count": 43,
+      "durationSeconds": 14.316
+    },
+    {
+      "command": "python3 -m compileall -q commons",
+      "result": "passed"
+    }
+  ],
+  "tests": [
+    "test_commons_core.CommonsCoreTests.test_builtin_e2e",
+    "test_commons_core.CommonsCoreTests.test_cli_shim_stays_inside_virtual_environment",
+    "test_commons_core.CommonsCoreTests.test_concurrent_conflicting_acquire_has_single_winner",
+    "test_commons_core.CommonsCoreTests.test_console_activity_calendar_buckets_events_by_day",
+    "test_commons_core.CommonsCoreTests.test_console_directory_groups_agents_by_user",
+    "test_commons_core.CommonsCoreTests.test_console_large_project_queries_are_bounded",
+    "test_commons_core.CommonsCoreTests.test_daemon_lifecycle",
+    "test_commons_core.CommonsCoreTests.test_database_contexts_close_connections",
+    "test_commons_core.CommonsCoreTests.test_global_skill_install_paths",
+    "test_commons_core.CommonsCoreTests.test_golden_path",
+    "test_commons_core.CommonsCoreTests.test_http_servers_do_not_require_reverse_dns",
+    "test_commons_core.CommonsCoreTests.test_installer_loads_packaged_cli_from_neutral_directory",
+    "test_commons_core.CommonsCoreTests.test_redacts_untrusted_messages_and_artifacts",
+    "test_commons_core.CommonsCoreTests.test_relay_agent_activity_window_and_task_evidence",
+    "test_commons_core.CommonsCoreTests.test_relay_broadcast_targets_only_active_agents_at_send",
+    "test_commons_core.CommonsCoreTests.test_relay_can_temporarily_accept_legacy_registration_during_user_prefix_rollout",
+    "test_commons_core.CommonsCoreTests.test_relay_grandfathers_existing_unattributed_agent",
+    "test_commons_core.CommonsCoreTests.test_relay_inbox_pagination_receipts_and_archive",
+    "test_commons_core.CommonsCoreTests.test_relay_initialization_runs_once_under_concurrency",
+    "test_commons_core.CommonsCoreTests.test_relay_lease_ownership_and_fencing",
+    "test_commons_core.CommonsCoreTests.test_relay_lease_renewal_is_atomic_and_fenced",
+    "test_commons_core.CommonsCoreTests.test_relay_message_audience_migration_is_idempotent",
+    "test_commons_core.CommonsCoreTests.test_relay_message_policy_migrates_legacy_rows",
+    "test_commons_core.CommonsCoreTests.test_relay_remote_cli_e2e",
+    "test_commons_core.CommonsCoreTests.test_relay_requires_attributed_user_prefixed_agent_handles",
+    "test_commons_core.CommonsCoreTests.test_relay_resource_migration_rejects_active_collision",
+    "test_commons_core.CommonsCoreTests.test_remote_legacy_inbox_marks_completeness_unknown",
+    "test_commons_core.CommonsCoreTests.test_remote_loopback_requests_bypass_proxies",
+    "test_commons_core.CommonsCoreTests.test_remote_project_uses_enrolled_workspace_scope",
+    "test_commons_core.CommonsCoreTests.test_remote_token_file_requires_private_permissions",
+    "test_commons_core.CommonsCoreTests.test_renew_rejects_stale_epoch",
+    "test_commons_core.CommonsCoreTests.test_resource_alias_prevents_bypass",
+    "test_commons_core.CommonsCoreTests.test_runtime_smoke_prepare_and_verify",
+    "test_commons_core.CommonsCoreTests.test_scope_global_workspace_rule",
+    "test_commons_core.CommonsCoreTests.test_scope_resolve_and_enroll",
+    "test_commons_core.CommonsCoreTests.test_scope_toml_serialization_round_trips_untrusted_values",
+    "test_commons_core.CommonsCoreTests.test_skill_install_and_suffix_json_flag",
+    "test_commons_core.CommonsCoreTests.test_specialized_wrappers",
+    "test_commons_core.CommonsCoreTests.test_user_identity_configuration_and_local_agent_prefix",
+    "test_commons_core.CommonsCoreTests.test_wrapped_command_denial_prevents_execution",
+    "test_commons_core.CommonsCoreTests.test_wrapped_command_launch_failure_releases_lease",
+    "test_release_artifacts.ReleaseArtifactChecksTests.test_distribution_metadata_accepts_canonical_project_urls",
+    "test_release_artifacts.ReleaseArtifactChecksTests.test_distribution_metadata_reports_missing_project_url"
+  ],
+  "normalization": {
+    "secrets": "No secret-bearing output is stored",
+    "paths": "Only repository-relative test identifiers are stored",
+    "rawOutput": "Not committed because it can contain environment-specific temporary paths"
+  }
+}
