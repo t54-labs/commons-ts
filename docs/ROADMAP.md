@@ -1,0 +1,1131 @@
+# Commons TypeScript Rewrite Roadmap
+
+**Status:** Proposed for execution  
+**Planning date:** 2026-08-04  
+**Source product:** `t54-labs/commons` / `agent-commons`  
+**Source code baseline:** `88fafd0063ecfb66eb8230ffeafa5cbefa2df353`  
+**Planning worktree:** `2a5e0b6f2427fce81b9e3d65998424bfe4fe6945`
+(the additional commit contains research documentation, not product changes)  
+**Target repository:** `commons-ts`  
+**Target package:** `agent-commons` on npm, subject to name and publishing approval  
+**Current Python release line:** `0.4.x`
+
+## 1. Executive decision
+
+Commons should be rewritten as a TypeScript product, not translated file by
+file. The rewrite must preserve the observable behavior of the current Python
+implementation while replacing every Python-owned surface:
+
+- the local coordination engine and filesystem Board;
+- both SQLite schemas and their migration behavior;
+- the Relay HTTP API, Console query API, and SSE event stream;
+- the CLI, daemon, wrappers, installer, Skill packaging, and diagnostics;
+- tests, fixtures, examples, asset generation, release checks, and operational
+  scripts;
+- integration behavior for Codex, Claude Code, and Cline.
+
+The React/Phaser Console and Remotion video already use TypeScript. They should
+be moved into the new workspace and integrated with the rewritten Relay, not
+rewritten for its own sake.
+
+The migration is complete only when the TypeScript implementation passes a
+mixed-version compatibility matrix, can open existing Commons state safely,
+has completed a staged Relay cutover with a tested rollback, and the target
+repository contains no Python source files.
+
+## 2. Goals and non-goals
+
+### 2.1 Goals
+
+1. Deliver one installable TypeScript distribution for the Commons CLI and
+   Relay on supported Node.js LTS versions.
+2. Preserve existing commands, JSON output, error semantics, state, message
+   delivery, lease fencing, audit integrity, and Console behavior.
+3. Support a controlled period in which Python and TypeScript clients and
+   Relays can communicate in every combination.
+4. Preserve the filesystem-first local mode and the private, self-hosted team
+   Relay model. MCP remains optional and is not introduced as a dependency.
+5. Make restart, reconnect, sleep/wake, and missed-event recovery explicit
+   product guarantees instead of assuming that a live transport is durable.
+6. Keep the project attractive to outside contributors through a coherent
+   monorepo, typed public contracts, reproducible builds, and documented module
+   ownership.
+7. Retire Python only after data compatibility, runtime integration, rollout,
+   and rollback gates pass.
+
+### 2.2 Non-goals
+
+1. This rewrite does not redesign Commons as a public multi-tenant SaaS.
+2. It does not expose the private T54 Relay or its data to the public.
+3. It does not introduce MCP as a required transport or runtime dependency.
+4. It does not make WebSocket, SSE, or any other live connection the source of
+   truth. The durable inbox, cursor, and SQLite state remain authoritative.
+5. It does not change resource ownership, fencing, privacy, scope enrollment,
+   or Agent identity semantics merely to simplify implementation.
+6. It does not promise Windows or hosted-agent support until the corresponding
+   end-to-end matrix passes.
+7. It does not publish an npm package, deprecate the PyPI package, create a
+   public repository, or deploy a Relay as part of the planning phase.
+
+## 3. Requirements
+
+Every requirement is release-blocking unless marked `SHOULD`.
+
+### 3.1 Product and behavior requirements
+
+- **REQ-P01 - Scope-first enrollment:** `remote`, `local`, `disabled`, and
+  unresolved workspace behavior must remain explicit. Unknown scope must never
+  auto-enroll or leak work context.
+- **REQ-P02 - Human attribution:** new Agents must keep the configured human
+  owner prefix, unique handle, contact code, runtime, workspace, and project
+  attribution rules. Legacy unattributed Agents retain their documented
+  compatibility treatment.
+- **REQ-P03 - Local coordination:** local Agent registration, tasks, plans,
+  messages, context, leases, resources, artifacts, audit, export, and wrappers
+  must preserve existing behavior.
+- **REQ-P04 - Remote coordination:** Relay registration, heartbeat, direct
+  messages, broadcasts, receipts, task ownership, dependencies, leases,
+  resource normalization, audit, and Console queries must preserve behavior.
+- **REQ-P05 - Lease safety:** exclusive conflict detection, canonical resource
+  IDs, TTL, atomic renewal, release authorization, and monotonically advancing
+  `fencing_epoch` must remain correct under concurrency and stale clients.
+- **REQ-P06 - Durable messages:** inbox pagination, archive retrieval by ID,
+  receipts, audience capture, completeness metadata, and redaction must not
+  regress.
+- **REQ-P07 - Durable real-time:** event delivery must combine a durable outbox
+  and cursor, a reconnecting supervisor, periodic reconciliation, and an
+  independently tested runtime wake/resume adapter. Live transport alone is
+  insufficient.
+- **REQ-P08 - Explicit work state:** Console activity must use heartbeat and
+  explicit task/status evidence, not infer work from arbitrary message volume.
+- **REQ-P09 - Read-only Console:** the shipped Console remains a read-only
+  operational view unless a separate, reviewed product change adds mutations.
+- **REQ-P10 - Filesystem mode:** local-only work remains possible without a
+  Relay, MCP server, or background cloud service.
+
+### 3.2 CLI compatibility requirements
+
+- **REQ-C01 - Command parity:** every current command group, subcommand, alias,
+  option, default, and wrapper must have an explicit parity disposition.
+- **REQ-C02 - JSON parity:** `--json` must work in every currently supported
+  argv position before `--`; field names, nullability, types, and nesting are a
+  versioned contract.
+- **REQ-C03 - Process parity:** stdout, stderr, human output, exit codes, signal
+  forwarding, wrapped-command exit propagation, and cleanup behavior must be
+  tested.
+- **REQ-C04 - Config parity:** existing files under `~/.commons`, workspace
+  scope files, remote definitions, token-file permissions, and environment
+  variables must continue to work.
+- **REQ-C05 - Stable executable:** installation must expose `commons` and
+  `commonsd` without requiring a source checkout. PATH shadowing by an old
+  `pipx` executable must be detected and explained.
+- **REQ-C06 - Runtime-neutral Skill:** one canonical Skill must describe the
+  workflow for Codex, Claude Code, and Cline without runtime-specific false
+  claims.
+
+### 3.3 Protocol compatibility requirements
+
+- **REQ-H01 - HTTP parity:** methods, paths, status codes, request/response
+  bodies, auth behavior, body limits, timeouts, pagination, and cache headers
+  are versioned contracts.
+- **REQ-H02 - Error parity:** `error`, `error_code`, `error_source`, details,
+  remediation, and policy-denial status semantics must remain stable.
+- **REQ-H03 - Mixed versions:** Python CLI to TypeScript Relay, TypeScript CLI
+  to Python Relay, and both same-language combinations must pass.
+- **REQ-H04 - Console session security:** bearer-token exchange, signed
+  `HttpOnly` cookie behavior, expiry, logout, and reverse-proxy behavior must be
+  preserved.
+- **REQ-H05 - Stream parity:** SSE event IDs, replay, `Last-Event-ID`, keepalive,
+  bounded connection duration, disconnect handling, and reconciliation must be
+  proven. A future WebSocket transport must implement the same cursor contract.
+- **REQ-H06 - Version negotiation:** clients and Relays must expose protocol
+  and capability versions so unsupported combinations fail with remediation.
+
+### 3.4 Data and migration requirements
+
+- **REQ-D01 - Existing DB support:** TypeScript must open and operate on
+  Python-created local and Relay SQLite databases without data loss.
+- **REQ-D02 - Rollback support:** until the rollback gate closes, Python must be
+  able to reopen any database touched by TypeScript, or the cutover procedure
+  must restore a verified backup before rollback.
+- **REQ-D03 - Transaction parity:** WAL, foreign keys, busy timeout, transaction
+  boundaries, `BEGIN IMMEDIATE` lease acquisition, and concurrent initialization
+  behavior must remain explicit.
+- **REQ-D04 - Numbered migrations:** replace ad hoc schema checks with an
+  ordered, idempotent migration ledger that recognizes every deployed schema
+  shape.
+- **REQ-D05 - Audit integrity:** audit-chain hashes, ordering, canonical
+  serialization, actor attribution, and verification output must remain stable.
+- **REQ-D06 - Filesystem effects:** directory layout, atomic writes,
+  permissions, redaction, artifacts, exports, and Board sync behavior must be
+  compatible.
+- **REQ-D07 - Backup and recovery:** every mutating migration and production
+  cutover must include backup, restore, corruption detection, and recovery
+  rehearsal.
+
+### 3.5 Security and privacy requirements
+
+- **REQ-S01 - Trusted-team boundary:** the shared Relay token remains a private
+  team admission boundary, not a public authentication system.
+- **REQ-S02 - No implicit disclosure:** Agent plans, locks, messages, paths, and
+  project membership are visible only inside the enrolled local scope or
+  private Relay project.
+- **REQ-S03 - Secret handling:** token files require private permissions;
+  secrets, cookies, DBs, local identities, and internal deployment values never
+  enter Git or package artifacts.
+- **REQ-S04 - Untrusted content:** messages, artifacts, paths, handles, and hook
+  payloads are validated and rendered or logged without command, terminal,
+  Markdown, HTML, or SQL injection.
+- **REQ-S05 - Fail-closed side effects:** wrappers and runtime pre-tool guards
+  must prevent protected operations when policy or lease checks deny them.
+- **REQ-S06 - Supply chain:** lockfiles, provenance, dependency review, SBOM,
+  license policy, reproducible package contents, and release checks are
+  required before publication.
+- **REQ-S07 - History hygiene:** the new repository starts with clean history;
+  source `.git`, local runtime state, and sensitive historical files are not
+  copied.
+
+### 3.6 Runtime integration requirements
+
+- **REQ-R01 - Codex:** support canonical Skill locations, diagnostics, explicit
+  runtime identity, and opt-in deterministic lifecycle hooks where available.
+- **REQ-R02 - Claude Code:** preserve Skill support and add opt-in lifecycle
+  integration without overwriting unrelated user hooks or settings.
+- **REQ-R03 - Cline:** add first-class Skill, rule, diagnostics, runtime
+  identity, and a validated plugin or hook adapter; do not treat Cline as a
+  Claude alias.
+- **REQ-R04 - Lifecycle:** startup, resume, first risky tool, completion,
+  cancellation, crash, compaction where applicable, and shutdown must have
+  defined coordination behavior.
+- **REQ-R05 - Wake semantics:** distinguish transport receipt, durable queueing,
+  context injection, session resume, and new run creation. Product claims must
+  identify which level each runtime supports.
+
+### 3.7 Distribution and operations requirements
+
+- **REQ-O01 - Node baseline:** support a documented active Node.js LTS line and
+  enforce it in package metadata, CI, Docker, and diagnostics.
+- **REQ-O02 - Package manager:** use one committed workspace lockfile and
+  deterministic clean installs.
+- **REQ-O03 - npm release:** build once, test the exact tarball, publish that
+  artifact through trusted publishing with provenance, and attach checksums to
+  the matching GitHub Release.
+- **REQ-O04 - Container parity:** ship a non-root Relay container with a health
+  check, persistent `/data`, graceful shutdown, and documented backup behavior.
+- **REQ-O05 - Observability:** structured logs, request IDs, health/readiness,
+  migration state, stream subscriber counts, reconnect metrics, and bounded
+  cardinality must be available without exposing message bodies or tokens.
+- **REQ-O06 - Upgrade path:** document clean install, Python-to-TypeScript
+  migration, rollback, duplicate executable detection, Skill refresh, and
+  runtime restart.
+- **REQ-O07 - Offline operation:** local mode and installation diagnostics must
+  produce useful errors when the Relay is unavailable.
+
+### 3.8 Quality and repository requirements
+
+- **REQ-Q01 - Strict TypeScript:** production packages use strict type checking,
+  explicit public types, no unchecked `any`, and validated external input.
+- **REQ-Q02 - Deep modules:** protocol, coordination, persistence, transport,
+  CLI, and runtime adapters expose small stable interfaces and hide internal
+  complexity.
+- **REQ-Q03 - One task per commit:** each completed roadmap subtask is committed
+  separately with its tests and documentation.
+- **REQ-Q04 - Zero Python:** the final tree has no `.py`, `.pyi`, Python
+  shebang, Python build metadata, or Python command in tests, examples, Docker,
+  CI, release workflows, docs, or generated assets.
+- **REQ-Q05 - Open-source readiness:** README, architecture, protocol, security,
+  contribution, code of conduct, support, release, and governance documents
+  describe the TypeScript product accurately.
+
+## 4. Current Python inventory and target ownership
+
+This inventory is a required migration checklist. A file can be removed from
+the source only after its behavior is owned and tested in the target module.
+
+| Current Python surface | Responsibility | Planned TypeScript owner |
+| --- | --- | --- |
+| `commons/board.py` | Local filesystem Board | `packages/core` and `packages/storage` |
+| `commons/cli.py` | Command parsing and dispatch | `packages/cli` |
+| `commons/daemon.py` | Background watch/reconcile loop | `packages/cli` runtime supervisor |
+| `commons/daemon_control.py` | Daemon process lifecycle | `packages/cli` process control |
+| `commons/db.py` | Local SQLite schema and transactions | `packages/storage` |
+| `commons/http_server.py` | Local HTTP helpers | `packages/server` |
+| `commons/identity.py` | Human/Agent identity | `packages/core` |
+| `commons/paths.py` | Config and state path resolution | `packages/config` |
+| `commons/remote.py` | Relay client and pagination | `packages/client` |
+| `commons/relay.py` | Relay schema, protocol, Console API | `apps/relay` plus `packages/storage` |
+| `commons/scope.py` | Workspace enrollment and rules | `packages/config` plus `packages/core` |
+| `commons/service.py` | Local application service | `packages/core` |
+| `commons/test_runner.py` | Runtime and E2E orchestration | `packages/testkit` |
+| `commons/util.py` | IDs, time, serialization, redaction | owning deep modules; no catch-all utility package |
+| `commons/skill_template/__init__.py` | Package asset marker | npm package files manifest |
+| `tests/*.py` | Python behavior oracle tests | Vitest, protocol fixtures, and differential harness |
+| `examples/multi-agent-demo/**/*.py` | Demo workers and service | TypeScript example workspace |
+| `web/e2e/fixture_server.py` | Seeded real Relay for Console E2E | `packages/testkit` fixture server |
+| `web/scripts/*.py` | Sprite, atlas, mask, and debug assets | TypeScript tools using `sharp` and geometry modules |
+| `scripts/check_docs.py` | Documentation contract checks | TypeScript repository check tool |
+| `scripts/check_public_tree.py` | Public-tree and secret checks | TypeScript repository check tool |
+| `scripts/check_release_artifacts.py` | Wheel/sdist metadata checks | npm tarball and provenance checks |
+
+Existing TypeScript surfaces to migrate with minimal behavioral change:
+
+- `web/` becomes `apps/console` and retains React, Phaser, Vite, Vitest, and
+  Playwright unless an ADR identifies a blocking incompatibility.
+- `video/` becomes `apps/video` and retains Remotion as a non-runtime package.
+- shared Console types move out of local API assumptions and import the
+  versioned protocol package.
+
+## 5. Target architecture
+
+### 5.1 Repository layout
+
+```text
+commons-ts/
+  apps/
+    relay/                 # HTTP/SSE service and Console static host
+    console/               # Existing React/Phaser operational UI
+    video/                 # Existing Remotion product video
+  packages/
+    contracts/             # Wire schemas, error codes, versions, event types
+    core/                  # Coordination policy and application workflows
+    storage/               # Local/Relay SQLite, migrations, Board persistence
+    config/                # Paths, TOML/config, environment, permissions
+    client/                # Remote HTTP/SSE client and durable cursor logic
+    cli/                   # commons/commonsd, rendering, wrappers, installer
+    runtime-adapters/      # Codex, Claude Code, Cline lifecycle integration
+    testkit/               # Fixtures, differential runner, fake runtimes
+    skill/                 # Canonical SKILL.md and install manifests
+  examples/
+    multi-agent-demo/
+  tools/                   # Asset, docs, public-tree, and release checks
+  docs/
+  package.json
+  package-lock.json
+  tsconfig.base.json
+```
+
+This layout is intentionally bounded. New packages require an independent
+public contract or runtime boundary; ordinary helpers stay private to their
+owning module.
+
+### 5.2 Module interfaces
+
+- **`contracts`:** owns protocol schemas, capability/version negotiation,
+  stable error codes, pagination cursors, typed message payloads, and Console
+  read models. It contains no I/O.
+- **`core`:** exposes high-level coordination operations such as
+  `registerAgent`, `publishMessage`, `acquireLease`, `renewLease`, and
+  `transitionTask`. It receives repositories, clock, ID source, and policy as
+  dependencies. It does not know HTTP, CLI formatting, or SQLite syntax.
+- **`storage`:** implements the local and Relay repositories, migrations,
+  transaction scopes, canonical audit serialization, filesystem Board, and
+  backup primitives.
+- **`config`:** owns user identity, scope resolution, remote definitions,
+  private file creation, executable paths, and platform path behavior.
+- **`client`:** implements Relay transport, bounded retries, cursor persistence,
+  SSE subscription, reconciliation, and a future WebSocket adapter behind one
+  event-subscription interface.
+- **`cli`:** maps argv to core/client use cases and maps results to exact human
+  or JSON process output. Wrapper execution and signal handling live here.
+- **`runtime-adapters`:** translates lifecycle events from each Agent runtime
+  into idempotent Commons operations. It does not duplicate protocol logic.
+- **`apps/relay`:** handles auth, validation, HTTP concerns, Console cookies,
+  health/readiness, and graceful lifecycle around `core` and `storage`.
+
+### 5.3 Initial technology decisions
+
+Each decision must receive an ADR during Milestone 1. Research evidence is
+stored under `docs/research/`.
+
+| Area | Initial choice | Reason and gate |
+| --- | --- | --- |
+| Runtime | Active Node.js LTS, ESM | One runtime for CLI, Relay, tools, Console, and examples; pin exact range after support review. |
+| Language | Strict TypeScript | Compile-time contracts plus runtime validation at every I/O boundary. |
+| Workspace | npm workspaces and lockfile | Minimal bootstrap for the npm-distributed CLI; benchmark clean install and publish layout. |
+| HTTP | Fastify | Schema-driven server lifecycle and plugin ecosystem; prove exact streaming and body-limit behavior. |
+| Schemas | One runtime schema system shared by HTTP and CLI | Select TypeBox/Ajv or Zod by an ADR; generated JSON Schema and stable error mapping are required. |
+| SQLite | `better-sqlite3` unless the storage spike disproves it | Synchronous transactions align with `BEGIN IMMEDIATE`; native addon portability and prebuild coverage are explicit gates. |
+| CLI | A small parser adapter over a maintained CLI library | Normalize global `--json` before parsing and golden-test every argv form. |
+| Tests | Vitest plus Playwright | Reuse the existing web test stack and add differential/process/concurrency fixtures. |
+| Assets | `sharp` plus pure TypeScript geometry | Replace Pillow while retaining deterministic pixel and mask outputs. |
+| Logging | Structured JSON logger with redaction | Relay service logs must be operationally useful without leaking content or tokens. |
+| Packaging | npm tarball with two bins | Clean global install, exact-artifact testing, provenance, checksums, and SBOM. |
+
+## 6. Compatibility ledger
+
+The ledger is maintained as a machine-readable fixture plus human documentation.
+No row can be silently dropped.
+
+### 6.1 CLI groups
+
+The ledger must cover these top-level groups and their current subcommands:
+
+- `version`, `init`, `up`, `doctor`, and `install-skill`;
+- `user show|set`;
+- `scope resolve|enroll|rule add`;
+- `status`, `watch`, and `board path|sync`;
+- `daemon status|start|stop|logs`;
+- `relay serve`;
+- `remote add|status`, including remote Agent, message, inbox, lease, and task
+  operations;
+- local `agent`, `task`, `plan`, `msg`, `inbox`, `context`, `lease`,
+  `resource`, `artifact`, `audit`, and `export` operations;
+- guarded wrappers: `run`, `deploy staging`, `db migrate`, `git push`,
+  `browser claim`, and `server restart`;
+- `test e2e` and runtime prepare/verify commands.
+
+For each command, record argv, defaults, environment, stdin, stdout, stderr,
+exit code, JSON schema, filesystem effects, database effects, network calls,
+redaction, failure recovery, and replacement status.
+
+### 6.2 HTTP and stream surface
+
+The protocol ledger must cover:
+
+- health and Relay status;
+- Agent register, list, and heartbeat;
+- direct and broadcast message send, inbox, lookup, read/ack, archive, audience,
+  and receipt behavior;
+- lease acquire, list, renew, release, conflict, canonicalization, and fencing;
+- task create, update, list, lookup, dependencies, and transitions;
+- audit retrieval;
+- Console session, workspace overview, project summaries, village, directory,
+  calendar/day, project-specific data, and SSE events;
+- body size, auth, cookie, proxy, pagination cap, cursor, filtering, ordering,
+  timestamp, and error behavior.
+
+### 6.3 Stored state
+
+The ledger must cover both schemas, including:
+
+- local: `schema_meta`, `agents`, `tasks`, `plans`, `message_threads`,
+  `messages`, `resources`, `resource_aliases`, `leases`, `operations`,
+  `artifacts`, `audit_events`, `event_outbox`, and `client_requests`;
+- Relay: `relay_meta`, `projects`, `agents`, `messages`, `message_audience`,
+  `message_receipts`, `resources`, `leases`, `audit_events`, `tasks`, and
+  `task_dependencies`;
+- all indexes, constraints, defaults, nullable fields, canonical encodings,
+  migrations, and legacy-row repair paths;
+- user config, remote config, scope rules, project scope, Skill files, token
+  files, daemon state, logs, Board paths, artifacts, and exports.
+
+## 7. Test boundaries
+
+Passing a lower layer never substitutes for a higher-layer test.
+
+### 7.1 Layer A - Static repository checks
+
+**Proves:** strict compilation, formatting, lint rules, dependency policy,
+license headers where required, documentation links, generated-file freshness,
+and final zero-Python state.  
+**Does not prove:** runtime semantics, process behavior, SQLite compatibility,
+or real Agent discovery.
+
+Required checks:
+
+- clean `npm ci` from a fresh checkout;
+- strict typecheck for every package and app;
+- lint and format check;
+- dependency, license, secret, and package-content scans;
+- no `.py`, Python shebang, `python`, `pip`, `PyPI`, wheel, or sdist build path
+  after the retirement milestone, except historical migration documentation;
+- generated schemas, CLI help, and fixtures match committed outputs.
+
+### 7.2 Layer B - Pure domain and contract tests
+
+**Proves:** state transitions, canonical resource IDs, message audience rules,
+error mapping, cursor encoding, redaction, audit canonicalization, and typed
+payload validation independent of I/O.  
+**Does not prove:** database locks, filesystem permissions, sockets, signals, or
+cross-process races.
+
+Use example-based, table-driven, property-based, and mutation tests for safety
+invariants.
+
+### 7.3 Layer C - SQLite and filesystem integration
+
+**Proves:** exact schemas, migrations, transactions, WAL behavior, concurrent
+initialization, single-winner lease acquisition, atomic renewal, stale fencing,
+backup/restore, Board sync, atomic writes, and permissions on real filesystems.  
+**Does not prove:** HTTP compatibility or globally installed CLI behavior.
+
+Test with databases created by every supported Python schema fixture, current
+TypeScript schemas, interrupted migrations, duplicate canonical resources,
+large inboxes, corrupt rows, clock boundaries, and simultaneous processes.
+
+### 7.4 Layer D - CLI golden and differential tests
+
+**Proves:** argv parsing, `--json` placement, output schemas, human output,
+stdout/stderr, exit codes, signal propagation, wrapper denial, cleanup, and
+filesystem effects against the Python oracle.  
+**Does not prove:** actual Codex, Claude Code, or Cline model compliance.
+
+Normalize only documented nondeterminism such as generated IDs, ports, and
+timestamps. An unexplained difference is a failure, not a snapshot update.
+
+### 7.5 Layer E - Mixed-version protocol matrix
+
+**Proves:** wire compatibility across:
+
+| Client | Relay | Required |
+| --- | --- | --- |
+| Python | Python | Frozen control |
+| Python | TypeScript | Yes |
+| TypeScript | Python | Yes |
+| TypeScript | TypeScript | Yes |
+
+The matrix covers auth, all endpoint families, pagination, messages, receipts,
+leases, task transitions, Console queries, SSE replay, disconnect/reconnect,
+and stable errors.  
+**Does not prove:** production proxy configuration, sleep/wake, or runtime hook
+behavior.
+
+### 7.6 Layer F - Console, game, and asset tests
+
+**Proves:** read-model compatibility, project isolation, loading transitions,
+pagination, Agent hover state, active-state semantics, Phaser rendering,
+responsive layout, fullscreen behavior, and deterministic asset tooling.  
+**Does not prove:** that actual runtime Agents coordinate correctly.
+
+Required evidence includes Playwright desktop/mobile screenshots, canvas pixel
+checks, accessibility checks, large-project fixtures, stale-request switching,
+and approved golden images for sprite sheets, object masks, and debug renders.
+
+### 7.7 Layer G - Real runtime end-to-end tests
+
+**Proves:** installation, Skill discovery, identity, lifecycle, and coordinated
+side effects in real Codex CLI, Claude Code CLI, and Cline CLI processes.  
+**Does not prove:** every hosted/cloud variant unless it is separately listed.
+
+Scenarios include cross-runtime direct messages, broadcasts, acknowledgements,
+task ownership, conflicting leases, renewal, fenced release, crash recovery,
+resume, compaction where applicable, machine sleep/wake, and a blocked shared
+deployment simulation.
+
+### 7.8 Layer H - Package and container tests
+
+**Proves:** exact npm tarball contents, global install, two executables, Skill
+assets, native SQLite availability, Docker health/readiness, non-root
+operation, persistent data, graceful shutdown, and upgrade documentation.  
+**Does not prove:** safety of a production cutover with live team data.
+
+Test on macOS and Linux in clean homes and containers. Windows remains
+unclaimed until an equivalent matrix exists.
+
+### 7.9 Layer I - Staging, shadow, and production gates
+
+**Proves:** actual proxy, DNS, storage, backup, process supervisor, Console,
+mixed clients, and operational telemetry in the target environment.  
+**Does not prove:** future releases are safe without repeating the gates.
+
+Production mutation requires explicit approval after staging and shadow
+evidence. Rollback is rehearsed before traffic moves.
+
+## 8. Milestones and all subtasks
+
+Every subtask below is one reviewable commit unless it explicitly says it is a
+release or operational checkpoint. A milestone closes only after all listed
+evidence is attached to its tracking issue.
+
+### Milestone 0 - Isolated repository and frozen baseline
+
+**Objective:** establish clean history and an immutable behavioral reference.
+
+- **M0.1:** Initialize `commons-ts` on `main` without copying source Git
+  history. Add ignore rules for secrets, state, databases, logs, and build
+  output.
+- **M0.2:** Record repository engineering rules, module boundaries, one-task
+  commit policy, test-first compatibility policy, and external-side-effect
+  approval gates.
+- **M0.3:** Record the exact Python source commit, Python package version,
+  database schema fingerprints, CLI help output, HTTP route inventory, and
+  current Console/API build versions.
+- **M0.4:** Run and archive the Python baseline test report. The planning
+  baseline is 43 passing core/release tests; capture complete CI and web results
+  before implementation begins.
+- **M0.5:** Export sanitized fixture databases for every deployed schema shape,
+  including legacy attribution, message policy, audience, and resource
+  canonicalization states.
+- **M0.6:** Capture sanitized golden CLI transcripts and HTTP fixtures without
+  tokens, private paths, message content, user identities, or internal hosts.
+- **M0.7:** Add secret scanning and a public-tree allowlist before importing any
+  source file or fixture.
+- **M0.8:** Create a migration issue ledger mapping every Python file and
+  behavioral surface to a TypeScript owner and test.
+
+**Exit gate:** baseline artifacts are reproducible, sanitized, versioned, and
+the new history contains no source-repository metadata or secret.
+
+### Milestone 1 - Architecture decisions and executable contracts
+
+**Objective:** decide the platform and turn behavior into versioned contracts.
+
+- **M1.1:** Write the runtime/ESM ADR with supported Node LTS, package engine,
+  CI matrix, Docker base, and end-of-support policy.
+- **M1.2:** Write the workspace/build ADR comparing npm workspaces, build
+  orchestration, TypeScript project references, source maps, and publish
+  boundaries.
+- **M1.3:** Run a SQLite spike for WAL, foreign keys, busy timeout,
+  `BEGIN IMMEDIATE`, backup, concurrent processes, native prebuilds, and
+  graceful close; select the driver only after the matrix passes.
+- **M1.4:** Write the HTTP ADR after proving streaming, disconnect, body limit,
+  cookie, proxy, timeout, graceful shutdown, and error-mapping behavior.
+- **M1.5:** Select one runtime schema system and generate JSON Schema for wire
+  contracts without coupling domain objects to framework request types.
+- **M1.6:** Define protocol version, capability negotiation, minimum compatible
+  versions, and remediation for incompatible clients.
+- **M1.7:** Create machine-readable CLI manifests for every command, alias,
+  option, default, exit code, and JSON schema.
+- **M1.8:** Create machine-readable HTTP/OpenAPI and SSE event contracts from
+  the observed Python behavior.
+- **M1.9:** Document local and Relay SQLite schemas, canonical serialization,
+  filesystem paths, config keys, permissions, and migration lineage.
+- **M1.10:** Define clocks, IDs, randomness, process spawning, and filesystem
+  interfaces so nondeterminism is injectable and testable.
+- **M1.11:** Write ADRs for real-time delivery, runtime wake semantics, logging,
+  redaction, package distribution, and Python retirement.
+- **M1.12:** Review all ADRs against the requirements and obtain explicit
+  approval for any intentional compatibility break.
+
+**Exit gate:** an implementation can be judged mechanically against contracts;
+no critical stack decision remains implicit.
+
+### Milestone 2 - TypeScript workspace and continuous integration
+
+**Objective:** create a minimal, reproducible TypeScript development platform.
+
+- **M2.1:** Add root npm workspace metadata, lockfile, Node engine, package
+  manager declaration, and deterministic scripts.
+- **M2.2:** Add strict base TypeScript configuration, package references, ESM
+  rules, source maps, declaration output, and import boundaries.
+- **M2.3:** Add formatter and linter configuration with no broad suppressions;
+  enforce public API and unsafe-input rules.
+- **M2.4:** Scaffold only the approved packages and apps with ownership README
+  files and dependency constraints.
+- **M2.5:** Add Vitest projects, coverage thresholds, deterministic test clock,
+  temp-home helpers, and cross-process test harness.
+- **M2.6:** Add Linux and macOS CI for clean install, typecheck, lint, unit,
+  integration, package, and Console checks on the supported Node matrix.
+- **M2.7:** Add dependency review, license policy, secret scanning, CodeQL or
+  equivalent static analysis, and SBOM generation.
+- **M2.8:** Add changeset/version policy or an equivalent single-version release
+  mechanism for all published packages.
+- **M2.9:** Add generated-file freshness, documentation links, package exports,
+  circular-dependency, and forbidden-import checks.
+- **M2.10:** Prove a clean checkout can run the empty full pipeline with no
+  globally installed tools.
+
+**Exit gate:** the scaffold is green from a clean clone on macOS and Linux and
+contains no product behavior yet.
+
+### Milestone 3 - Contracts and coordination domain
+
+**Objective:** implement the behavior that is independent of storage and I/O.
+
+- **M3.1:** Implement branded IDs, timestamps, durations, contact codes,
+  handles, owner slugs, runtime names, and project/scope identifiers.
+- **M3.2:** Implement runtime schemas and stable serialization for every CLI,
+  HTTP, SSE, and Console contract.
+- **M3.3:** Implement the stable error taxonomy, source classification,
+  remediation metadata, process mapping, and HTTP mapping.
+- **M3.4:** Implement scope-first enrollment and project resolution as a pure
+  decision module.
+- **M3.5:** Implement human attribution, handle suggestions, legacy Agent
+  policy, runtime identity, and contact-code rules.
+- **M3.6:** Implement message addressing, broadcast audience capture, receipt
+  state, typed payloads, redaction policy, and archive semantics.
+- **M3.7:** Implement task state machine, ownership, dependency validation,
+  blocked reasons, reviews, completion, failure, and cancellation.
+- **M3.8:** Implement canonical resource namespaces, aliases, overlap/conflict
+  rules, and validation.
+- **M3.9:** Implement lease decisions for acquire, deny, renew, expire, release,
+  force release, and fencing validation.
+- **M3.10:** Implement audit canonicalization and hash chaining with Python
+  golden vectors.
+- **M3.11:** Implement pagination cursor encoding, ordering, completeness, caps,
+  and archive lookup semantics.
+- **M3.12:** Add property and mutation tests for state machines, canonicalization,
+  stale epochs, malformed inputs, and audit tampering.
+
+**Exit gate:** pure contract/domain tests match the Python fixture corpus and
+all invariants have negative tests.
+
+### Milestone 4 - Config, filesystem, and SQLite compatibility
+
+**Objective:** read and write existing Commons state safely.
+
+- **M4.1:** Implement cross-platform path resolution for `COMMONS_HOME`, user
+  config, remotes, scopes, Board, DBs, logs, PID state, Skills, and artifacts.
+- **M4.2:** Implement compatible TOML/config parsing and serialization with
+  untrusted-value round trips and atomic writes.
+- **M4.3:** Implement private file/directory permissions and refuse insecure
+  remote token files with actionable diagnostics.
+- **M4.4:** Implement the SQLite connection factory with WAL, foreign keys,
+  busy timeout, transaction helpers, close semantics, and structured errors.
+- **M4.5:** Build the numbered local-schema migration ledger from every frozen
+  Python fixture.
+- **M4.6:** Build the numbered Relay-schema migration ledger, including
+  idempotent legacy attribution, audience, message policy, and resource repair.
+- **M4.7:** Implement local repositories for Agents, tasks, plans, messages,
+  resources, aliases, leases, operations, artifacts, audit, outbox, and
+  idempotent requests.
+- **M4.8:** Implement Relay repositories for projects, Agents, messages,
+  audience, receipts, resources, leases, tasks, dependencies, audit, and
+  Console read models.
+- **M4.9:** Implement atomic lease acquisition and renewal with multi-process
+  race tests and exact fencing behavior.
+- **M4.10:** Implement the filesystem Board, sync, artifact, export, and atomic
+  materialization behavior.
+- **M4.11:** Implement backup, integrity check, restore, interrupted-migration
+  recovery, and schema fingerprint reporting.
+- **M4.12:** Run forward and rollback tests for each Python database fixture;
+  document the exact point after which backup restore is required for rollback.
+- **M4.13:** Benchmark large Agent, inbox, lease, task, audit, and Console queries
+  against production-shaped sanitized fixtures and add index budgets.
+
+**Exit gate:** TypeScript can operate on copies of all known Python state,
+concurrency invariants pass, and rollback is demonstrated.
+
+### Milestone 5 - Local coordination application
+
+**Objective:** complete local filesystem-first behavior without a Relay.
+
+- **M5.1:** Implement `LocalCoordinator` registration, heartbeat, list, status,
+  lookup, and unregister use cases.
+- **M5.2:** Implement task create, update, claim, start, block, unblock, review,
+  complete, fail, cancel, list, and show.
+- **M5.3:** Implement plan publish, show, and diff with stable versions and audit
+  links.
+- **M5.4:** Implement direct/broadcast send, inbox, read, reply, acknowledge,
+  pagination, archive lookup, and receipts.
+- **M5.5:** Implement context publish, request, and show without exposing
+  secrets or implicit workspace data.
+- **M5.6:** Implement resource list/show, aliases, conflict detection, lease
+  acquire/list/renew/release/force-release, and active/conflict views.
+- **M5.7:** Implement artifact attach/list/show, redaction, content addressing,
+  and path safety.
+- **M5.8:** Implement audit recent/verify/task/resource and deterministic export
+  views.
+- **M5.9:** Implement event outbox, cursor, reconciliation, and local watch
+  semantics with restart-safe delivery.
+- **M5.10:** Port the complete local golden path and all negative policy tests.
+
+**Exit gate:** all local Python behavior is reproduced through TypeScript APIs
+against real SQLite and filesystem state.
+
+### Milestone 6 - CLI, daemon, wrappers, Skill, and diagnostics
+
+**Objective:** replace the installed Python user experience.
+
+- **M6.1:** Implement argv normalization, global/suffix `--json`, command
+  manifest loading, help, version, and stable process error handling.
+- **M6.2:** Implement `init`, `up`, `status`, `watch`, and Board commands.
+- **M6.3:** Implement user, scope, Agent, task, plan, message, inbox, context,
+  lease, resource, artifact, audit, and export commands.
+- **M6.4:** Implement remote configuration/status and all remote Agent, message,
+  inbox, lease, and task commands against the client package.
+- **M6.5:** Implement daemon start/status/logs/stop, stale PID handling,
+  foreground mode, reconnect supervision, and graceful shutdown.
+- **M6.6:** Implement guarded generic `run` with exact argv preservation, signal
+  forwarding, lease lifecycle, policy denial, launch-failure cleanup, and child
+  exit propagation.
+- **M6.7:** Implement deploy, database, Git, browser-profile, and server wrapper
+  commands with canonical resources and fail-closed behavior.
+- **M6.8:** Implement `doctor --json` for Node, package, executable shadowing,
+  paths, permissions, scopes, remotes, DB migrations, Skills, runtime adapters,
+  and connectivity.
+- **M6.9:** Package one canonical `SKILL.md`; implement user/project installation
+  for Codex, Claude Code, and Cline with duplicate and legacy-path detection.
+- **M6.10:** Implement runtime auto-detection as an explicit adapter-provided
+  value with conservative fallback; never register the literal runtime `auto`.
+- **M6.11:** Implement built-in E2E and runtime prepare/verify commands in
+  TypeScript.
+- **M6.12:** Create golden and differential tests for every CLI manifest row,
+  including human output, JSON, stderr, exit code, and side effects.
+- **M6.13:** Test clean install, upgrade, duplicate `pipx`/npm PATH, Skill refresh,
+  virtual environment isolation, neutral working directories, and uninstall.
+
+**Exit gate:** the npm-installed TypeScript CLI is behavior-compatible and can
+replace the Python CLI for opt-in users without changing their state.
+
+### Milestone 7 - Remote client, durable subscription, and Relay service
+
+**Objective:** replace the Python network stack while preserving mixed clients.
+
+- **M7.1:** Implement authenticated HTTP client, timeouts, body limits, proxy
+  bypass for loopback, retries for safe/idempotent operations, and stable errors.
+- **M7.2:** Implement opaque cursor pagination, completeness metadata, message
+  lookup, receipts, and bounded collection APIs without silent truncation.
+- **M7.3:** Implement SSE subscription with event ID persistence,
+  `Last-Event-ID`, heartbeat, bounded reconnect backoff, duplicate suppression,
+  and periodic full reconciliation.
+- **M7.4:** Implement a supervised subscriber process that survives Relay
+  restart and reconnects after machine sleep/wake; persist its cursor before
+  acknowledging delivery.
+- **M7.5:** Define a transport interface and optional WebSocket spike. Adopt
+  WebSocket only if it preserves the same durable cursor and recovery contract.
+- **M7.6:** Implement Relay startup, migration lock, auth, request IDs, body
+  limits, validation, CORS/proxy policy, graceful shutdown, and health/readiness.
+- **M7.7:** Implement Agent register/list/heartbeat endpoints and activity
+  windows.
+- **M7.8:** Implement message send/broadcast/inbox/get/read/ack endpoints,
+  audience snapshots, archive, pagination, and redaction.
+- **M7.9:** Implement task and dependency endpoints with exact transition errors.
+- **M7.10:** Implement resource and lease endpoints with atomic acquire, renew,
+  release, conflict details, TTL, and fencing.
+- **M7.11:** Implement audit endpoints and durable Console event publication.
+- **M7.12:** Implement Console session cookie exchange/logout and every read-only
+  overview, project, Agent, task, broadcast, resource, village, directory, and
+  calendar endpoint.
+- **M7.13:** Add structured redacted logs, metrics, migration status, subscriber
+  counts, health/readiness, and operational diagnostics.
+- **M7.14:** Run the complete four-way Python/TypeScript client/Relay matrix and
+  keep it in CI until Python retirement.
+
+**Exit gate:** mixed clients pass all protocol tests, subscriptions recover
+without message loss, and the Relay is ready for shadow operation.
+
+### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
+
+**Objective:** make coordination deterministic at lifecycle and side-effect
+boundaries while keeping the Skill human-readable.
+
+- **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
+  prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
+  shutdown events.
+- **M8.2:** Implement shared preflight: resolve scope, verify user, register,
+  heartbeat, reconcile inbox, inspect leases, and report identity.
+- **M8.3:** Implement shared pre-side-effect guard with resource mapping, lease
+  check/acquisition, policy result, and fail-closed response.
+- **M8.4:** Implement shared completion/cancellation cleanup, task/status report,
+  final inbox reconciliation, lease release, and offline transition.
+- **M8.5:** Add Codex canonical Skill path and opt-in lifecycle hooks without
+  overwriting unrelated configuration; exercise startup/resume/compact.
+- **M8.6:** Add Claude Code Skill and opt-in hook/plugin integration without
+  overwriting unrelated settings; exercise startup/resume and pre-tool denial.
+- **M8.7:** Add Cline Skill, unique always-on rule, diagnostics, and plugin or
+  hook adapter; close the asynchronous startup race with idempotent pre-tool
+  preflight.
+- **M8.8:** Connect the supervised subscriber to each runtime's validated wake
+  surface and document whether it injects context, resumes a session, or starts
+  a new run.
+- **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
+  duplicates, uninstall, and coexistence with user hooks/plugins.
+- **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including
+  disconnect, restart, stale cursor, sleep/wake, crash, conflicting lease,
+  renewal, fenced release, and direct problem-solving handoff.
+- **M8.11:** Publish an honest capability matrix: `works with`, `automatic
+  lifecycle`, and `passive wake` are separate claims.
+
+**Exit gate:** all claimed runtimes pass real E2E and lifecycle recovery; no
+support claim depends only on copying a Skill file.
+
+### Milestone 9 - Console and all remaining Python tooling
+
+**Objective:** move existing TypeScript apps and eliminate Python support tools.
+
+- **M9.1:** Move the React/Phaser Console into `apps/console` without UI redesign
+  and bind it to generated protocol types.
+- **M9.2:** Replace the Python Console fixture server with the TypeScript Relay
+  testkit and reproduce every seeded scenario.
+- **M9.3:** Preserve project-switch request cancellation, large-project bounds,
+  pagination, active/registered semantics, direct/broadcast separation, and
+  activity timeline behavior.
+- **M9.4:** Port Phaser navigation, collision, z-order, hover, fullscreen,
+  district pagination, and sprite geometry tests.
+- **M9.5:** Port every Pillow asset script to TypeScript with deterministic
+  `sharp` pipelines and pure geometry functions.
+- **M9.6:** Add pixel, alpha, dimensions, atlas metadata, collision-mask, and
+  approved visual golden comparisons for generated assets.
+- **M9.7:** Move the Remotion app into `apps/video`, pin media inputs, and retain
+  its existing render checks without coupling it to Relay runtime packages.
+- **M9.8:** Port the multi-Agent demo service and workers to TypeScript and make
+  its scenarios run against both Relay implementations during transition.
+- **M9.9:** Port documentation checks, public-tree checks, secret checks, and
+  release-artifact checks to TypeScript.
+- **M9.10:** Replace Make/Python entry points with documented npm scripts or a
+  small TypeScript task runner while retaining developer command clarity.
+- **M9.11:** Remove all Python commands from Docker, CI, examples, E2E, asset
+  generation, release automation, and contributor documentation.
+
+**Exit gate:** Console and tooling pass; the only remaining Python dependency
+is the frozen external oracle used by compatibility CI.
+
+### Milestone 10 - Reliability, security, performance, and adversarial parity
+
+**Objective:** prove product experience, not just feature presence.
+
+- **M10.1:** Port every Python core/release test and explain any consolidation;
+  matching test count alone is not accepted.
+- **M10.2:** Fuzz CLI argv, HTTP bodies, cursors, config/TOML, handles, paths,
+  canonical resources, message payloads, and hook JSON.
+- **M10.3:** Run lease linearizability stress tests across processes, expired
+  holders, renew/release races, stale fencing, and canonical aliases.
+- **M10.4:** Run inbox and stream durability tests with more than 500 messages,
+  server caps, pagination, archive lookup, reconnect, duplicate events, missing
+  events, and cursor corruption.
+- **M10.5:** Run migration fault injection at every statement boundary and
+  verify recovery, backup, and audit integrity.
+- **M10.6:** Test malicious messages/artifacts, terminal escapes, Markdown/HTML,
+  command injection, path traversal, symlinks, SQL injection, cookie attacks,
+  proxy headers, and log redaction.
+- **M10.7:** Benchmark startup, common CLI reads/writes, register, inbox, lease,
+  large-project Console queries, SSE fanout, memory, and container size against
+  explicit budgets and the Python baseline.
+- **M10.8:** Run soak tests with Relay restart, subscriber restart, database
+  contention, network partitions, clock changes, and machine sleep/wake.
+- **M10.9:** Perform an independent architecture review, security review, and
+  operations review; resolve all release-blocking findings.
+- **M10.10:** Generate the final compatibility report with every accepted
+  difference linked to an approved ADR and migration note.
+
+**Exit gate:** no unapproved behavior difference, critical security finding,
+data-integrity risk, or performance blocker remains.
+
+### Milestone 11 - Distribution, documentation, and release candidate
+
+**Objective:** make the TypeScript product installable, supportable, and ready
+for controlled adoption.
+
+- **M11.1:** Configure npm package exports, `commons` and `commonsd` bins,
+  package files allowlist, license, repository metadata, engines, and platform
+  notes.
+- **M11.2:** Build one npm tarball, inspect it for secrets/state/source maps,
+  install that exact tarball in clean homes, and reuse it for every release
+  test.
+- **M11.3:** Configure npm trusted publishing/provenance, GitHub environment
+  protections, checksums, SBOM, signed tag policy, and GitHub Release workflow.
+- **M11.4:** Build the non-root Relay image, Console image/static bundle,
+  Compose example, health/readiness, persistent volume, graceful shutdown, and
+  backup commands.
+- **M11.5:** Rewrite README, quick start, architecture, protocol, CLI, Skill,
+  local mode, self-hosted Relay, Console, runtime, security, privacy,
+  troubleshooting, migration, rollback, and operations documentation.
+- **M11.6:** Add `CONTRIBUTING`, development setup, module ownership, test
+  guide, ADR process, code of conduct, security policy, support policy,
+  governance, and release process.
+- **M11.7:** Document exact user migration: backup, install npm package, detect
+  old pipx binary, run doctor, refresh Skills/adapters, restart sessions,
+  validate state, and roll back.
+- **M11.8:** Produce a release candidate and run package, container, mixed
+  protocol, Console, runtime, and recovery matrices on the exact artifacts.
+- **M11.9:** Obtain explicit approval before reserving/publishing npm names,
+  creating or changing public repositories, or deploying any Relay.
+
+**Exit gate:** a signed release candidate is reproducible and independently
+installable; documentation matches observed behavior.
+
+### Milestone 12 - Staging, shadow, and controlled production cutover
+
+**Objective:** replace the live Relay and clients without losing coordination
+state or rollback ability.
+
+- **M12.1:** Inventory the actual deployment, supervisor, proxy, TLS, DNS,
+  storage, backup location, environment variables, secrets, Console assets,
+  health checks, and current client versions.
+- **M12.2:** Take and verify an encrypted backup and restore it into an isolated
+  staging Relay.
+- **M12.3:** Deploy the TypeScript Relay to staging only and run API, Console,
+  mixed clients, migration, performance, runtime, and sleep/wake E2E.
+- **M12.4:** Run a read-only shadow against a fresh production DB copy; compare
+  project, Agent, task, message, lease, audit, and Console read models.
+- **M12.5:** Canopy selected internal users onto the TypeScript CLI while the
+  Python Relay remains authoritative; collect compatibility and PATH evidence.
+- **M12.6:** Rehearse Relay rollback: stop TypeScript, restore/verify the backup
+  if required, start Python, reconnect clients, and compare state.
+- **M12.7:** Define the maintenance window, mutation freeze if needed, owner,
+  communication, success metrics, abort thresholds, and rollback clock.
+- **M12.8:** Obtain explicit production approval; acquire deployment and DB
+  leases; publish the operation and affected resources through Commons.
+- **M12.9:** Cut over the Relay, run migrations once, verify health/readiness,
+  Console, direct/broadcast messages, receipts, task transitions, leases,
+  fencing, streams, audit, and mixed clients.
+- **M12.10:** Monitor error rate, latency, DB locks, reconnects, active Agents,
+  queue lag, cursor recovery, and resource conflicts through the rollback
+  window.
+- **M12.11:** Roll back immediately on data divergence, audit failure, fencing
+  regression, message loss, migration error, or unsupported client behavior.
+- **M12.12:** Record the cutover evidence, final database fingerprint, release
+  versions, incidents, and rollback-window closure.
+
+**Exit gate:** TypeScript is authoritative in production through the agreed
+observation window, with no unresolved data or coordination regression.
+
+### Milestone 13 - Python retirement and repository completion
+
+**Objective:** remove the transition scaffolding and close the rewrite.
+
+- **M13.1:** Announce the final Python support window and minimum TypeScript
+  client/Relay versions through team and public channels as appropriate.
+- **M13.2:** Freeze the PyPI `0.4.x` line. Add migration guidance or package
+  deprecation metadata only after explicit release-owner approval.
+- **M13.3:** Remove Python-oracle jobs after the mixed-client support window and
+  archive sanitized fixtures and final compatibility reports.
+- **M13.4:** Delete every Python source, test, fixture, example, asset script,
+  build command, Docker layer, CI setup, and release path from `commons-ts`.
+- **M13.5:** Run the zero-Python scanner, clean-clone pipeline, package-content
+  scan, full E2E, container, runtime, security, recovery, and documentation
+  matrices.
+- **M13.6:** Re-scan the current tree and complete Git history for secrets,
+  personal data, internal addresses, generated state, and disallowed assets.
+- **M13.7:** Publish the final architecture, migration retrospective,
+  compatibility statement, support matrix, known limitations, and contributor
+  roadmap.
+- **M13.8:** Tag the TypeScript general-availability release only after all gates
+  and explicit publication approval.
+
+**Exit gate:** the repository and shipped artifacts contain no Python, the
+TypeScript product is the supported Commons implementation, and migration and
+support commitments are public and accurate.
+
+## 9. Dependency graph and critical path
+
+```text
+M0 baseline
+  -> M1 contracts and ADRs
+    -> M2 workspace
+      -> M3 domain
+        -> M4 storage
+          -> M5 local application
+          -> M7 client and Relay
+            -> M6 CLI and Skill
+            -> M8 runtime adapters
+            -> M9 Console and tooling
+              -> M10 hardening
+                -> M11 release candidate
+                  -> M12 production cutover
+                    -> M13 Python retirement
+```
+
+Some work can proceed in parallel after interfaces stabilize:
+
+- Console migration can begin after the protocol contract and testkit exist.
+- Asset tooling can proceed independently after golden inputs are captured.
+- Runtime adapter spikes can begin after the CLI hook protocol is defined, but
+  real-time claims wait for the durable subscriber.
+- Documentation is updated continuously; the release rewrite is a final audit,
+  not the first time docs are considered.
+
+The critical path is compatibility contracts -> SQLite compatibility -> CLI and
+Relay mixed-version matrix -> runtime recovery -> staging rollback -> cutover.
+
+## 10. Release, cutover, and rollback policy
+
+### 10.1 Version strategy
+
+1. Keep Python `0.4.x` frozen except for security or migration-enabling fixes.
+2. Use prerelease TypeScript versions until CLI, storage, and mixed protocol
+   gates pass.
+3. Do not reuse the Python version number to imply parity before the report is
+   complete.
+4. Expose protocol and capability versions independently from package versions.
+5. Keep mixed-version compatibility for a declared window after Relay cutover.
+
+### 10.2 Client migration
+
+The supported user path will be documented and automated, but it must perform
+these checks:
+
+1. Back up `COMMONS_HOME` and print the backup path.
+2. Record current Python and TypeScript executable locations and versions.
+3. Install the exact npm release artifact.
+4. Detect whether shell resolution still selects the pipx executable.
+5. Run read-only `doctor`, schema, scope, remote, and identity checks.
+6. Refresh the canonical Skill and opt-in runtime adapters.
+7. Restart existing Agent sessions so they load new instructions/hooks.
+8. Run a local and remote smoke test without changing production resources.
+9. Preserve an explicit command to restore the backup and Python executable.
+
+### 10.3 Relay cutover
+
+The Relay is cut over only after:
+
+- a current backup has been restored successfully elsewhere;
+- the staging and shadow reports have no unexplained divergence;
+- Python clients work against TypeScript Relay;
+- rollback has been timed and rehearsed;
+- the operator, maintenance window, leases, abort thresholds, and communication
+  are recorded;
+- explicit approval is given for production mutation.
+
+### 10.4 Mandatory rollback triggers
+
+- database integrity or migration failure;
+- audit-chain divergence;
+- duplicate or lost message evidence;
+- stale fencing accepted or conflicting lease granted;
+- project isolation or authorization failure;
+- persistent mixed-client incompatibility;
+- unbounded lock contention, memory growth, or reconnect storm;
+- inability to restore the Console's project-scoped read model.
+
+## 11. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| Mechanical translation changes hidden behavior | Data or coordination regression | Frozen oracle, machine-readable ledger, differential tests, mixed matrix |
+| SQLite driver differs under contention | Duplicate lease holder or locked Relay | Driver spike, real multi-process tests, explicit transactions, soak tests |
+| Native SQLite addon hurts install portability | Broken global CLI install | Prebuild matrix, clean tarball installs, fallback ADR before commitment |
+| Node event loop changes sync/stream behavior | Lost disconnect or shutdown work | Abort signals, graceful lifecycle tests, bounded stream and reconciliation |
+| WebSocket is mistaken for durability | Missed messages after sleep/restart | Durable outbox/cursor, supervisor, periodic reconciliation, runtime adapter |
+| Old pipx binary shadows npm binary | Users run stale behavior silently | Doctor path inventory, installer remediation, explicit migration output |
+| Skill-only integration is treated as enforcement | Agents skip coordination | Lifecycle hooks/plugins and pre-tool guard; honest capability labels |
+| Generated pixel assets drift | Console visual regression | Deterministic inputs, pixel/hash/golden comparison, Playwright screenshots |
+| Clean rewrite loses historical migration cases | Existing DB cannot start | Schema fixtures from every deployed shape, forward/rollback tests |
+| Internal configuration leaks into new repo | Security/privacy incident | Clean history, allowlist imports, secret scan current tree and history |
+| Scope grows into redesign | Rewrite never reaches parity | Compatibility first, approved ADR for every intentional difference |
+| Python removal happens too early | No practical rollback | Mixed window, frozen PyPI line, retirement only after production observation |
+
+## 12. Open decisions that require evidence
+
+These are decisions, not invitations to leave behavior unspecified:
+
+1. Exact Node.js LTS floor and support duration.
+2. `better-sqlite3` versus a built-in or alternative driver after transaction,
+   prebuild, and backup spikes.
+3. TypeBox/Ajv versus Zod for one-source runtime and JSON Schema contracts.
+4. CLI library choice after global-option and exact-process-output prototypes.
+5. Whether WebSocket adds enough wake latency value over SSE to justify a
+   second transport.
+6. Stable Cline plugin external-event/resume behavior across CLI versions.
+7. npm package-name availability and organization ownership at publication
+   time.
+8. Duration of mixed Python/TypeScript client support after Relay cutover.
+9. Whether Windows enters the first general-availability support matrix.
+
+Each decision closes through an ADR containing alternatives, measured evidence,
+compatibility effects, rollback, and owner approval where required.
+
+## 13. Definition of done
+
+The rewrite is complete only when all statements below are true:
+
+1. The target repository contains no Python source or execution dependency.
+2. Every inventory row and compatibility-ledger row is implemented, explicitly
+   retired through an approved ADR, or documented as a post-GA non-goal.
+3. Existing local and Relay databases migrate without data loss, and a tested
+   rollback path exists for the declared window.
+4. CLI JSON, errors, exit codes, process behavior, and filesystem effects pass
+   differential tests.
+5. Python/TypeScript client and Relay combinations pass through the support
+   window.
+6. Lease conflict, TTL, atomic renewal, release authorization, canonicalization,
+   and fencing invariants pass concurrent stress tests.
+7. Inbox pagination, archive, receipts, outbox, cursor, stream replay,
+   reconnect, restart, and sleep/wake recovery pass without silent loss.
+8. Codex, Claude Code, and Cline pass the exact capability level claimed in the
+   runtime matrix.
+9. Console, Phaser scene, asset generation, examples, docs, package, Docker,
+   CI, security, performance, and recovery tests pass on supported platforms.
+10. The exact npm and container release artifacts are reproducible, scanned,
+    signed/provenanced, documented, and approved.
+11. Staging, shadow, production cutover, observation, and rollback-rehearsal
+    evidence are complete.
+12. README and all public documentation describe actual behavior and do not
+    expose private Relay, team data, local paths, tokens, or internal systems.
+13. Every completed roadmap subtask has its own focused commit and validation
+    evidence.
+
+Until these conditions are met, the Python implementation remains the
+authoritative fallback and the TypeScript project must be described as an
+in-progress compatibility rewrite.
