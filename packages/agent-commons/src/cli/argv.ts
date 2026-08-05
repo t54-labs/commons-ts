@@ -7,6 +7,7 @@ export interface OptionDefinition {
   name: string;
   required?: boolean;
   choices?: readonly string[];
+  flag?: boolean;
 }
 
 export class CliUsageError extends Error {
@@ -56,6 +57,14 @@ export function parseOptions(
     const name = equalsIndex === -1 ? item : item.slice(0, equalsIndex);
     const definition = byName.get(name);
     if (!definition) throw new CliUsageError(`unrecognized arguments: ${item}`, usage);
+
+    if (definition.flag) {
+      if (equalsIndex !== -1) {
+        throw new CliUsageError(`argument ${name}: ignored explicit argument`, usage);
+      }
+      options[name.slice(2).replaceAll("-", "_")] = "true";
+      continue;
+    }
 
     let value: string | undefined;
     if (equalsIndex !== -1) {

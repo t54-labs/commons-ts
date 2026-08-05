@@ -1,8 +1,19 @@
 import {readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {createFilesystemBoard} from "../board/index.js";
-import {createIdentityProfileStore, createCommonsPaths, createScopeManager} from "../config/index.js";
-import type {CommonsEnvironment, IdentityProfileStore, ScopeManager} from "../config/index.js";
+import {
+  createIdentityProfileStore,
+  createCommonsPaths,
+  createRemoteConfigStore,
+  createScopeManager,
+} from "../config/index.js";
+import type {
+  CommonsEnvironment,
+  CommonsPaths,
+  IdentityProfileStore,
+  RemoteConfigStore,
+  ScopeManager,
+} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
 import {createLocalCoordinator} from "../local/index.js";
 import type {LocalCoordinator} from "../local/index.js";
@@ -10,6 +21,8 @@ import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
+import {executeRelayCommand} from "./relay-command.js";
+import {executeRemoteCommand} from "./remote-command.js";
 
 export interface CliIo {
   stdout(value: string): void;
@@ -18,7 +31,9 @@ export interface CliIo {
 
 export interface CliDependencies {
   version: string;
+  paths: CommonsPaths;
   identity: IdentityProfileStore;
+  remotes: RemoteConfigStore;
   scope: ScopeManager;
   local(): {coordinator: LocalCoordinator; close(): void};
 }
@@ -57,7 +72,9 @@ function createDependencies(options: RunCliOptions): CliDependencies {
   const version = packageVersion();
   return {
     version,
+    paths,
     identity,
+    remotes: createRemoteConfigStore({paths, environment}),
     scope: createScopeManager({paths}),
     local: () => {
       const store = openLocalStore({paths});
@@ -290,6 +307,8 @@ async function execute(
   argv: readonly string[],
   dependencies: CliDependencies,
   cwd: string,
+  environment: CommonsEnvironment,
+  io: CliIo,
 ): Promise<CommandResult> {
   const command = argv[0];
   if (!command) {
@@ -313,6 +332,19 @@ async function execute(
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
   if (command === "agent") return executeAgent(rest, dependencies);
+  if (command === "relay") {
+    return executeRelayCommand(rest, {environment, io, paths: dependencies.paths});
+  }
+  if (command === "remote") {
+    return executeRemoteCommand(rest, {
+      cwd,
+      environment,
+      identity: dependencies.identity,
+      remotes: dependencies.remotes,
+      scope: dependencies.scope,
+      version: dependencies.version,
+    });
+  }
   throw new CommonsError(`command not implemented in TypeScript yet: ${command}`, {
     code: "command_not_implemented",
     remediation: "Use the Python 0.4.x CLI for this command until its compatibility slice lands.",
@@ -334,9 +366,16 @@ export async function runCli(
   options: RunCliOptions = {},
 ): Promise<number> {
   const io = options.io ?? defaultIo;
+  const environment = options.environment ?? process.env;
   const {argv, jsonRequested} = normalizeArgv(rawArgv);
   try {
-    const result = await execute(argv, createDependencies(options), options.cwd ?? process.cwd());
+    const result = await execute(
+      argv,
+      createDependencies(options),
+      options.cwd ?? process.cwd(),
+      environment,
+      io,
+    );
     io.stdout(jsonRequested ? serializeJson(result.value) : humanize(result.value));
     return result.exitCode;
   } catch (error: unknown) {
