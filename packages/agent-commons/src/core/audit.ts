@@ -25,6 +25,10 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(normalize(value));
 }
 
+export function prettyJson(value: unknown): string {
+  return JSON.stringify(normalize(value), null, 2);
+}
+
 export function hashAuditEvent(
   previousHash: string,
   eventType: string,

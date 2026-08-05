@@ -1,24 +1,7 @@
-type JsonPrimitive = boolean | null | number | string;
-type JsonValue = JsonPrimitive | JsonValue[] | {[key: string]: JsonValue};
-
-function normalizeForJson(value: unknown): JsonValue {
-  if (value === null || typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((item) => normalizeForJson(item));
-  if (typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([, item]) => item !== undefined)
-        .sort(([left], [right]) => left.localeCompare(right, "en"))
-        .map(([key, item]) => [key, normalizeForJson(item)]),
-    );
-  }
-  return String(value);
-}
+import {prettyJson} from "../core/index.js";
 
 export function serializeJson(value: unknown): string {
-  return `${JSON.stringify(normalizeForJson(value), null, 2)}\n`;
+  return `${prettyJson(value)}\n`;
 }
 
 export function humanize(value: unknown): string {

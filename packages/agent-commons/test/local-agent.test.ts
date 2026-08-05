@@ -1,10 +1,11 @@
 import Database from "better-sqlite3";
-import {mkdtempSync, realpathSync, rmSync} from "node:fs";
+import {mkdtempSync, readFileSync, realpathSync, rmSync} from "node:fs";
 import {mkdir} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, createIdentityProfileStore} from "../src/config/index.js";
+import {createFilesystemBoard} from "../src/board/index.js";
 import {hashAuditEvent} from "../src/core/index.js";
 import {createLocalCoordinator} from "../src/local/index.js";
 import {openLocalStore} from "../src/storage/index.js";
@@ -48,6 +49,8 @@ describe("local Agent coordination", () => {
     const coordinator = createLocalCoordinator({
       store,
       identity,
+      board: createFilesystemBoard({paths}),
+      version: "0.5.0-alpha.0",
       system: {
         cwd: () => workspace,
         hostname: () => "fixture-host",
@@ -128,6 +131,21 @@ describe("local Agent coordination", () => {
     expect(database.prepare("SELECT COUNT(*) FROM event_outbox").pluck().get()).toBe(3);
     expect(database.prepare("SELECT status FROM tasks").pluck().get()).toBe("claimed");
     database.close();
+    expect(
+      JSON.parse(
+        readFileSync(join(paths.board, "agents", "agent_1111111111111111.json"), "utf8"),
+      ),
+    ).toMatchObject({status: "offline"});
+    expect(
+      JSON.parse(
+        readFileSync(join(paths.board, "tasks", "task_2222222222222222.json"), "utf8"),
+      ),
+    ).toMatchObject({status: "claimed"});
+    expect(JSON.parse(readFileSync(join(paths.board, "status.json"), "utf8"))).toMatchObject({
+      version: "0.5.0-alpha.0",
+      agents: [expect.objectContaining({status: "offline"})],
+    });
+    expect(readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8").trim().split("\n")).toHaveLength(3);
     store.close();
   });
 

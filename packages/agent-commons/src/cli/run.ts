@@ -1,5 +1,6 @@
 import {readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
+import {createFilesystemBoard} from "../board/index.js";
 import {createIdentityProfileStore, createCommonsPaths, createScopeManager} from "../config/index.js";
 import type {CommonsEnvironment, IdentityProfileStore, ScopeManager} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
@@ -53,13 +54,22 @@ function createDependencies(options: RunCliOptions): CliDependencies {
   const environment = options.environment ?? process.env;
   const paths = createCommonsPaths(environment);
   const identity = createIdentityProfileStore({paths, environment});
+  const version = packageVersion();
   return {
-    version: packageVersion(),
+    version,
     identity,
     scope: createScopeManager({paths}),
     local: () => {
       const store = openLocalStore({paths});
-      return {coordinator: createLocalCoordinator({store, identity}), close: () => store.close()};
+      return {
+        coordinator: createLocalCoordinator({
+          store,
+          identity,
+          board: createFilesystemBoard({paths}),
+          version,
+        }),
+        close: () => store.close(),
+      };
     },
   };
 }

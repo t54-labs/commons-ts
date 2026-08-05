@@ -46,6 +46,32 @@ export interface PersistAgentRegistration {
   audit_created_at: string;
 }
 
+export interface LocalAuditEvent {
+  event_id: number;
+  event_type: string;
+  actor_agent_id: string | null;
+  task_id: string | null;
+  resource_id: string | null;
+  payload: Record<string, unknown>;
+  created_at: string;
+  event_hash: string;
+}
+
+export interface LocalAgentMutation {
+  agent: LocalAgentRecord;
+  audit: LocalAuditEvent;
+  task?: LocalTaskRecord;
+}
+
+export interface LocalStatus {
+  version: string;
+  agents: LocalAgentRecord[];
+  tasks: Array<Record<string, unknown>>;
+  active_leases: Array<Record<string, unknown>>;
+  unread_messages: Array<Record<string, unknown>>;
+  recent_events: Array<Record<string, unknown>>;
+}
+
 export interface LocalStore {
   readonly path: string;
   schemaVersion(): number;
@@ -54,11 +80,17 @@ export interface LocalStore {
   busyTimeoutMilliseconds(): number;
   integrityCheck(): string;
   backup(destination: string): Promise<void>;
-  registerAgent(input: PersistAgentRegistration): void;
-  heartbeatAgent(agentId: string, status: string | undefined, heartbeatAt: string, auditCreatedAt: string): void;
-  unregisterAgent(agentId: string, heartbeatAt: string, auditCreatedAt: string): void;
+  registerAgent(input: PersistAgentRegistration): LocalAgentMutation;
+  heartbeatAgent(
+    agentId: string,
+    status: string | undefined,
+    heartbeatAt: string,
+    auditCreatedAt: string,
+  ): LocalAgentMutation;
+  unregisterAgent(agentId: string, heartbeatAt: string, auditCreatedAt: string): LocalAgentMutation;
   listAgents(): LocalAgentRecord[];
   findAgent(agentId: string): LocalAgentRecord | null;
+  currentStatus(version: string): LocalStatus;
   close(): void;
 }
 
@@ -140,7 +172,7 @@ function appendAuditEvent(
   actorAgentId: string | null,
   taskId: string | null = null,
   resourceId: string | null = null,
-): void {
+): LocalAuditEvent {
   const previous = database
     .prepare("SELECT event_hash FROM audit_events ORDER BY event_id DESC LIMIT 1")
     .get() as AuditHashRow | undefined;
@@ -163,6 +195,16 @@ function appendAuditEvent(
       createdAt,
     );
   database.prepare("INSERT INTO event_outbox(event_id) VALUES(?)").run(result.lastInsertRowid);
+  return {
+    event_id: Number(result.lastInsertRowid),
+    event_type: eventType,
+    actor_agent_id: actorAgentId,
+    task_id: taskId,
+    resource_id: resourceId,
+    payload,
+    created_at: createdAt,
+    event_hash: eventHash,
+  };
 }
 
 export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
@@ -243,7 +285,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
           task.updated_at,
         );
     }
-    appendAuditEvent(
+    const audit = appendAuditEvent(
       database,
       "agent.registered",
       {agent_id: agent.agent_id, runtime: agent.runtime, workspace: agent.workspace},
@@ -251,6 +293,11 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       agent.agent_id,
       input.task?.task_id ?? null,
     );
+    return {
+      agent: database.prepare("SELECT * FROM agents WHERE agent_id = ?").get(agent.agent_id) as LocalAgentRecord,
+      audit,
+      ...(input.task === undefined ? {} : {task: input.task}),
+    };
   });
   const heartbeatAgent = database.transaction(
     (agentId: string, status: string | undefined, heartbeatAt: string, auditCreatedAt: string) => {
@@ -261,13 +308,17 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
           "UPDATE agents SET heartbeat_at = ?, status = COALESCE(?, status) WHERE agent_id = ?",
         )
         .run(heartbeatAt, status ?? null, agentId);
-      appendAuditEvent(
+      const audit = appendAuditEvent(
         database,
         "agent.heartbeat",
         {agent_id: agentId, status: status ?? null},
         auditCreatedAt,
         agentId,
       );
+      return {
+        agent: database.prepare("SELECT * FROM agents WHERE agent_id = ?").get(agentId) as LocalAgentRecord,
+        audit,
+      };
     },
   );
   const unregisterAgent = database.transaction(
@@ -277,13 +328,17 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       database
         .prepare("UPDATE agents SET status = 'offline', heartbeat_at = ? WHERE agent_id = ?")
         .run(heartbeatAt, agentId);
-      appendAuditEvent(
+      const audit = appendAuditEvent(
         database,
         "agent.unregistered",
         {agent_id: agentId},
         auditCreatedAt,
         agentId,
       );
+      return {
+        agent: database.prepare("SELECT * FROM agents WHERE agent_id = ?").get(agentId) as LocalAgentRecord,
+        audit,
+      };
     },
   );
   return {
@@ -309,6 +364,26 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       (database.prepare("SELECT * FROM agents WHERE agent_id = ?").get(agentId) as
         | LocalAgentRecord
         | undefined) ?? null,
+    currentStatus: (version) => ({
+      version,
+      agents: database
+        .prepare("SELECT * FROM agents ORDER BY heartbeat_at DESC")
+        .all() as LocalAgentRecord[],
+      tasks: database
+        .prepare("SELECT * FROM tasks ORDER BY updated_at DESC LIMIT 10")
+        .all() as Array<Record<string, unknown>>,
+      active_leases: database
+        .prepare("SELECT * FROM leases WHERE state = 'active' ORDER BY acquired_at DESC")
+        .all() as Array<Record<string, unknown>>,
+      unread_messages: (
+        database
+          .prepare("SELECT * FROM messages WHERE acked_at IS NULL ORDER BY created_at DESC LIMIT 10")
+          .all() as Array<Record<string, unknown>>
+      ).map((message) => ({...message, untrusted: true})),
+      recent_events: database
+        .prepare("SELECT * FROM audit_events ORDER BY event_id DESC LIMIT 10")
+        .all() as Array<Record<string, unknown>>,
+    }),
     close: () => {
       if (closed) return;
       closed = true;

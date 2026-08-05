@@ -1,6 +1,7 @@
 import {existsSync, realpathSync} from "node:fs";
 import {hostname as systemHostname} from "node:os";
 import {basename, dirname, resolve} from "node:path";
+import type {FilesystemBoard} from "../board/index.js";
 import type {IdentityProfileStore} from "../config/index.js";
 import {makeCommonsId, qualifyName, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
@@ -17,6 +18,8 @@ export interface LocalCoordinatorSystem {
 export interface CreateLocalCoordinatorOptions {
   store: LocalStore;
   identity: IdentityProfileStore;
+  board?: FilesystemBoard;
+  version?: string;
   system?: LocalCoordinatorSystem;
 }
 
@@ -87,6 +90,15 @@ function inferRepository(workspace: string): string | null {
 
 export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): LocalCoordinator {
   const system = options.system ?? defaultSystem;
+  const version = options.version ?? "0.5.0-alpha.0";
+
+  function publishMutation(mutation: ReturnType<LocalStore["heartbeatAgent"]>): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    options.board.publishAgent({...mutation.agent});
+    if (mutation.task) options.board.publishTask({...mutation.task});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
 
   return {
     registerAgent: (input = {}) => {
@@ -126,11 +138,12 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
             updated_at: registeredAt,
           }
         : undefined;
-      options.store.registerAgent({
+      const mutation = options.store.registerAgent({
         agent,
         ...(task === undefined ? {} : {task}),
         audit_created_at: utcTimestamp(system.now),
       });
+      publishMutation(mutation);
       return {
         agent_id: agentId,
         task_id: taskId,
@@ -143,11 +156,22 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     },
     heartbeatAgent: (agentId, status) => {
       const heartbeatAt = utcTimestamp(system.now);
-      options.store.heartbeatAgent(agentId, status, heartbeatAt, utcTimestamp(system.now));
+      const mutation = options.store.heartbeatAgent(
+        agentId,
+        status,
+        heartbeatAt,
+        utcTimestamp(system.now),
+      );
+      publishMutation(mutation);
       return {ok: true, agent_id: agentId, heartbeat_at: heartbeatAt};
     },
     unregisterAgent: (agentId) => {
-      options.store.unregisterAgent(agentId, utcTimestamp(system.now), utcTimestamp(system.now));
+      const mutation = options.store.unregisterAgent(
+        agentId,
+        utcTimestamp(system.now),
+        utcTimestamp(system.now),
+      );
+      publishMutation(mutation);
       return {ok: true, agent_id: agentId, status: "offline"};
     },
     listAgents: () => options.store.listAgents(),

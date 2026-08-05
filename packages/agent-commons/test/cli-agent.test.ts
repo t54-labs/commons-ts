@@ -90,6 +90,9 @@ describe("compiled local Agent CLI", () => {
     const unregistered = invoke(home, "agent", "unregister", agentId, "--json");
     expect(unregistered.status).toBe(0);
     expect(JSON.parse(unregistered.stdout)).toEqual({ok: true, agent_id: agentId, status: "offline"});
+    expect(existsSync(join(home, "board", "agents", `${agentId}.json`))).toBe(true);
+    expect(existsSync(join(home, "board", "status.json"))).toBe(true);
+    expect(existsSync(join(home, "board", "audit", "events.jsonl"))).toBe(true);
   });
 
   it("requires a configured human name before registration", async () => {
