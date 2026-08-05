@@ -1,0 +1,492 @@
+import {Agent, EnvHttpProxyAgent, fetch as undiciFetch} from "undici";
+import type {Dispatcher, Response as UndiciResponse} from "undici";
+import type {
+  CommonsEnvironment,
+  RemoteConfigStore,
+  RemoteDefinition,
+} from "../config/index.js";
+import {RemoteClientError, RemotePolicyDenied} from "../contracts/index.js";
+import {canonicalJson} from "../core/index.js";
+
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1_048_576;
+const DEFAULT_RETRY_DELAYS_MS = [100, 300] as const;
+
+export type RelayHttpMethod = "DELETE" | "GET" | "HEAD" | "PATCH" | "POST" | "PUT";
+
+export interface RelayRequestOptions {
+  method: RelayHttpMethod;
+  path: string;
+  payload?: Record<string, unknown>;
+  query?: Readonly<Record<string, unknown>>;
+  requireAuth?: boolean;
+  project?: string;
+  retry?: boolean;
+}
+
+export interface CreateRelayClientOptions {
+  config: RemoteConfigStore;
+  remote?: string;
+  project?: string;
+  environment?: CommonsEnvironment;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  retryDelaysMs?: readonly number[];
+  userAgent?: string;
+  fetch?: typeof undiciFetch;
+  sleep?: (milliseconds: number) => Promise<void>;
+}
+
+export interface RelayStatus {
+  ok: boolean;
+  remote: string;
+  url: string;
+  project: string;
+  auth_ready: true;
+  legacy_protocol: boolean;
+  health: Record<string, unknown>;
+  authenticated: Record<string, unknown>;
+}
+
+export interface RelayClient {
+  readonly remoteName: string;
+  resolveProject(project?: string): string;
+  request<T = unknown>(options: RelayRequestOptions): Promise<T>;
+  health(): Promise<Record<string, unknown>>;
+  status(project?: string): Promise<RelayStatus>;
+  registerAgent(
+    payload: Record<string, unknown>,
+    project?: string,
+  ): Promise<Record<string, unknown>>;
+  listAgents(project?: string): Promise<Record<string, unknown>[]>;
+  heartbeatAgent(
+    agentId: string,
+    status?: string,
+    project?: string,
+  ): Promise<Record<string, unknown>>;
+  close(): Promise<void>;
+}
+
+interface RelayErrorPayload {
+  error?: unknown;
+  error_code?: unknown;
+  error_source?: unknown;
+  details?: unknown;
+  remediation?: unknown;
+}
+
+function proxyValue(environment: CommonsEnvironment, uppercase: string, lowercase: string): string {
+  return environment[uppercase] ?? environment[lowercase] ?? "";
+}
+
+function isLoopback(url: URL): boolean {
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/gu, "");
+  return (
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    hostname.startsWith("127.") ||
+    hostname.startsWith("::ffff:127.")
+  );
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizedDetails(value: unknown): Record<string, unknown> {
+  return isRecord(value) ? {...value} : {};
+}
+
+function messageFrom(value: unknown, fallback: string): string {
+  return typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+function errorFromResponse(status: number, payload: unknown): RemoteClientError {
+  const body = isRecord(payload) ? (payload as RelayErrorPayload) : {};
+  const code = messageFrom(body.error_code, `relay_http_${status}`);
+  const details = normalizedDetails(body.details);
+  const remediation =
+    typeof body.remediation === "string" && body.remediation.length > 0
+      ? body.remediation
+      : undefined;
+  if (remediation !== undefined && details["remediation"] === undefined) {
+    details["remediation"] = remediation;
+  }
+  const message = messageFrom(body.error, `relay http error ${status}`);
+  if (status === 409) return new RemotePolicyDenied(message, details, code, remediation);
+  return new RemoteClientError(message, {
+    code,
+    source: messageFrom(body.error_source, "commons-relay"),
+    details,
+    ...(remediation === undefined ? {} : {remediation}),
+  });
+}
+
+async function readBoundedJson(
+  response: UndiciResponse,
+  maxResponseBytes: number,
+): Promise<unknown> {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+    await response.body?.cancel();
+    throw new RemoteClientError("relay response exceeds the client limit", {
+      code: "relay_response_too_large",
+      details: {max_bytes: maxResponseBytes, content_length: declaredLength},
+      remediation: "Request a smaller page or reduce the coordination payload size.",
+    });
+  }
+  if (!response.body) return {};
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let byteLength = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    byteLength += value.byteLength;
+    if (byteLength > maxResponseBytes) {
+      await reader.cancel();
+      throw new RemoteClientError("relay response exceeds the client limit", {
+        code: "relay_response_too_large",
+        details: {max_bytes: maxResponseBytes},
+        remediation: "Request a smaller page or reduce the coordination payload size.",
+      });
+    }
+    chunks.push(value);
+  }
+  if (byteLength === 0) return {};
+  const body = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString("utf8");
+  try {
+    return JSON.parse(body) as unknown;
+  } catch (error: unknown) {
+    throw new RemoteClientError("relay returned invalid JSON", {
+      code: "relay_invalid_response",
+      details: {status: response.status, content_type: response.headers.get("content-type")},
+      remediation: "Check that the configured URL points to a compatible Commons Relay.",
+      cause: error,
+    });
+  }
+}
+
+function requestUrl(remote: RemoteDefinition, path: string, query: Record<string, unknown>): URL {
+  const suffix = path.startsWith("/") ? path : `/${path}`;
+  let url: URL;
+  try {
+    url = new URL(`${remote.url.replace(/\/+$/u, "")}${suffix}`);
+  } catch (error: unknown) {
+    throw new RemoteClientError(`invalid relay url: ${remote.url}`, {
+      code: "relay_url_invalid",
+      remediation: "Configure the remote with a valid HTTP or HTTPS URL.",
+      cause: error,
+    });
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new RemoteClientError(`invalid relay url: ${remote.url}`, {
+      code: "relay_url_invalid",
+      remediation: "Configure the remote with a valid HTTP or HTTPS URL.",
+    });
+  }
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== null && value !== undefined) url.searchParams.set(key, String(value));
+  }
+  return url;
+}
+
+function projectMismatch(
+  project: string,
+  field: "payload_project_id" | "query_project_id",
+  embedded: unknown,
+): RemoteClientError {
+  return new RemoteClientError(
+    `project context does not match the request ${field === "payload_project_id" ? "payload" : "query"}`,
+    {
+      code: "project_context_mismatch",
+      details: {project, [field]: embedded},
+      remediation: "Use one --project value for the entire command.",
+    },
+  );
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function serializePayload(payload: Record<string, unknown>): string {
+  try {
+    return canonicalJson(payload);
+  } catch (error: unknown) {
+    throw new RemoteClientError("relay request payload must contain canonical JSON values", {
+      code: "relay_payload_invalid",
+      remediation: "Remove undefined, non-finite, function, symbol, and bigint values.",
+      cause: error,
+    });
+  }
+}
+
+export function createRelayClient(options: CreateRelayClientOptions): RelayClient {
+  const remoteName = options.remote ?? "default";
+  const environment = options.environment ?? process.env;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const fetch = options.fetch ?? undiciFetch;
+  const sleep = options.sleep ?? delay;
+  const userAgent = options.userAgent ?? "Commons/0.5.0-alpha.0";
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    throw new RemoteClientError("relay timeout must be a positive integer", {
+      code: "relay_timeout_invalid",
+    });
+  }
+  if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0) {
+    throw new RemoteClientError("relay response limit must be a positive integer", {
+      code: "relay_response_limit_invalid",
+    });
+  }
+  if (retryDelaysMs.some((value) => !Number.isSafeInteger(value) || value < 0)) {
+    throw new RemoteClientError("relay retry delays must be non-negative integers", {
+      code: "relay_retry_delay_invalid",
+    });
+  }
+
+  const directDispatcher = new Agent();
+  const proxyOptions = {
+    httpProxy: proxyValue(environment, "HTTP_PROXY", "http_proxy"),
+    httpsProxy: proxyValue(environment, "HTTPS_PROXY", "https_proxy"),
+    noProxy: proxyValue(environment, "NO_PROXY", "no_proxy"),
+  };
+  let remoteDispatcher: EnvHttpProxyAgent | undefined;
+  let closed = false;
+
+  function dispatcherFor(url: URL): Dispatcher {
+    if (isLoopback(url)) return directDispatcher;
+    if (remoteDispatcher) return remoteDispatcher;
+    try {
+      remoteDispatcher = new EnvHttpProxyAgent(proxyOptions);
+      return remoteDispatcher;
+    } catch (error: unknown) {
+      throw new RemoteClientError("relay proxy configuration is invalid", {
+        code: "relay_proxy_invalid",
+        remediation: "Check HTTP_PROXY, HTTPS_PROXY, and NO_PROXY.",
+        cause: error,
+      });
+    }
+  }
+
+  function currentRemote(): RemoteDefinition {
+    return options.config.get(remoteName);
+  }
+
+  function resolveProject(project?: string): string {
+    const resolved = project || options.project || currentRemote().project;
+    if (resolved) return resolved;
+    throw new RemoteClientError(
+      "project is required; pass --project or set a default project on the remote",
+      {
+        code: "project_context_required",
+        remediation:
+          "Pass --project <project>, enroll this workspace with a remote project, or configure a default with commons remote add --project <project>.",
+      },
+    );
+  }
+
+  async function request<T = unknown>(requestOptions: RelayRequestOptions): Promise<T> {
+    if (closed) {
+      throw new RemoteClientError("relay client is closed", {code: "relay_client_closed"});
+    }
+    const remote = currentRemote();
+    const method = requestOptions.method;
+    let payload = requestOptions.payload === undefined ? undefined : {...requestOptions.payload};
+    const query = {...requestOptions.query};
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "User-Agent": userAgent,
+    };
+    if (requestOptions.project) {
+      const project = requestOptions.project;
+      headers["X-Commons-Project"] = project;
+      if (["PATCH", "POST", "PUT"].includes(method)) {
+        const embedded = payload?.["project_id"];
+        if (embedded !== undefined && embedded !== null && embedded !== "" && embedded !== project) {
+          throw projectMismatch(project, "payload_project_id", embedded);
+        }
+        payload ??= {};
+        payload["project_id"] = project;
+      } else {
+        const embedded = query["project_id"];
+        if (embedded !== undefined && embedded !== null && embedded !== "" && embedded !== project) {
+          throw projectMismatch(project, "query_project_id", embedded);
+        }
+        query["project_id"] = project;
+      }
+    }
+    const url = requestUrl(remote, requestOptions.path, query);
+    if (requestOptions.requireAuth ?? true) {
+      headers["Authorization"] = `Bearer ${options.config.tokenFor(remote)}`;
+    }
+    const body = payload === undefined ? undefined : serializePayload(payload);
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const retry = requestOptions.retry ?? (method === "GET" || method === "HEAD");
+    const dispatcher = dispatcherFor(url);
+
+    for (let attempt = 0; ; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, {
+          method,
+          headers,
+          ...(body === undefined ? {} : {body}),
+          dispatcher,
+          signal: controller.signal,
+          redirect: "error",
+        });
+        if ([502, 503, 504].includes(response.status) && retry && attempt < retryDelaysMs.length) {
+          await response.body?.cancel();
+          clearTimeout(timer);
+          await sleep(retryDelaysMs[attempt] ?? 0);
+          continue;
+        }
+        const responsePayload = await readBoundedJson(response, maxResponseBytes);
+        if (!response.ok) throw errorFromResponse(response.status, responsePayload);
+        return responsePayload as T;
+      } catch (error: unknown) {
+        if (error instanceof RemoteClientError) throw error;
+        const failure = controller.signal.aborted
+          ? new RemoteClientError(`relay request timed out after ${timeoutMs}ms`, {
+              code: "relay_timeout",
+              details: {timeout_ms: timeoutMs},
+              remediation: "Check Relay reachability or increase the configured client timeout.",
+              cause: error,
+            })
+          : new RemoteClientError(`relay connection failed: ${String(error)}`, {
+              code: "relay_connection_failed",
+              remediation: "Check the relay URL, DNS, TLS, proxy, and network reachability.",
+              cause: error,
+            });
+        if (!retry || attempt >= retryDelaysMs.length) throw failure;
+        clearTimeout(timer);
+        await sleep(retryDelaysMs[attempt] ?? 0);
+        continue;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async function health(): Promise<Record<string, unknown>> {
+    const response = await request<unknown>({
+      method: "GET",
+      path: "/health",
+      requireAuth: false,
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay health response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response;
+  }
+
+  async function listAgents(project?: string): Promise<Record<string, unknown>[]> {
+    const response = await request<unknown>({
+      method: "GET",
+      path: "/v1/agents",
+      project: resolveProject(project),
+    });
+    if (!Array.isArray(response) || response.some((item) => !isRecord(item))) {
+      throw new RemoteClientError("relay Agent list response must be an array of objects", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response as Record<string, unknown>[];
+  }
+
+  async function status(project?: string): Promise<RelayStatus> {
+    const remote = currentRemote();
+    const healthResponse = await health();
+    const resolvedProject = resolveProject(project);
+    let authenticated: Record<string, unknown>;
+    let legacyProtocol = false;
+    try {
+      const response = await request<unknown>({
+        method: "GET",
+        path: "/v1/status",
+        project: resolvedProject,
+      });
+      if (!isRecord(response)) throw new RemoteClientError("relay status response must be an object");
+      authenticated = response;
+    } catch (error: unknown) {
+      if (!(error instanceof RemoteClientError) || error.code !== "relay_http_404") throw error;
+      await listAgents(resolvedProject);
+      authenticated = {ok: true, project_id: resolvedProject, protocol_version: "legacy"};
+      legacyProtocol = true;
+    }
+    return {
+      ok: Boolean(healthResponse["ok"] && authenticated["ok"]),
+      remote: remoteName,
+      url: remote.url,
+      project: resolvedProject,
+      auth_ready: true,
+      legacy_protocol: legacyProtocol,
+      health: healthResponse,
+      authenticated,
+    };
+  }
+
+  async function registerAgent(
+    payload: Record<string, unknown>,
+    project?: string,
+  ): Promise<Record<string, unknown>> {
+    const response = await request<unknown>({
+      method: "POST",
+      path: "/v1/agents/register",
+      project: resolveProject(project),
+      payload,
+      retry: false,
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay Agent registration response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response;
+  }
+
+  async function heartbeatAgent(
+    agentId: string,
+    statusValue = "online",
+    project?: string,
+  ): Promise<Record<string, unknown>> {
+    const response = await request<unknown>({
+      method: "POST",
+      path: "/v1/agents/heartbeat",
+      project: resolveProject(project),
+      payload: {agent_id: agentId, status: statusValue},
+      retry: true,
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay Agent heartbeat response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response;
+  }
+
+  return {
+    remoteName,
+    resolveProject,
+    request,
+    health,
+    status,
+    registerAgent,
+    listAgents,
+    heartbeatAgent,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await Promise.all([
+        directDispatcher.close(),
+        ...(remoteDispatcher === undefined ? [] : [remoteDispatcher.close()]),
+      ]);
+    },
+  };
+}

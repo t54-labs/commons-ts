@@ -20,3 +20,22 @@ export class RemoteClientError extends CommonsError {
     this.name = "RemoteClientError";
   }
 }
+
+export class RemotePolicyDenied extends RemoteClientError {
+  readonly statusCode = 409;
+
+  constructor(
+    message: string,
+    details: Record<string, unknown>,
+    code = "policy_denied",
+    remediation?: string,
+  ) {
+    super(message, {
+      code,
+      source: "commons-relay",
+      details,
+      ...(remediation === undefined ? {} : {remediation}),
+    });
+    this.name = "RemotePolicyDenied";
+  }
+}
