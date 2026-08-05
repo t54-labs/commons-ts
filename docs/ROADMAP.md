@@ -339,12 +339,12 @@ stored under `docs/research/`.
 
 | Area | Initial choice | Reason and gate |
 | --- | --- | --- |
-| Runtime | Active Node.js LTS, ESM | One runtime for CLI, Relay, tools, Console, and examples; pin exact range after support review. |
+| Runtime | Node.js 24 LTS, ESM | One production LTS runtime for CLI, Relay, tools, Console, and examples; keep Node 26 as non-blocking forward CI until it reaches LTS. |
 | Language | Strict TypeScript | Compile-time contracts plus runtime validation at every I/O boundary. |
 | Workspace | npm workspaces and lockfile | Minimal bootstrap for the npm-distributed CLI; benchmark clean install and publish layout. |
 | HTTP | Fastify | Schema-driven server lifecycle and plugin ecosystem; prove exact streaming and body-limit behavior. |
-| Schemas | One runtime schema system shared by HTTP and CLI | Select TypeBox/Ajv or Zod by an ADR; generated JSON Schema and stable error mapping are required. |
-| SQLite | `better-sqlite3` unless the storage spike disproves it | Synchronous transactions align with `BEGIN IMMEDIATE`; native addon portability and prebuild coverage are explicit gates. |
+| Schemas | JSON Schema-first; TypeBox/Ajv is the leading candidate | Pin the TypeBox/TypeScript generation through an ADR; generated schemas, stable errors, and framework-independent validation are required. |
+| SQLite | `better-sqlite3` unless the storage spike disproves it | Synchronous transactions align with `BEGIN IMMEDIATE`; Node 24 `node:sqlite` is still a Release Candidate, and native-addon portability remains an explicit gate. |
 | CLI | A small parser adapter over a maintained CLI library | Normalize global `--json` before parsing and golden-test every argv form. |
 | Tests | Vitest plus Playwright | Reuse the existing web test stack and add differential/process/concurrency fixtures. |
 | Assets | `sharp` plus pure TypeScript geometry | Replace Pillow while retaining deterministic pixel and mask outputs. |
