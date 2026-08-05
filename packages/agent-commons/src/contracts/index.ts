@@ -15,3 +15,4 @@ export type {
   RelayMessageReceipt,
   RelayMessageRecord,
 } from "./messages.js";
+export type {RelayEvent} from "./events.js";

@@ -1,9 +1,11 @@
 import {timingSafeEqual} from "node:crypto";
+import type {ServerResponse} from "node:http";
 import type {AddressInfo} from "node:net";
 import Fastify from "fastify";
 import type {FastifyError, FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import type {CommonsPaths} from "../config/index.js";
 import {RelayError} from "../contracts/index.js";
+import {canonicalJson} from "../core/index.js";
 import {openRelayStore} from "../storage/index.js";
 import type {RelayAgentPayload, RelayStore} from "../storage/index.js";
 import {RelayObjectBodySchema, RelayProjectQuerySchema} from "./contracts.js";
@@ -16,6 +18,9 @@ export interface CreateRelayServerOptions {
   token: string;
   databasePath?: string;
   store?: RelayStore;
+  eventPollIntervalMs?: number;
+  eventStreamLifetimeMs?: number;
+  eventBatchSize?: number;
 }
 
 export interface RelayListenOptions {
@@ -123,6 +128,60 @@ function integerQuery(
   return value;
 }
 
+function eventCursor(request: FastifyRequest, query: Record<string, unknown>): number {
+  const header = request.headers["last-event-id"];
+  const raw = String(
+    (Array.isArray(header) ? header[0] : header) ?? query["after"] ?? "0",
+  ).trim();
+  if (!/^\d+$/u.test(raw)) {
+    throw new RelayError("invalid event cursor", {
+      code: "invalid_event_cursor",
+      details: {cursor: raw},
+      remediation: "Use the last event id emitted by this Relay.",
+    });
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RelayError("invalid event cursor", {
+      code: "invalid_event_cursor",
+      details: {cursor: raw},
+      remediation: "Use the last event id emitted by this Relay.",
+    });
+  }
+  return value;
+}
+
+async function abortableDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(finish, milliseconds);
+    function finish(): void {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+    signal.addEventListener("abort", finish, {once: true});
+  });
+}
+
+async function writeStreamChunk(
+  response: ServerResponse,
+  chunk: string,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted || response.destroyed || response.writableEnded) return;
+  if (response.write(chunk)) return;
+  await new Promise<void>((resolve) => {
+    function finish(): void {
+      response.off("drain", finish);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+    response.once("drain", finish);
+    signal.addEventListener("abort", finish, {once: true});
+  });
+}
+
 function configureErrors(app: FastifyInstance): void {
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof RelayError) {
@@ -164,6 +223,18 @@ function configureErrors(app: FastifyInstance): void {
 
 export function createRelayServer(options: CreateRelayServerOptions): RelayServer {
   if (!options.token) throw new RelayError("COMMONS_RELAY_TOKEN is required");
+  const eventPollIntervalMs = options.eventPollIntervalMs ?? 1_000;
+  const eventStreamLifetimeMs = options.eventStreamLifetimeMs ?? 25_000;
+  const eventBatchSize = options.eventBatchSize ?? 100;
+  for (const [name, value, maximum] of [
+    ["eventPollIntervalMs", eventPollIntervalMs, 60_000],
+    ["eventStreamLifetimeMs", eventStreamLifetimeMs, 300_000],
+    ["eventBatchSize", eventBatchSize, 500],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) {
+      throw new RelayError(`${name} must be an integer between 1 and ${maximum}`);
+    }
+  }
   const store =
     options.store ??
     openRelayStore({
@@ -178,6 +249,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     connectionTimeout: 15_000,
   });
   let closed = false;
+  const eventStreams = new Set<AbortController>();
 
   function requireAuth(request: FastifyRequest): void {
     if (secureEqual(bearerToken(request), options.token)) return;
@@ -215,6 +287,56 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const query = request.query as {project_id?: string};
       const projectId = reconcileProjectContext(query.project_id, projectHeader(request));
       return store.status(projectId);
+    },
+  );
+
+  app.get(
+    "/v1/events",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request, reply) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      let afterEventId = eventCursor(request, query);
+      const controller = new AbortController();
+      const response = reply.raw;
+      const closeStream = (): void => controller.abort();
+      eventStreams.add(controller);
+      response.once("close", closeStream);
+      reply.hijack();
+      response.writeHead(200, {
+        "Cache-Control": "no-cache, no-store",
+        Connection: "keep-alive",
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "X-Accel-Buffering": "no",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.flushHeaders();
+      const deadline = Date.now() + eventStreamLifetimeMs;
+      try {
+        while (!controller.signal.aborted && Date.now() < deadline) {
+          const events = store.eventsAfter(projectId, afterEventId, eventBatchSize);
+          if (events.length > 0) {
+            for (const event of events) {
+              afterEventId = event.event_id;
+              await writeStreamChunk(
+                response,
+                `id: ${event.event_id}\nevent: activity\ndata: ${canonicalJson(event)}\n\n`,
+                controller.signal,
+              );
+            }
+          } else {
+            await writeStreamChunk(response, ": keep-alive\n\n", controller.signal);
+          }
+          await abortableDelay(eventPollIntervalMs, controller.signal);
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted && !response.destroyed) response.destroy(error as Error);
+      } finally {
+        eventStreams.delete(controller);
+        response.off("close", closeStream);
+        if (!response.destroyed && !response.writableEnded) response.end();
+      }
     },
   );
 
@@ -317,6 +439,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     close: async () => {
       if (closed) return;
       closed = true;
+      for (const stream of eventStreams) stream.abort();
       try {
         await app.close();
       } finally {

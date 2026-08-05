@@ -7,6 +7,7 @@ import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError, RelayDenied, RelayError} from "../contracts/index.js";
 import type {
+  RelayEvent,
   RelayInboxOptions,
   RelayInboxResult,
   RelayMessageAck,
@@ -94,6 +95,7 @@ export interface RelayStore {
   fetchInbox(projectId: string, agentId: string, options?: RelayInboxOptions): RelayInboxResult;
   getMessage(projectId: string, messageId: string, agentId: string): RelayMessageArchive;
   ackMessage(messageId: string, agentId?: string | null, projectId?: string | null): RelayMessageAck;
+  eventsAfter(projectId: string, afterEventId: number, limit?: number): RelayEvent[];
   status(projectId: string): RelayStatus;
   close(): void;
 }
@@ -239,6 +241,17 @@ function appendRelayAudit(
        VALUES(?, ?, ?, ?, ?, ?)`,
     )
     .run(projectId, eventType, actorAgentId, resourceId, canonicalJson(payload), createdAt);
+}
+
+function parseAuditPayload(value: string): Record<string, unknown> {
+  try {
+    const payload = JSON.parse(value) as unknown;
+    return payload !== null && typeof payload === "object" && !Array.isArray(payload)
+      ? {...(payload as Record<string, unknown>)}
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 function agentWithPresence(agent: RelayAgentRecord, now: DateFactory): RelayAgentPresence {
@@ -822,6 +835,20 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           .all(projectId) as RelayAgentRecord[]
       ).map((agent) => agentWithPresence(agent, now)),
     ...messages,
+    eventsAfter: (projectId, afterEventId, limit = 100) => {
+      const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
+      const rows = database
+        .prepare(
+          `SELECT * FROM audit_events
+           WHERE project_id = ? AND event_id > ?
+           ORDER BY event_id ASC
+           LIMIT ?`,
+        )
+        .all(projectId, afterEventId, effectiveLimit) as Array<
+        Omit<RelayEvent, "payload"> & {payload: string}
+      >;
+      return rows.map((event) => ({...event, payload: parseAuditPayload(event.payload)}));
+    },
     status: (projectId) => ({
       ok: true,
       service: "commons-relay",
@@ -846,6 +873,8 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         fenced_release: true,
         fenced_renewal: true,
         remote_tasks: true,
+        durable_events: true,
+        sse_events: true,
         console: true,
       },
       security_model: {
