@@ -9,6 +9,7 @@ import type {RelayAgentPayload, RelayStore} from "../storage/index.js";
 import {RelayObjectBodySchema, RelayProjectQuerySchema} from "./contracts.js";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
+const MAX_QUERY_LIMIT = 10_000;
 
 export interface CreateRelayServerOptions {
   paths: CommonsPaths;
@@ -82,6 +83,44 @@ function contentLength(request: FastifyRequest): number | null {
   const raw = request.headers["content-length"];
   const value = Number(Array.isArray(raw) ? raw[0] : raw);
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function queryValue(
+  query: Record<string, unknown>,
+  key: string,
+  defaultValue?: string,
+): string {
+  const value = query[key];
+  if (value !== null && value !== undefined) return String(value);
+  if (defaultValue !== undefined) return defaultValue;
+  throw new RelayError(`missing query parameter: ${key}`);
+}
+
+function integerQuery(
+  query: Record<string, unknown>,
+  key: string,
+  defaultValue: number,
+  minimum: number,
+  maximum: number,
+): number {
+  const raw = queryValue(query, key, String(defaultValue));
+  const normalized = raw.trim();
+  if (!/^[+-]?\d+$/u.test(normalized)) {
+    throw new RelayError(`invalid integer query parameter: ${key}`, {
+      code: "invalid_query_parameter",
+      details: {parameter: key, value: raw},
+      remediation: `Pass --${key} as an integer between ${minimum} and ${maximum}.`,
+    });
+  }
+  const value = Number(normalized);
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new RelayError(`query parameter out of range: ${key}`, {
+      code: "invalid_query_parameter",
+      details: {parameter: key, value, minimum, maximum},
+      remediation: `Pass --${key} as an integer between ${minimum} and ${maximum}.`,
+    });
+  }
+  return value;
 }
 
 function configureErrors(app: FastifyInstance): void {
@@ -179,6 +218,37 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     },
   );
 
+  app.get(
+    "/v1/inbox",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      const result = store.fetchInbox(projectId, queryValue(query, "agent_id"), {
+        unreadOnly: queryValue(query, "unread_only", "false").toLowerCase() === "true",
+        limit: integerQuery(query, "limit", 50, 1, MAX_QUERY_LIMIT),
+        ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+        ...(query["before"] ? {beforeMessageId: String(query["before"])} : {}),
+      });
+      return queryValue(query, "envelope", "false").toLowerCase() === "true"
+        ? result
+        : result.messages;
+    },
+  );
+
+  app.get(
+    "/v1/messages/:messageId",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const params = request.params as {messageId: string};
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      return store.getMessage(projectId, params.messageId, queryValue(query, "agent_id"));
+    },
+  );
+
   app.post(
     "/v1/agents/register",
     {schema: {body: RelayObjectBodySchema}},
@@ -198,6 +268,35 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as RelayAgentPayload)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
       return store.heartbeatAgent(body);
+    },
+  );
+
+  app.post(
+    "/v1/messages",
+    {schema: {body: RelayObjectBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as Record<string, unknown>)};
+      body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.sendMessage(body);
+    },
+  );
+
+  app.post(
+    "/v1/messages/:messageId/ack",
+    {schema: {body: RelayObjectBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as Record<string, unknown>)};
+      const params = request.params as {messageId: string};
+      const projectId = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.ackMessage(
+        params.messageId,
+        body["agent_id"] === null || body["agent_id"] === undefined
+          ? null
+          : String(body["agent_id"]),
+        projectId,
+      );
     },
   );
 
