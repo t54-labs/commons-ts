@@ -27,3 +27,9 @@ export type {
   RemoteConfigStoreOptions,
   RemoteDefinition,
 } from "./remote-config-store.js";
+export {createEventCursorStore} from "./event-cursor-store.js";
+export type {
+  EventCursorSaveResult,
+  EventCursorStore,
+  EventCursorStoreOptions,
+} from "./event-cursor-store.js";
