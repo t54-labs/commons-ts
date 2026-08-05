@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "distribution": "agent-commons==0.4.0",
+    "commit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+    "installation": "fresh isolated virtual environment from public package index"
+  },
+  "normalization": {
+    "COMMONS_HOME": "<COMMONS_HOME>",
+    "workspace": "<WORKSPACE>",
+    "pathAliases": [
+      "/private<WORKSPACE>",
+      "<WORKSPACE>"
+    ],
+    "lineWrapping": "Parser usage lines are compared as normalized whitespace tokens"
+  },
+  "topLevelCommands": [
+    "version",
+    "init",
+    "up",
+    "doctor",
+    "install-skill",
+    "user",
+    "scope",
+    "status",
+    "watch",
+    "board",
+    "daemon",
+    "relay",
+    "remote",
+    "agent",
+    "task",
+    "plan",
+    "msg",
+    "inbox",
+    "context",
+    "lease",
+    "resource",
+    "artifact",
+    "audit",
+    "export",
+    "run",
+    "deploy",
+    "db",
+    "git",
+    "browser",
+    "server",
+    "test"
+  ],
+  "cases": [
+    {
+      "name": "version-prefix-json",
+      "argv": ["--json", "version"],
+      "exitCode": 0,
+      "stdoutJson": {"version": "0.4.0"},
+      "stderr": ""
+    },
+    {
+      "name": "version-suffix-json",
+      "argv": ["version", "--json"],
+      "exitCode": 0,
+      "stdoutJson": {"version": "0.4.0"},
+      "stderr": ""
+    },
+    {
+      "name": "user-show-unconfigured",
+      "argv": ["user", "show", "--json"],
+      "exitCode": 0,
+      "stdoutJson": {
+        "config": "<COMMONS_HOME>/user.json",
+        "configured": false,
+        "name": null,
+        "slug": null,
+        "source": null
+      },
+      "stderr": ""
+    },
+    {
+      "name": "scope-resolve-unknown",
+      "argv": ["scope", "resolve", "--workspace", "<WORKSPACE>", "--json"],
+      "exitCode": 0,
+      "stdoutJson": {
+        "mode": "unknown",
+        "needs_user_decision": true,
+        "project": null,
+        "project_config": "<WORKSPACE>/.commons/project.toml",
+        "prompt": "This workspace has no Commons scope. Ask the user whether it should be remote work, local-only, or disabled before registering with Commons.",
+        "remote": null,
+        "scope": null,
+        "source": "default",
+        "workspace": "<WORKSPACE>"
+      },
+      "stderr": ""
+    },
+    {
+      "name": "scope-enroll-disabled",
+      "argv": ["scope", "enroll", "--workspace", "<WORKSPACE>", "--mode", "disabled", "--json"],
+      "exitCode": 0,
+      "stdoutJson": {
+        "mode": "disabled",
+        "needs_user_decision": false,
+        "project": null,
+        "project_config": "<WORKSPACE>/.commons/project.toml",
+        "remote": null,
+        "scope": "disabled",
+        "source": "project",
+        "workspace": "<WORKSPACE>"
+      },
+      "stderr": ""
+    },
+    {
+      "name": "scope-resolve-disabled",
+      "dependsOn": "scope-enroll-disabled",
+      "argv": ["scope", "resolve", "--workspace", "<WORKSPACE>", "--json"],
+      "exitCode": 0,
+      "stdoutJson": {
+        "mode": "disabled",
+        "needs_user_decision": false,
+        "project": null,
+        "project_config": "<WORKSPACE>/.commons/project.toml",
+        "remote": null,
+        "scope": "disabled",
+        "source": "project",
+        "workspace": "<WORKSPACE>"
+      },
+      "stderr": ""
+    },
+    {
+      "name": "missing-command",
+      "argv": [],
+      "exitCode": 2,
+      "stdout": "",
+      "stderrSemantic": {
+        "startsWith": "usage: commons",
+        "includes": [
+          "the following arguments are required: cmd"
+        ]
+      }
+    },
+    {
+      "name": "unknown-command",
+      "argv": ["does-not-exist"],
+      "exitCode": 2,
+      "stdout": "",
+      "stderrSemantic": {
+        "startsWith": "usage: commons",
+        "includes": [
+          "argument cmd: invalid choice: 'does-not-exist'",
+          "'version'",
+          "'test'"
+        ]
+      }
+    }
+  ]
+}
