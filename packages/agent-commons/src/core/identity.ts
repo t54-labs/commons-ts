@@ -1,4 +1,5 @@
 import {caseFold} from "unicode-case-folding";
+import {CommonsError} from "../contracts/index.js";
 
 export const MAX_USER_NAME_LENGTH = 64;
 export const MAX_USER_SLUG_LENGTH = 24;
@@ -18,18 +19,10 @@ export interface IdentityErrorOptions {
   details?: Record<string, unknown>;
 }
 
-export class IdentityError extends Error {
-  readonly code: string;
-  readonly source = "commons-cli";
-  readonly remediation: string | undefined;
-  readonly details: Record<string, unknown>;
-
+export class IdentityError extends CommonsError {
   constructor(message: string, options: IdentityErrorOptions) {
-    super(message);
+    super(message, {...options, source: "commons-cli"});
     this.name = "IdentityError";
-    this.code = options.code;
-    this.remediation = options.remediation;
-    this.details = options.details ?? {};
   }
 }
 
@@ -157,4 +150,3 @@ export function handleHasUserPrefix(handle: string | null | undefined, slug: str
   const prefix = `${slug}-`;
   return normalized.startsWith(prefix) && characterLength(normalized) > characterLength(prefix);
 }
-
