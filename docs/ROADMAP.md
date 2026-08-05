@@ -10,6 +10,13 @@
 **Target package:** `agent-commons` on npm, subject to name and publishing approval  
 **Current Python release line:** `0.4.x`
 
+### Current execution state
+
+| Milestone | Status at planning close |
+| --- | --- |
+| M0 | In progress: repository and working agreement are complete; frozen fixtures and machine-readable ledgers remain |
+| M1-M13 | Not started |
+
 ## 1. Executive decision
 
 Commons should be rewritten as a TypeScript product, not translated file by
@@ -249,7 +256,7 @@ the source only after its behavior is owned and tested in the target module.
 | `commons/daemon.py` | Background watch/reconcile loop | `packages/cli` runtime supervisor |
 | `commons/daemon_control.py` | Daemon process lifecycle | `packages/cli` process control |
 | `commons/db.py` | Local SQLite schema and transactions | `packages/storage` |
-| `commons/http_server.py` | Local HTTP helpers | `packages/server` |
+| `commons/http_server.py` | HTTP binding without reverse-DNS stalls | `apps/relay` and daemon transport inside `packages/cli` |
 | `commons/identity.py` | Human/Agent identity | `packages/core` |
 | `commons/paths.py` | Config and state path resolution | `packages/config` |
 | `commons/remote.py` | Relay client and pagination | `packages/client` |
@@ -566,8 +573,9 @@ the new history contains no source-repository metadata or secret.
   orchestration, TypeScript project references, source maps, and publish
   boundaries.
 - **M1.3:** Run a SQLite spike for WAL, foreign keys, busy timeout,
-  `BEGIN IMMEDIATE`, backup, concurrent processes, native prebuilds, and
-  graceful close; select the driver only after the matrix passes.
+  `BEGIN IMMEDIATE`, backup, concurrent processes, native prebuilds, graceful
+  close, and event-loop impact. Decide whether Relay coordination/storage runs
+  in-process or in a dedicated worker only after the matrix passes.
 - **M1.4:** Write the HTTP ADR after proving streaming, disconnect, body limit,
   cookie, proxy, timeout, graceful shutdown, and error-mapping behavior.
 - **M1.5:** Select one runtime schema system and generate JSON Schema for wire
@@ -692,8 +700,9 @@ concurrency invariants pass, and rollback is demonstrated.
 
 - **M5.1:** Implement `LocalCoordinator` registration, heartbeat, list, status,
   lookup, and unregister use cases.
-- **M5.2:** Implement task create, update, claim, start, block, unblock, review,
-  complete, fail, cancel, list, and show.
+- **M5.2:** Implement task create, update, claim, block, unblock, complete, fail,
+  cancel, list, and show. Preserve additional states accepted through update or
+  emitted by guarded operations without inventing new CLI subcommands.
 - **M5.3:** Implement plan publish, show, and diff with stable versions and audit
   links.
 - **M5.4:** Implement direct/broadcast send, inbox, read, reply, acknowledge,
@@ -765,7 +774,8 @@ replace the Python CLI for opt-in users without changing their state.
 - **M7.5:** Define a transport interface and optional WebSocket spike. Adopt
   WebSocket only if it preserves the same durable cursor and recovery contract.
 - **M7.6:** Implement Relay startup, migration lock, auth, request IDs, body
-  limits, validation, CORS/proxy policy, graceful shutdown, and health/readiness.
+  limits, validation, CORS/proxy policy, graceful shutdown, health/readiness,
+  and the storage execution placement selected by the SQLite ADR.
 - **M7.7:** Implement Agent register/list/heartbeat endpoints and activity
   windows.
 - **M7.8:** Implement message send/broadcast/inbox/get/read/ack endpoints,
@@ -870,8 +880,8 @@ is the frozen external oracle used by compatibility CI.
   command injection, path traversal, symlinks, SQL injection, cookie attacks,
   proxy headers, and log redaction.
 - **M10.7:** Benchmark startup, common CLI reads/writes, register, inbox, lease,
-  large-project Console queries, SSE fanout, memory, and container size against
-  explicit budgets and the Python baseline.
+  large-project Console queries, SSE fanout, event-loop lag, memory, and
+  container size against explicit budgets and the Python baseline.
 - **M10.8:** Run soak tests with Relay restart, subscriber restart, database
   contention, network partitions, clock changes, and machine sleep/wake.
 - **M10.9:** Perform an independent architecture review, security review, and
@@ -1009,6 +1019,40 @@ Some work can proceed in parallel after interfaces stabilize:
 The critical path is compatibility contracts -> SQLite compatibility -> CLI and
 Relay mixed-version matrix -> runtime recovery -> staging rollback -> cutover.
 
+### 9.1 Delivery model and effort bands
+
+These are engineering effort bands, not calendar commitments. They assume three
+senior contributors working in parallel after contracts stabilize:
+
+- one core/data owner for domain, SQLite, migrations, and audit;
+- one CLI/runtime owner for packaging, process behavior, Skills, and adapters;
+- one Relay/Console/platform owner for HTTP, streams, Console, CI, and rollout.
+
+Security and operations review must be independent of the implementation owner.
+
+| Milestone | Estimated focused effort | Main owner |
+| --- | --- | --- |
+| M0 | 3-5 engineer-days | Tech lead and data owner |
+| M1 | 1.5-2.5 engineer-weeks | Tech lead with all owners |
+| M2 | 1-1.5 engineer-weeks | Platform owner |
+| M3 | 2-3 engineer-weeks | Core/data owner |
+| M4 | 3-5 engineer-weeks | Core/data owner |
+| M5 | 2-3 engineer-weeks | Core/data and CLI owners |
+| M6 | 3-5 engineer-weeks | CLI/runtime owner |
+| M7 | 4-6 engineer-weeks | Relay/platform and data owners |
+| M8 | 4-6 engineer-weeks | CLI/runtime owner |
+| M9 | 3-5 engineer-weeks | Console/platform owner |
+| M10 | 3-5 engineer-weeks | All owners plus independent reviewers |
+| M11 | 2-3 engineer-weeks | Platform and documentation owners |
+| M12 | 1-2 engineer-weeks plus observation window | Operations owner |
+| M13 | 3-5 engineer-days after support window | Tech lead |
+
+With three experienced contributors, the likely critical-path range is about
+18-26 calendar weeks before the production observation window. One contributor
+should plan for roughly 32-45 weeks. These ranges must be recalibrated after the
+Milestone 1 SQLite, protocol, and runtime-adapter spikes; those are the highest
+variance items.
+
 ## 10. Release, cutover, and rollback policy
 
 ### 10.1 Version strategy
@@ -1066,6 +1110,7 @@ The Relay is cut over only after:
 | Mechanical translation changes hidden behavior | Data or coordination regression | Frozen oracle, machine-readable ledger, differential tests, mixed matrix |
 | SQLite driver differs under contention | Duplicate lease holder or locked Relay | Driver spike, real multi-process tests, explicit transactions, soak tests |
 | Native SQLite addon hurts install portability | Broken global CLI install | Prebuild matrix, clean tarball installs, fallback ADR before commitment |
+| Synchronous SQLite blocks the Relay event loop | Slow health checks, streams, and Console | Measure event-loop lag; move coordination/storage into a dedicated worker if budgets fail |
 | Node event loop changes sync/stream behavior | Lost disconnect or shutdown work | Abort signals, graceful lifecycle tests, bounded stream and reconciliation |
 | WebSocket is mistaken for durability | Missed messages after sleep/restart | Durable outbox/cursor, supervisor, periodic reconciliation, runtime adapter |
 | Old pipx binary shadows npm binary | Users run stale behavior silently | Doctor path inventory, installer remediation, explicit migration output |

@@ -126,6 +126,13 @@ tests pass:
 9. Close handles cleanly during signals and graceful Relay shutdown.
 10. Meet large-project query and event-stream latency budgets.
 
+The Relay spike must also measure event-loop lag. The local CLI can safely use a
+synchronous driver for short operations, but the server must move coordination
+and storage into a dedicated worker thread if production-shaped queries or
+transactions violate request, health-check, or stream budgets. That worker must
+own complete transaction-scoped use cases; splitting one lease operation across
+multiple RPC calls would destroy atomicity.
+
 Retain a storage adapter so `node:sqlite` can be reconsidered after it becomes
 stable and passes the same matrix. The adapter must model Commons transactions,
 not expose a generic SQL abstraction or ORM.

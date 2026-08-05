@@ -143,8 +143,9 @@ test
 - `remote lease acquire|list|renew|release`
 - `remote task create|update|list|show`
 - local `agent register|heartbeat|list|status|show|unregister`
-- local task create/update/claim/start/block/unblock/review/complete/fail/cancel,
-  list, and show
+- local task create/update/claim/block/unblock/complete/fail/cancel, list, and
+  show; additional statuses can be supplied through update or emitted by
+  guarded operations
 - `plan publish|show|diff`
 - `msg send|broadcast|inbox|read|reply|ack`
 - `context publish|request|show`
