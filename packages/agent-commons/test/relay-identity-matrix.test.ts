@@ -1,0 +1,288 @@
+import Database from "better-sqlite3";
+import {spawn, spawnSync, type ChildProcess} from "node:child_process";
+import {mkdtempSync, rmSync} from "node:fs";
+import {createServer} from "node:net";
+import {tmpdir} from "node:os";
+import {dirname, join, resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {afterEach, describe, expect, it} from "vitest";
+
+interface Runtime {
+  label: "python" | "typescript";
+  command: string;
+  prefix: string[];
+}
+
+interface RunningRelay {
+  child: ChildProcess;
+  databasePath: string;
+  stderr: string[];
+  stdout: string[];
+  stop(): Promise<void>;
+  url: string;
+}
+
+const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
+const pythonCli = process.env["COMMONS_PYTHON_CLI"];
+const relayProcesses: RunningRelay[] = [];
+const temporaryDirectories: string[] = [];
+
+function makeTemporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "commons-identity-matrix-test-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+function runtime(label: Runtime["label"]): Runtime {
+  if (label === "python") {
+    if (!pythonCli) throw new Error("COMMONS_PYTHON_CLI is required for the compatibility matrix");
+    return {label, command: pythonCli, prefix: []};
+  }
+  return {label, command: process.execPath, prefix: [typescriptCli]};
+}
+
+async function reservePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolvePromise();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("test socket has no TCP address");
+  const port = address.port;
+  await new Promise<void>((resolvePromise, reject) =>
+    server.close((error) => (error ? reject(error) : resolvePromise())),
+  );
+  return port;
+}
+
+async function relayResponds(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${url}/health`, {signal: AbortSignal.timeout(100)});
+    return response.ok && ((await response.json()) as {ok?: unknown}).ok === true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForRelay(child: ChildProcess, url: string, output: () => string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(`Relay exited before readiness: ${output()}`);
+    }
+    if (await relayResponds(url)) return;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+  throw new Error(`Relay did not become ready: ${output()}`);
+}
+
+async function stopProcess(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  child.kill("SIGTERM");
+  const stopped = await Promise.race([
+    new Promise<boolean>((resolvePromise) => child.once("exit", () => resolvePromise(true))),
+    new Promise<boolean>((resolvePromise) => setTimeout(() => resolvePromise(false), 2_000)),
+  ]);
+  if (stopped) return;
+  child.kill("SIGKILL");
+  await new Promise<void>((resolvePromise) => child.once("exit", () => resolvePromise()));
+}
+
+async function startRelay(
+  relayRuntime: Runtime,
+  root: string,
+  token: string,
+): Promise<RunningRelay> {
+  const port = await reservePort();
+  const url = `http://127.0.0.1:${port}`;
+  const databasePath = join(root, `${relayRuntime.label}-relay.db`);
+  const child = spawn(
+    relayRuntime.command,
+    [
+      ...relayRuntime.prefix,
+      "relay",
+      "serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--db",
+      databasePath,
+      "--token",
+      token,
+    ],
+    {
+      env: {
+        ...process.env,
+        COMMONS_HOME: join(root, `${relayRuntime.label}-relay-home`),
+        HTTP_PROXY: "not-a-url",
+        HTTPS_PROXY: "not-a-url",
+        NO_PROXY: "",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  child.stdout?.setEncoding("utf8");
+  child.stderr?.setEncoding("utf8");
+  child.stdout?.on("data", (chunk: string) => stdout.push(chunk));
+  child.stderr?.on("data", (chunk: string) => stderr.push(chunk));
+  const running: RunningRelay = {
+    child,
+    databasePath,
+    stderr,
+    stdout,
+    url,
+    stop: async () => stopProcess(child),
+  };
+  relayProcesses.push(running);
+  await waitForRelay(child, url, () => `${stdout.join("")}\n${stderr.join("")}`);
+  return running;
+}
+
+function invoke(
+  clientRuntime: Runtime,
+  home: string,
+  token: string,
+  ...argv: string[]
+): Record<string, unknown> | Record<string, unknown>[] {
+  const result = spawnSync(clientRuntime.command, [...clientRuntime.prefix, ...argv, "--json"], {
+    cwd: dirname(home),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      COMMONS_HOME: home,
+      MATRIX_RELAY_TOKEN: token,
+      HTTP_PROXY: "not-a-url",
+      HTTPS_PROXY: "not-a-url",
+      NO_PROXY: "",
+    },
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `${clientRuntime.label} CLI failed (${String(result.status)}): ${result.stdout}\n${result.stderr}`,
+    );
+  }
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout) as Record<string, unknown> | Record<string, unknown>[];
+}
+
+afterEach(async () => {
+  await Promise.all(relayProcesses.splice(0).map(async (relay) => relay.stop()));
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
+
+const matrixDescribe = pythonCli ? describe : describe.skip;
+
+matrixDescribe("Python 0.4 and TypeScript identity interoperability", () => {
+  it("uses the frozen Python 0.4.0 oracle", () => {
+    const oracle = runtime("python");
+    const result = spawnSync(oracle.command, [...oracle.prefix, "version", "--json"], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual({version: "0.4.0"});
+  });
+
+  const combinations = [
+    ["python", "python"],
+    ["python", "typescript"],
+    ["typescript", "python"],
+    ["typescript", "typescript"],
+  ] as const;
+
+  for (const [clientLabel, relayLabel] of combinations) {
+    it(`${clientLabel} client -> ${relayLabel} Relay`, async () => {
+      const root = makeTemporaryDirectory();
+      const token = `matrix-${clientLabel}-${relayLabel}`;
+      const relay = await startRelay(runtime(relayLabel), root, token);
+      const client = runtime(clientLabel);
+      const home = join(root, `${clientLabel}-client-home`);
+      invoke(client, home, token, "user", "set", "--name", "Sergio");
+      invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "add",
+        "default",
+        "--url",
+        relay.url,
+        "--token-env",
+        "MATRIX_RELAY_TOKEN",
+        "--project",
+        "matrix",
+      );
+      expect(invoke(client, home, token, "remote", "status")).toMatchObject({
+        ok: true,
+        project: "matrix",
+      });
+      const registered = invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "agent",
+        "register",
+        "--runtime",
+        clientLabel === "python" ? "claude-code" : "codex",
+        "--workspace",
+        `/private/${clientLabel}-${relayLabel}/platform-api`,
+        "--device-name",
+        `${clientLabel} device`,
+        "--handle",
+        `${clientLabel}-${relayLabel}`,
+      ) as Record<string, unknown>;
+      expect(registered).toMatchObject({
+        project_id: "matrix",
+        handle: `sergio-${clientLabel}-${relayLabel}`,
+        user_name: "Sergio",
+        workspace: "platform-api",
+        workspace_path_redacted: true,
+      });
+      const agentId = String(registered["agent_id"]);
+      expect(invoke(client, home, token, "remote", "agent", "list")).toEqual([
+        expect.objectContaining({agent_id: agentId, active: true}),
+      ]);
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "agent",
+          "heartbeat",
+          "--agent",
+          agentId,
+          "--status",
+          "busy",
+        ),
+      ).toMatchObject({agent_id: agentId, status: "busy", active: true});
+
+      await relay.stop();
+      const database = new Database(relay.databasePath, {readonly: true});
+      expect(
+        database
+          .prepare(
+            "SELECT handle, user_name, runtime, workspace, status FROM agents WHERE project_id = ?",
+          )
+          .get("matrix"),
+      ).toEqual({
+        handle: `sergio-${clientLabel}-${relayLabel}`,
+        user_name: "Sergio",
+        runtime: clientLabel === "python" ? "claude-code" : "codex",
+        workspace: "platform-api",
+        status: "busy",
+      });
+      database.close();
+    });
+  }
+});
