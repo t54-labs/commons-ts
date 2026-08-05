@@ -10,4 +10,11 @@ export type {
   PersistAgentRegistration,
 } from "./local-store.js";
 export {openRelayStore} from "./relay-store.js";
-export type {OpenRelayStoreOptions, RelayStore} from "./relay-store.js";
+export type {
+  OpenRelayStoreOptions,
+  RelayAgentPayload,
+  RelayAgentPresence,
+  RelayAgentRecord,
+  RelayStatus,
+  RelayStore,
+} from "./relay-store.js";

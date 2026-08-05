@@ -1,0 +1,210 @@
+import Database from "better-sqlite3";
+import {mkdtempSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach, describe, expect, it} from "vitest";
+import {createCommonsPaths} from "../src/config/index.js";
+import {openRelayStore} from "../src/storage/index.js";
+
+const temporaryDirectories: string[] = [];
+
+function makeTemporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "commons-relay-agent-test-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
+
+describe("Relay Agent identity and presence", () => {
+  it("registers an attributed Agent and preserves identity on re-registration", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const timestamps = [
+      new Date("2026-08-05T20:59:58Z"),
+      new Date("2026-08-05T20:59:59Z"),
+      new Date("2026-08-05T21:00:00Z"),
+      new Date("2026-08-05T21:00:01Z"),
+      new Date("2026-08-05T21:05:00Z"),
+      new Date("2026-08-05T21:05:01Z"),
+      new Date("2026-08-05T21:05:02Z"),
+    ];
+    const store = openRelayStore({
+      paths,
+      now: () => timestamps.shift() ?? new Date("2026-08-05T21:05:02Z"),
+      makeId: (prefix) => `${prefix}_1111111111111111`,
+      randomIndex: () => 0,
+    });
+
+    expect(
+      store.registerAgent({
+        project_id: "platform-api",
+        runtime: "codex",
+        handle: "@sergio-api",
+        user_name: "Sergio",
+        name: "api",
+        host: "Sergio Mac",
+        workspace: "commons-ts",
+      }),
+    ).toEqual({
+      project_id: "platform-api",
+      agent_id: "agent_1111111111111111",
+      handle: "sergio-api",
+      contact_code: "222222",
+      name: "Sergio-api",
+      user_name: "Sergio",
+      user_slug: "sergio",
+      runtime: "codex",
+      host: "Sergio Mac",
+      workspace: "commons-ts",
+      task_id: null,
+      status: "online",
+      registered_at: "2026-08-05T21:00:00Z",
+      heartbeat_at: "2026-08-05T21:00:00Z",
+    });
+    expect(
+      store.registerAgent({
+        project_id: "platform-api",
+        agent_id: "agent_1111111111111111",
+        runtime: "codex",
+        handle: "sergio-api",
+      }),
+    ).toMatchObject({
+      agent_id: "agent_1111111111111111",
+      user_name: "Sergio",
+      user_slug: "sergio",
+      contact_code: "222222",
+      registered_at: "2026-08-05T21:00:00Z",
+      heartbeat_at: "2026-08-05T21:05:00Z",
+    });
+    expect(store.listAgents("platform-api")).toEqual([
+      expect.objectContaining({
+        agent_id: "agent_1111111111111111",
+        presence: "online",
+        active: true,
+        last_seen_seconds: 2,
+      }),
+    ]);
+    expect(store.status("platform-api")).toMatchObject({
+      ok: true,
+      service: "commons-relay",
+      protocol_version: 1,
+      project_id: "platform-api",
+      agents: 1,
+      active_leases: 0,
+      features: {fenced_renewal: true, remote_tasks: true},
+    });
+    const database = new Database(paths.relayDatabase, {readonly: true});
+    expect(database.prepare("SELECT display_name FROM projects").pluck().get()).toBe("Platform Api");
+    expect(
+      database.prepare("SELECT event_type, actor_agent_id FROM audit_events ORDER BY event_id").all(),
+    ).toEqual([
+      {event_type: "agent.registered", actor_agent_id: "agent_1111111111111111"},
+      {event_type: "agent.registered", actor_agent_id: "agent_1111111111111111"},
+    ]);
+    database.close();
+    store.close();
+  });
+
+  it("requires human attribution and a matching prefixed handle", () => {
+    const root = makeTemporaryDirectory();
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      makeId: (prefix) => `${prefix}_1111111111111111`,
+    });
+
+    expect(() =>
+      store.registerAgent({project_id: "fixture", runtime: "codex", handle: "anonymous"}),
+    ).toThrowError(expect.objectContaining({code: "user_name_required"}));
+    expect(() =>
+      store.registerAgent({
+        project_id: "fixture",
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "anonymous",
+      }),
+    ).toThrowError(expect.objectContaining({code: "agent_handle_user_prefix_required"}));
+    store.close();
+  });
+
+  it("returns suggestions for a conflicting handle and rejects an owner change", () => {
+    const root = makeTemporaryDirectory();
+    let id = 0;
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      makeId: (prefix) => `${prefix}_${String(++id).padStart(16, "0")}`,
+      randomIndex: () => id,
+    });
+    const first = store.registerAgent({
+      project_id: "fixture",
+      runtime: "codex",
+      user_name: "Sergio",
+      handle: "sergio-api",
+    });
+
+    expect(() =>
+      store.registerAgent({
+        project_id: "fixture",
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-api",
+      }),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "agent_handle_conflict",
+        statusCode: 409,
+        details: expect.objectContaining({suggested_handles: ["sergio-api-2", "sergio-api-3", "sergio-api-4"]}),
+      }),
+    );
+    expect(() =>
+      store.registerAgent({
+        project_id: "fixture",
+        agent_id: first.agent_id,
+        runtime: "codex",
+        user_name: "Alice",
+        handle: "alice-api",
+      }),
+    ).toThrowError(expect.objectContaining({code: "agent_user_identity_conflict"}));
+    store.close();
+  });
+
+  it("updates valid presence and rejects invalid or unknown heartbeats", () => {
+    const root = makeTemporaryDirectory();
+    const timestamps = [
+      new Date("2026-08-05T21:09:58Z"),
+      new Date("2026-08-05T21:09:59Z"),
+      new Date("2026-08-05T21:10:00Z"),
+      new Date("2026-08-05T21:10:01Z"),
+      new Date("2026-08-05T21:11:00Z"),
+      new Date("2026-08-05T21:11:01Z"),
+      new Date("2026-08-05T21:11:02Z"),
+    ];
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      now: () => timestamps.shift() ?? new Date("2026-08-05T21:11:03Z"),
+      makeId: (prefix) => `${prefix}_1111111111111111`,
+      randomIndex: () => 0,
+    });
+    const agent = store.registerAgent({
+      project_id: "fixture",
+      runtime: "codex",
+      user_name: "Sergio",
+      handle: "sergio-api",
+    });
+
+    expect(
+      store.heartbeatAgent({project_id: "fixture", agent_id: agent.agent_id, status: "busy"}),
+    ).toMatchObject({status: "busy", presence: "online", active: true});
+    expect(() =>
+      store.heartbeatAgent({project_id: "fixture", agent_id: agent.agent_id, status: "sleeping"}),
+    ).toThrowError(expect.objectContaining({code: "invalid_agent_status"}));
+    expect(() =>
+      store.heartbeatAgent({project_id: "fixture", agent_id: "agent_missing", status: "online"}),
+    ).toThrowError(expect.objectContaining({code: "agent_not_found"}));
+    store.close();
+  });
+});

@@ -1,12 +1,22 @@
 import Database from "better-sqlite3";
+import {randomInt} from "node:crypto";
 import {chmodSync, mkdirSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
-import {RelayError} from "../contracts/index.js";
-import {canonicalResourceId, utcTimestamp} from "../core/index.js";
-import type {DateFactory} from "../core/index.js";
+import {CommonsError, RelayDenied, RelayError} from "../contracts/index.js";
+import {
+  canonicalJson,
+  canonicalResourceId,
+  handleHasUserPrefix,
+  MAX_AGENT_HANDLE_LENGTH,
+  makeCommonsId,
+  profileFromName,
+  qualifyName,
+  utcTimestamp,
+} from "../core/index.js";
+import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
 import {RELAY_SCHEMA} from "./relay-schema.js";
 
 export interface OpenRelayStoreOptions {
@@ -14,6 +24,51 @@ export interface OpenRelayStoreOptions {
   databasePath?: string;
   now?: DateFactory;
   nowSeconds?: () => number;
+  makeId?: (prefix: CommonsIdPrefix) => string;
+  randomIndex?: (maximumExclusive: number) => number;
+  requireUserPrefix?: boolean;
+}
+
+export interface RelayAgentRecord {
+  project_id: string;
+  agent_id: string;
+  handle: string | null;
+  contact_code: string | null;
+  name: string | null;
+  user_name: string | null;
+  user_slug: string | null;
+  runtime: string;
+  host: string | null;
+  workspace: string | null;
+  task_id: string | null;
+  status: string;
+  registered_at: string;
+  heartbeat_at: string;
+}
+
+export interface RelayAgentPresence extends RelayAgentRecord {
+  presence: "online" | "idle" | "offline";
+  active: boolean;
+  last_seen_at: string;
+  last_seen_seconds: number;
+}
+
+export type RelayAgentPayload = Readonly<Record<string, unknown>>;
+
+export interface RelayStatus {
+  ok: true;
+  service: "commons-relay";
+  protocol_version: 1;
+  project_id: string;
+  agents: number;
+  active_leases: number;
+  features: Record<string, boolean>;
+  security_model: {
+    authentication: "shared_bearer_token";
+    actor_bound: false;
+    project_authorization: "trusted_team_namespace";
+    trust_boundary: "single_trusted_team";
+  };
 }
 
 export interface RelayStore {
@@ -23,6 +78,10 @@ export interface RelayStore {
   busyTimeoutMilliseconds(): number;
   integrityCheck(): string;
   backup(destination: string): Promise<void>;
+  registerAgent(payload: RelayAgentPayload): RelayAgentRecord;
+  heartbeatAgent(payload: RelayAgentPayload): RelayAgentPresence;
+  listAgents(projectId: string): RelayAgentPresence[];
+  status(projectId: string): RelayStatus;
   close(): void;
 }
 
@@ -105,6 +164,88 @@ function humanizeProjectId(projectId: string): string {
     .map((word) => `${word.slice(0, 1).toUpperCase()}${word.slice(1).toLowerCase()}`)
     .join(" ");
   return display || projectId;
+}
+
+function required(payload: RelayAgentPayload, key: string): string {
+  const value = payload[key];
+  if (value === null || value === undefined || value === "") {
+    throw new RelayError(`missing required field: ${key}`);
+  }
+  return String(value);
+}
+
+function normalizeRelayHandle(value: unknown): string | null {
+  if (!value) return null;
+  let handle = String(value).trim().toLowerCase();
+  if (handle.startsWith("@")) handle = handle.slice(1);
+  const cleaned = Array.from(handle)
+    .filter((character) => /^[\p{L}\p{N}]$/u.test(character) || ["-", "_", "."].includes(character))
+    .join("");
+  return cleaned || null;
+}
+
+function normalizeContactCode(value: unknown): string | null {
+  if (!value) return null;
+  let code = String(value).trim().toUpperCase();
+  if (code.startsWith("#")) code = code.slice(1);
+  const cleaned = Array.from(code)
+    .filter((character) => /^[\p{L}\p{N}]$/u.test(character))
+    .join("");
+  return cleaned || null;
+}
+
+function ensureProjectRecord(
+  database: Database.Database,
+  projectId: string,
+  timestamp: string,
+): void {
+  database
+    .prepare(
+      `INSERT INTO projects(project_id, display_name, created_at, updated_at, last_activity_at)
+       VALUES(?, ?, ?, ?, ?)
+       ON CONFLICT(project_id) DO UPDATE SET
+         updated_at = excluded.updated_at,
+         last_activity_at = excluded.last_activity_at`,
+    )
+    .run(projectId, humanizeProjectId(projectId), timestamp, timestamp, timestamp);
+}
+
+function appendRelayAudit(
+  database: Database.Database,
+  eventType: string,
+  payload: Record<string, unknown>,
+  createdAt: string,
+  projectId: string | null,
+  actorAgentId: string | null,
+  resourceId: string | null = null,
+): void {
+  if (projectId) ensureProjectRecord(database, projectId, createdAt);
+  database
+    .prepare(
+      `INSERT INTO audit_events(project_id, event_type, actor_agent_id, resource_id, payload, created_at)
+       VALUES(?, ?, ?, ?, ?, ?)`,
+    )
+    .run(projectId, eventType, actorAgentId, resourceId, canonicalJson(payload), createdAt);
+}
+
+function agentWithPresence(agent: RelayAgentRecord, now: DateFactory): RelayAgentPresence {
+  const heartbeat = Date.parse(agent.heartbeat_at);
+  const ageSeconds = Number.isFinite(heartbeat)
+    ? Math.max(0, Math.floor((now().getTime() - heartbeat) / 1_000))
+    : 1_000_000_000;
+  const presence =
+    agent.status === "offline" || ageSeconds > 30 * 60
+      ? "offline"
+      : agent.status === "idle" || ageSeconds > 2 * 60
+        ? "idle"
+        : "online";
+  return {
+    ...agent,
+    presence,
+    active: presence !== "offline",
+    last_seen_at: agent.heartbeat_at,
+    last_seen_seconds: ageSeconds,
+  };
 }
 
 function ensureProjects(database: Database.Database, now: DateFactory): void {
@@ -334,6 +475,9 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   mkdirSync(dirname(path), {mode: 0o700, recursive: true});
   const now = options.now ?? (() => new Date());
   const nowSeconds = options.nowSeconds ?? (() => Date.now() / 1_000);
+  const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
+  const randomIndex = options.randomIndex ?? randomInt;
+  const requireUserPrefix = options.requireUserPrefix ?? true;
   const database = new Database(path, {timeout: 30_000});
   try {
     database.pragma("foreign_keys = ON");
@@ -357,6 +501,279 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   }
 
   let closed = false;
+  function generateContactCode(projectId: string): string {
+    const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      let code = "";
+      for (let index = 0; index < 6; index += 1) {
+        const selected = randomIndex(alphabet.length);
+        if (!Number.isInteger(selected) || selected < 0 || selected >= alphabet.length) {
+          throw new RelayError("contact code random source returned an invalid index");
+        }
+        code += alphabet[selected];
+      }
+      const exists = database
+        .prepare("SELECT 1 FROM agents WHERE project_id = ? AND contact_code = ?")
+        .pluck()
+        .get(projectId, code);
+      if (!exists) return code;
+    }
+    throw new RelayError("unable to allocate unique contact code");
+  }
+
+  function suggestedHandles(projectId: string, handle: string, count = 3): string[] {
+    const suggestions: string[] = [];
+    for (let suffix = 2; suggestions.length < count && suffix < 1_000; suffix += 1) {
+      const suffixText = `-${suffix}`;
+      const maximum = Math.max(1, 48 - Array.from(suffixText).length);
+      const candidate = `${Array.from(handle).slice(0, maximum).join("")}${suffixText}`;
+      const exists = database
+        .prepare("SELECT 1 FROM agents WHERE project_id = ? AND handle = ?")
+        .pluck()
+        .get(projectId, candidate);
+      if (!exists) suggestions.push(candidate);
+    }
+    return suggestions;
+  }
+
+  const registerAgent = database.transaction((payload: RelayAgentPayload): RelayAgentRecord => {
+    const projectId = required(payload, "project_id");
+    const agentId = payload["agent_id"] ? String(payload["agent_id"]) : makeId("agent");
+    const runtime = payload["runtime"] ? String(payload["runtime"]) : "custom";
+    const requestedHandle = normalizeRelayHandle(payload["handle"]);
+    const requestedCode = normalizeContactCode(payload["contact_code"]);
+    const timestamp = utcTimestamp(now);
+    const existing = database
+      .prepare(
+        `SELECT registered_at, handle, contact_code, name, user_name, user_slug, host
+         FROM agents WHERE project_id = ? AND agent_id = ?`,
+      )
+      .get(projectId, agentId) as
+      | Pick<
+          RelayAgentRecord,
+          "registered_at" | "handle" | "contact_code" | "name" | "user_name" | "user_slug" | "host"
+        >
+      | undefined;
+
+    const suppliedUserName = payload["user_name"];
+    let profile: UserProfile | null = null;
+    if (suppliedUserName) {
+      try {
+        profile = profileFromName(String(suppliedUserName), "relay-request");
+      } catch (error: unknown) {
+        if (error instanceof CommonsError) {
+          throw new RelayError(error.message, {
+            code: error.code,
+            details: error.details,
+            ...(error.remediation === undefined ? {} : {remediation: error.remediation}),
+            cause: error,
+          });
+        }
+        throw error;
+      }
+      if (existing?.user_slug && profile.slug !== existing.user_slug) {
+        throw new RelayError("Agent is already attributed to a different Commons user", {
+          code: "agent_user_identity_conflict",
+          details: {
+            project_id: projectId,
+            agent_id: agentId,
+            existing_user_slug: existing.user_slug,
+            requested_user_slug: profile.slug,
+          },
+          remediation: "Register a new Agent id instead of changing the human owner of an existing Agent.",
+        });
+      }
+    } else if (existing?.user_name && existing.user_slug) {
+      profile = {
+        configured: true,
+        name: existing.user_name,
+        slug: existing.user_slug,
+        source: "relay-record",
+      };
+    } else if (!existing && requireUserPrefix) {
+      throw new RelayError("Commons user name is required for new Agent registration", {
+        code: "user_name_required",
+        remediation:
+          'Ask the user for their name, run commons user set --name "<name>", then register the Agent again.',
+      });
+    }
+
+    const handle = requestedHandle ?? existing?.handle ?? null;
+    let userName: string | null;
+    let userSlug: string | null;
+    let name: string | null;
+    if (profile) {
+      if (!handle) {
+        throw new RelayError("A user-prefixed Agent handle is required", {
+          code: "agent_handle_required",
+          details: {required_prefix: `${profile.slug}-`},
+          remediation: "Register with --handle <user-name>-<agent-name>.",
+        });
+      }
+      if (Array.from(handle).length > MAX_AGENT_HANDLE_LENGTH) {
+        throw new RelayError("Agent handle is too long", {
+          code: "invalid_agent_handle",
+          details: {maximum_length: MAX_AGENT_HANDLE_LENGTH},
+          remediation: `Use a handle no longer than ${MAX_AGENT_HANDLE_LENGTH} characters.`,
+        });
+      }
+      if (!handleHasUserPrefix(handle, profile.slug)) {
+        throw new RelayError("Agent handle must begin with the Commons user prefix", {
+          code: "agent_handle_user_prefix_required",
+          details: {handle, required_prefix: `${profile.slug}-`},
+          remediation:
+            'Run commons user set --name "<name>" locally and let the Commons CLI generate the prefixed handle.',
+        });
+      }
+      userName = profile.name;
+      userSlug = profile.slug;
+      const proposedName = payload["name"] || existing?.name || handle;
+      name = qualifyName(profile, String(proposedName));
+    } else {
+      userName = null;
+      userSlug = null;
+      const proposedName = payload["name"] || existing?.name;
+      name = proposedName ? String(proposedName) : null;
+    }
+
+    if (handle) {
+      const owner = database
+        .prepare(
+          "SELECT agent_id FROM agents WHERE project_id = ? AND handle = ? AND agent_id != ?",
+        )
+        .get(projectId, handle, agentId) as {agent_id: string} | undefined;
+      if (owner) {
+        throw new RelayDenied(
+          "agent handle already in use",
+          {
+            project_id: projectId,
+            handle,
+            agent_id: owner.agent_id,
+            suggested_handles: suggestedHandles(projectId, handle),
+          },
+          "agent_handle_conflict",
+        );
+      }
+    }
+    if (requestedCode) {
+      const owner = database
+        .prepare(
+          "SELECT agent_id FROM agents WHERE project_id = ? AND contact_code = ? AND agent_id != ?",
+        )
+        .get(projectId, requestedCode, agentId) as {agent_id: string} | undefined;
+      if (owner) {
+        throw new RelayDenied("agent contact code already in use", {
+          project_id: projectId,
+          contact_code: requestedCode,
+          agent_id: owner.agent_id,
+        });
+      }
+    }
+
+    const registeredAt = existing?.registered_at ?? timestamp;
+    const contactCode = requestedCode ?? existing?.contact_code ?? generateContactCode(projectId);
+    const requestedHost = String(payload["host"] ?? "").trim() || null;
+    if (
+      requestedHost &&
+      (Array.from(requestedHost).length > 128 ||
+        Array.from(requestedHost).some((character) => character.codePointAt(0)! < 32))
+    ) {
+      throw new RelayError("invalid Agent device name", {
+        code: "invalid_agent_host",
+        remediation: "Use a printable device name no longer than 128 characters.",
+      });
+    }
+    const host = requestedHost ?? existing?.host ?? null;
+    const workspace = payload["workspace"] == null ? null : String(payload["workspace"]);
+    const taskId = payload["task_id"] == null ? null : String(payload["task_id"]);
+    database
+      .prepare(
+        `INSERT INTO agents(
+          project_id, agent_id, handle, contact_code, name, user_name, user_slug,
+          runtime, host, workspace, task_id, status, registered_at, heartbeat_at
+        ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'online', ?, ?)
+        ON CONFLICT(project_id, agent_id) DO UPDATE SET
+          handle = excluded.handle,
+          contact_code = excluded.contact_code,
+          name = excluded.name,
+          user_name = excluded.user_name,
+          user_slug = excluded.user_slug,
+          runtime = excluded.runtime,
+          host = excluded.host,
+          workspace = excluded.workspace,
+          task_id = excluded.task_id,
+          status = 'online',
+          heartbeat_at = excluded.heartbeat_at`,
+      )
+      .run(
+        projectId,
+        agentId,
+        handle,
+        contactCode,
+        name,
+        userName,
+        userSlug,
+        runtime,
+        host,
+        workspace,
+        taskId,
+        registeredAt,
+        timestamp,
+      );
+    appendRelayAudit(
+      database,
+      "agent.registered",
+      {
+        agent_id: agentId,
+        runtime,
+        handle,
+        contact_code: contactCode,
+        user_name: userName,
+        user_slug: userSlug,
+        host,
+      },
+      utcTimestamp(now),
+      projectId,
+      agentId,
+    );
+    return database
+      .prepare("SELECT * FROM agents WHERE project_id = ? AND agent_id = ?")
+      .get(projectId, agentId) as RelayAgentRecord;
+  });
+
+  const heartbeatAgent = database.transaction((payload: RelayAgentPayload): RelayAgentPresence => {
+    const projectId = required(payload, "project_id");
+    const agentId = required(payload, "agent_id");
+    const status = payload["status"] ? String(payload["status"]) : "online";
+    if (!new Set(["online", "busy", "idle", "offline"]).has(status)) {
+      throw new RelayError("invalid agent status", {code: "invalid_agent_status"});
+    }
+    const existing = database
+      .prepare("SELECT * FROM agents WHERE project_id = ? AND agent_id = ?")
+      .get(projectId, agentId) as RelayAgentRecord | undefined;
+    if (!existing) throw new RelayError(`unknown agent: ${agentId}`, {code: "agent_not_found"});
+    const timestamp = utcTimestamp(now);
+    database
+      .prepare(
+        "UPDATE agents SET heartbeat_at = ?, status = ? WHERE project_id = ? AND agent_id = ?",
+      )
+      .run(timestamp, status, projectId, agentId);
+    if (existing.status !== status) {
+      appendRelayAudit(
+        database,
+        "agent.status_changed",
+        {agent_id: agentId, from: existing.status, to: status},
+        utcTimestamp(now),
+        projectId,
+        agentId,
+      );
+    }
+    const updated = database
+      .prepare("SELECT * FROM agents WHERE project_id = ? AND agent_id = ?")
+      .get(projectId, agentId) as RelayAgentRecord;
+    return agentWithPresence(updated, now);
+  });
+
   return {
     path,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),
@@ -368,6 +785,47 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       await database.backup(destination);
       setPrivateFileMode(destination);
     },
+    registerAgent: (payload) => registerAgent.immediate(payload),
+    heartbeatAgent: (payload) => heartbeatAgent.immediate(payload),
+    listAgents: (projectId) =>
+      (
+        database
+          .prepare("SELECT * FROM agents WHERE project_id = ? ORDER BY heartbeat_at DESC")
+          .all(projectId) as RelayAgentRecord[]
+      ).map((agent) => agentWithPresence(agent, now)),
+    status: (projectId) => ({
+      ok: true,
+      service: "commons-relay",
+      protocol_version: 1,
+      project_id: projectId,
+      agents: Number(
+        database.prepare("SELECT COUNT(*) FROM agents WHERE project_id = ?").pluck().get(projectId),
+      ),
+      active_leases: Number(
+        database
+          .prepare(
+            "SELECT COUNT(*) FROM leases WHERE project_id = ? AND state = 'active' AND expires_at > ?",
+          )
+          .pluck()
+          .get(projectId, nowSeconds()),
+      ),
+      features: {
+        inbox_envelope: true,
+        message_audience: true,
+        message_receipts: true,
+        sequence_cursor: true,
+        fenced_release: true,
+        fenced_renewal: true,
+        remote_tasks: true,
+        console: true,
+      },
+      security_model: {
+        authentication: "shared_bearer_token",
+        actor_bound: false,
+        project_authorization: "trusted_team_namespace",
+        trust_boundary: "single_trusted_team",
+      },
+    }),
     close: () => {
       if (closed) return;
       closed = true;
