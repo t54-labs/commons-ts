@@ -74,6 +74,21 @@ repository contains no Python source files.
 7. It does not publish an npm package, deprecate the PyPI package, create a
    public repository, or deploy a Relay as part of the planning phase.
 
+### 2.3 Implementation Goal boundary
+
+The implementation Goal is complete when Milestones 0-11 pass on the exact npm
+tarball and container artifacts, and the non-destructive portions of Milestone
+12 have proven backup/restore, staging, shadow-read, mixed-client, and rollback
+behavior against a real Relay process. This is a complete, deployment-ready
+product, not an MVP.
+
+The Goal does not implicitly authorize irreversible external operations. Public
+npm publication, production Relay mutation/cutover, PyPI deprecation, public
+repository visibility changes, and final Python support retirement remain
+separately approved operations under Milestones 12-13. Their implementation,
+automation, runbooks, and dry runs are inside the Goal; executing them against
+production is not.
+
 ## 3. Requirements
 
 Every requirement is release-blocking unless marked `SHOULD`.
@@ -528,11 +543,65 @@ mixed clients, and operational telemetry in the target environment.
 Production mutation requires explicit approval after staging and shadow
 evidence. Rollback is rehearsed before traffic moves.
 
+### 7.10 Required real E2E topologies
+
+Release gates must start actual operating-system processes on real loopback TCP
+ports and use real SQLite files in isolated temporary homes. Framework request
+injection, in-memory repositories, mocked HTTP clients, and direct handler calls
+remain useful lower-layer tests but cannot satisfy these topologies:
+
+1. Python CLI -> Python Relay, as the frozen control.
+2. Python CLI -> TypeScript Relay.
+3. TypeScript CLI -> Python Relay.
+4. TypeScript CLI -> TypeScript Relay.
+5. TypeScript CLI -> packaged TypeScript Relay container.
+6. Browser Console -> real TypeScript Relay seeded through public HTTP/CLI
+   operations, not direct database inserts for the main scenario.
+7. Two independent client processes racing for one canonical lease, followed by
+   renewal, stale fencing rejection, release, and successor acquisition.
+8. Direct message, broadcast, pagination, receipt, archive lookup, stream
+   disconnect/replay, Relay restart, subscriber restart, and reconciliation.
+9. Upgrade on a copy of Python-created state, TypeScript mutation, backup,
+   restore, and the declared rollback path.
+10. Installed Skill/runtime adapters in isolated user homes, plus separately
+    labelled real Codex, Claude Code, and Cline runs wherever credentials and
+    host capabilities are available.
+
+Every E2E report records executable/package versions, fixture fingerprint,
+ports, process IDs, start/stop outcome, database integrity result, and whether a
+runtime was real, simulated, skipped, or unsupported. A skip cannot be reported
+as a pass.
+
 ## 8. Milestones and all subtasks
 
 Every subtask below is one reviewable commit unless it explicitly says it is a
 release or operational checkpoint. A milestone closes only after all listed
 evidence is attached to its tracking issue.
+
+### Execution cadence: vertical slices over horizontal batching
+
+Milestones remain the accountability and exit-gate structure. Implementation
+issues across Milestones 3-7 are scheduled as these vertical slices so the
+system becomes executable early and compatibility failures surface before a
+large horizontal layer accumulates:
+
+1. **Identity slice:** contract -> scope/user config -> SQLite -> local register
+   and heartbeat -> CLI JSON/human output -> Relay register/heartbeat -> Python
+   and TypeScript cross-matrix.
+2. **Messaging slice:** message/audience/receipt contract -> local/Relay storage
+   -> send/broadcast/inbox/get/ack CLI and HTTP -> pagination/archive -> stream
+   replay and real-process E2E.
+3. **Lease slice:** canonical resource and fencing contract -> atomic SQLite
+   transaction -> acquire/list/renew/release CLI and HTTP -> multi-process race,
+   stale holder, and wrapper denial E2E.
+4. **Work slice:** tasks, dependencies, plans, context, artifacts, audit, and
+   exports -> local/Relay APIs -> Console read models -> guarded operation and
+   cross-runtime handoff E2E.
+
+Each slice lands only with its current Python-oracle fixtures, TypeScript unit
+and integration tests, mixed-version real-process test, documentation update,
+and one-commit-per-subtask history. A later slice may not weaken a previously
+closed slice's contracts.
 
 ### Milestone 0 - Isolated repository and frozen baseline
 
@@ -559,6 +628,8 @@ evidence is attached to its tracking issue.
   source file or fixture.
 - **M0.8:** Create a migration issue ledger mapping every Python file and
   behavioral surface to a TypeScript owner and test.
+- **M0.9:** Add the Apache-2.0 license, NOTICE/provenance requirements, and a
+  source-import allowlist before copying or adapting implementation assets.
 
 **Exit gate:** baseline artifacts are reproducible, sanitized, versioned, and
 the new history contains no source-repository metadata or secret.
@@ -622,6 +693,9 @@ no critical stack decision remains implicit.
   circular-dependency, and forbidden-import checks.
 - **M2.10:** Prove a clean checkout can run the empty full pipeline with no
   globally installed tools.
+- **M2.11:** Add a machine-readable execution tracker that maps each roadmap
+  subtask to dependencies, owner, status, commit, tests, artifacts, and
+  compatibility-ledger rows; validate it in CI.
 
 **Exit gate:** the scaffold is green from a clean clone on macOS and Linux and
 contains no product behavior yet.
