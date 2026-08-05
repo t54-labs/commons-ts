@@ -176,8 +176,8 @@ golden protocol fixture proves:
 - response schemas do not drop compatibility fields or expose internal fields;
 - validation failures map to Commons error codes and remediation consistently.
 
-Keep handlers thin. Fastify owns transport lifecycle; `packages/core` owns
-coordination decisions and `packages/storage` owns transactions.
+Keep handlers thin. Fastify owns transport lifecycle; the `core` deep module
+owns coordination decisions and the `storage` deep module owns transactions.
 
 ## 5. Runtime schemas and protocol artifacts
 
@@ -264,8 +264,8 @@ the cursor, supervisor, reconciliation, or a host runtime wake/resume adapter.
   switching, project isolation, canvas pixel checks, and accessibility.
 - Keep Phaser and React versions initially. A language rewrite is not a reason
   to mix in a Console redesign or game-engine migration.
-- Build a TypeScript fixture Relay inside `packages/testkit`; do not mock the
-  protocol for Console release gates.
+- Build a TypeScript fixture Relay through the private repository testkit and
+  packaged Relay; do not mock the protocol for Console release gates.
 - Run the frozen Python CLI/Relay as subprocesses or containers during the
   compatibility window. Do not import Python modules into the target code.
 

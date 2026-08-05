@@ -266,24 +266,24 @@ the source only after its behavior is owned and tested in the target module.
 
 | Current Python surface | Responsibility | Planned TypeScript owner |
 | --- | --- | --- |
-| `commons/board.py` | Local filesystem Board | `packages/core` and `packages/storage` |
-| `commons/cli.py` | Command parsing and dispatch | `packages/cli` |
-| `commons/daemon.py` | Background watch/reconcile loop | `packages/cli` runtime supervisor |
-| `commons/daemon_control.py` | Daemon process lifecycle | `packages/cli` process control |
-| `commons/db.py` | Local SQLite schema and transactions | `packages/storage` |
-| `commons/http_server.py` | HTTP binding without reverse-DNS stalls | `apps/relay` and daemon transport inside `packages/cli` |
-| `commons/identity.py` | Human/Agent identity | `packages/core` |
-| `commons/paths.py` | Config and state path resolution | `packages/config` |
-| `commons/remote.py` | Relay client and pagination | `packages/client` |
-| `commons/relay.py` | Relay schema, protocol, Console API | `apps/relay` plus `packages/storage` |
-| `commons/scope.py` | Workspace enrollment and rules | `packages/config` plus `packages/core` |
-| `commons/service.py` | Local application service | `packages/core` |
-| `commons/test_runner.py` | Runtime and E2E orchestration | `packages/testkit` |
+| `commons/board.py` | Local filesystem Board | `packages/agent-commons/src/storage` and `core` |
+| `commons/cli.py` | Command parsing and dispatch | `packages/agent-commons/src/cli` |
+| `commons/daemon.py` | Background watch/reconcile loop | `packages/agent-commons/src/cli` runtime supervisor |
+| `commons/daemon_control.py` | Daemon process lifecycle | `packages/agent-commons/src/cli` process control |
+| `commons/db.py` | Local SQLite schema and transactions | `packages/agent-commons/src/storage` |
+| `commons/http_server.py` | HTTP binding without reverse-DNS stalls | `packages/agent-commons/src/relay` and daemon transport |
+| `commons/identity.py` | Human/Agent identity | `packages/agent-commons/src/core` |
+| `commons/paths.py` | Config and state path resolution | `packages/agent-commons/src/config` |
+| `commons/remote.py` | Relay client and pagination | `packages/agent-commons/src/client` |
+| `commons/relay.py` | Relay schema, protocol, Console API | `packages/agent-commons/src/relay` and `storage` |
+| `commons/scope.py` | Workspace enrollment and rules | `packages/agent-commons/src/config` and `core` |
+| `commons/service.py` | Local application service | `packages/agent-commons/src/core` |
+| `commons/test_runner.py` | Runtime and E2E orchestration | `packages/agent-commons/src/test-runner` |
 | `commons/util.py` | IDs, time, serialization, redaction | owning deep modules; no catch-all utility package |
 | `commons/skill_template/__init__.py` | Package asset marker | npm package files manifest |
 | `tests/*.py` | Python behavior oracle tests | Vitest, protocol fixtures, and differential harness |
 | `examples/multi-agent-demo/**/*.py` | Demo workers and service | TypeScript example workspace |
-| `web/e2e/fixture_server.py` | Seeded real Relay for Console E2E | `packages/testkit` fixture server |
+| `web/e2e/fixture_server.py` | Seeded real Relay for Console E2E | packaged Relay plus private repository testkit |
 | `web/scripts/*.py` | Sprite, atlas, mask, and debug assets | TypeScript tools using `sharp` and geometry modules |
 | `scripts/check_docs.py` | Documentation contract checks | TypeScript repository check tool |
 | `scripts/check_public_tree.py` | Public-tree and secret checks | TypeScript repository check tool |
@@ -304,31 +304,36 @@ Existing TypeScript surfaces to migrate with minimal behavioral change:
 ```text
 commons-ts/
   apps/
-    relay/                 # HTTP/SSE service and Console static host
     console/               # Existing React/Phaser operational UI
     video/                 # Existing Remotion product video
   packages/
-    contracts/             # Wire schemas, error codes, versions, event types
-    core/                  # Coordination policy and application workflows
-    storage/               # Local/Relay SQLite, migrations, Board persistence
-    config/                # Paths, TOML/config, environment, permissions
-    client/                # Remote HTTP/SSE client and durable cursor logic
-    cli/                   # commons/commonsd, rendering, wrappers, installer
-    runtime-adapters/      # Codex, Claude Code, Cline lifecycle integration
-    testkit/               # Fixtures, differential runner, fake runtimes
-    skill/                 # Canonical SKILL.md and install manifests
+    agent-commons/          # The only published package
+      src/
+        contracts/         # Wire schemas, errors, versions, event types
+        core/              # Coordination policy and application workflows
+        storage/           # SQLite, migrations, Board persistence
+        config/            # Paths, TOML, environment, permissions
+        client/            # Remote HTTP/SSE client and durable cursor
+        relay/             # HTTP/SSE service and Console read endpoints
+        cli/               # commons/commonsd, rendering, wrappers, installer
+        runtime-adapters/  # Codex, Claude Code, Cline lifecycle integration
+        test-runner/       # Built-in runtime and E2E commands
+      skill/SKILL.md       # Canonical packaged Skill
   examples/
     multi-agent-demo/
-  tools/                   # Asset, docs, public-tree, and release checks
+  tools/
+    repository/            # Private asset, docs, public-tree, release checks
   docs/
   package.json
   package-lock.json
   tsconfig.base.json
 ```
 
-This layout is intentionally bounded. New packages require an independent
-public contract or runtime boundary; ordinary helpers stay private to their
-owning module.
+This layout is intentionally bounded. Contracts, core, storage, config, client,
+Relay, CLI, adapters, and test runner are deep modules inside one published
+package, not separate npm packages. A new package requires an independently
+versioned public contract; ordinary helpers stay private to their owning
+module.
 
 ### 5.2 Module interfaces
 
@@ -351,8 +356,9 @@ owning module.
   or JSON process output. Wrapper execution and signal handling live here.
 - **`runtime-adapters`:** translates lifecycle events from each Agent runtime
   into idempotent Commons operations. It does not duplicate protocol logic.
-- **`apps/relay`:** handles auth, validation, HTTP concerns, Console cookies,
-  health/readiness, and graceful lifecycle around `core` and `storage`.
+- **`relay`:** handles auth, validation, HTTP concerns, Console cookies,
+  health/readiness, and graceful lifecycle around `core` and `storage`. It is
+  shipped inside `agent-commons` so the CLI and container use the same build.
 
 ### 5.3 Initial technology decisions
 
