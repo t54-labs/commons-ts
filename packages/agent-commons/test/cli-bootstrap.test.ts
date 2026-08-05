@@ -66,11 +66,11 @@ afterEach(async () => {
 });
 
 describe("CLI bootstrap interface", () => {
-  it("supports suffix --json through the public CLI interface", () => {
+  it("supports suffix --json through the public CLI interface", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
 
-    const exitCode = runCli(["version", "--json"], {
+    const exitCode = await runCli(["version", "--json"], {
       io: {
         stdout: (value) => stdout.push(value),
         stderr: (value) => stderr.push(value),
@@ -82,10 +82,10 @@ describe("CLI bootstrap interface", () => {
     expect(stderr).toEqual([]);
   });
 
-  it("maps Commons failures to stable agent-readable JSON", () => {
+  it("maps Commons failures to stable agent-readable JSON", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
-    const exitCode = runCli(
+    const exitCode = await runCli(
       ["scope", "enroll", "--mode", "remote", "--json"],
       {
         io: {
@@ -104,10 +104,10 @@ describe("CLI bootstrap interface", () => {
     expect(stderr).toEqual([]);
   });
 
-  it("keeps parser failures on stderr with exit code 2", () => {
+  it("keeps parser failures on stderr with exit code 2", async () => {
     const stdout: string[] = [];
     const stderr: string[] = [];
-    const exitCode = runCli(["user", "set"], {
+    const exitCode = await runCli(["user", "set"], {
       io: {
         stdout: (value) => stdout.push(value),
         stderr: (value) => stderr.push(value),

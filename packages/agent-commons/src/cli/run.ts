@@ -286,11 +286,11 @@ function executeAgent(argv: readonly string[], dependencies: CliDependencies): C
   }));
 }
 
-function execute(
+async function execute(
   argv: readonly string[],
   dependencies: CliDependencies,
   cwd: string,
-): CommandResult {
+): Promise<CommandResult> {
   const command = argv[0];
   if (!command) {
     throw new CliUsageError("the following arguments are required: cmd", topLevelUsage());
@@ -329,11 +329,14 @@ function commonsErrorPayload(error: CommonsError): Record<string, unknown> {
   };
 }
 
-export function runCli(rawArgv: readonly string[], options: RunCliOptions = {}): number {
+export async function runCli(
+  rawArgv: readonly string[],
+  options: RunCliOptions = {},
+): Promise<number> {
   const io = options.io ?? defaultIo;
   const {argv, jsonRequested} = normalizeArgv(rawArgv);
   try {
-    const result = execute(argv, createDependencies(options), options.cwd ?? process.cwd());
+    const result = await execute(argv, createDependencies(options), options.cwd ?? process.cwd());
     io.stdout(jsonRequested ? serializeJson(result.value) : humanize(result.value));
     return result.exitCode;
   } catch (error: unknown) {
