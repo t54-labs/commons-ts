@@ -1,6 +1,7 @@
 import {mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, createEventCursorStore} from "../src/config/index.js";
 
@@ -10,6 +11,54 @@ function makeTemporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-event-cursor-test-"));
   temporaryDirectories.push(directory);
   return directory;
+}
+
+function runCursorSaveWorker(
+  home: string,
+  subscriber: string,
+  eventId: number,
+  gate: SharedArrayBuffer,
+): {ready: Promise<void>; done: Promise<void>} {
+  const source = String.raw`
+    const {parentPort, workerData} = require("node:worker_threads");
+    void (async () => {
+      const {createCommonsPaths, createEventCursorStore} = await import(workerData.moduleUrl);
+      const store = createEventCursorStore({
+        paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+      });
+      parentPort.postMessage("ready");
+      Atomics.wait(new Int32Array(workerData.gate), 0, 0);
+      store.save("default", "platform", workerData.subscriber, workerData.eventId);
+      parentPort.postMessage("done");
+    })().catch((error) => {
+      throw error;
+    });
+  `;
+  const worker = new Worker(source, {
+    eval: true,
+    workerData: {
+      moduleUrl: new URL("../dist/config/index.js", import.meta.url).href,
+      home,
+      subscriber,
+      eventId,
+      gate,
+    },
+  });
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const done = new Promise<void>((resolve, reject) => {
+    worker.on("message", (message: unknown) => {
+      if (message === "ready") resolveReady();
+      if (message === "done") resolve();
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`cursor worker exited with ${code}`));
+    });
+  });
+  return {ready, done};
 }
 
 afterEach(() => {
@@ -58,5 +107,44 @@ describe("durable event cursor store", () => {
     expect(() => store.save("default", "platform", "agent_a", -1)).toThrowError(
       expect.objectContaining({code: "invalid_event_cursor"}),
     );
+  });
+
+  it("allows only one live subscriber for the same durable cursor", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const first = createEventCursorStore({paths});
+    const second = createEventCursorStore({paths});
+    const releaseFirst = first.acquireSubscriber("default", "platform", "agent_a");
+    const releaseDifferent = second.acquireSubscriber("default", "platform", "agent_b");
+
+    expect(() => second.acquireSubscriber("default", "platform", "agent_a")).toThrowError(
+      expect.objectContaining({code: "event_subscriber_already_running"}),
+    );
+
+    releaseDifferent();
+    releaseFirst();
+    const releaseReplacement = second.acquireSubscriber("default", "platform", "agent_a");
+    releaseReplacement();
+  });
+
+  it("preserves every cursor during concurrent process writes", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "home");
+    const gate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+    const workers = Array.from({length: 12}, (_, index) =>
+      runCursorSaveWorker(home, `agent_${index}`, index + 1, gate),
+    );
+
+    await Promise.all(workers.map((worker) => worker.ready));
+    Atomics.store(new Int32Array(gate), 0, 1);
+    Atomics.notify(new Int32Array(gate), 0, workers.length);
+    await Promise.all(workers.map((worker) => worker.done));
+
+    const store = createEventCursorStore({
+      paths: createCommonsPaths({COMMONS_HOME: home}),
+    });
+    for (let index = 0; index < workers.length; index += 1) {
+      expect(store.get("default", "platform", `agent_${index}`)).toBe(index + 1);
+    }
   });
 });
