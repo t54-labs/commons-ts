@@ -1,0 +1,15 @@
+export {
+  IdentityError,
+  MAX_AGENT_HANDLE_LENGTH,
+  MAX_AGENT_NAME_LENGTH,
+  MAX_USER_NAME_LENGTH,
+  MAX_USER_SLUG_LENGTH,
+  handleHasUserPrefix,
+  normalizeAgentHandle,
+  normalizeUserName,
+  profileFromName,
+  qualifyHandle,
+  qualifyName,
+  userSlug,
+} from "./identity.js";
+export type {IdentityErrorOptions, UserProfile} from "./identity.js";

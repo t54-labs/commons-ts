@@ -57,7 +57,8 @@
       "owners": ["packages/agent-commons/src/core", "packages/agent-commons/src/config"],
       "milestones": ["M3", "M4"],
       "evidence": ["owner slug and prefixed handle vectors", "legacy attribution compatibility"],
-      "status": "pending"
+      "status": "partial",
+      "implementedEvidence": ["identity normalization and qualification golden vectors"]
     },
     {
       "source": "commons/paths.py",

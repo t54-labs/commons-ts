@@ -1,0 +1,105 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "profiles": [
+    {"input": "  Sergio   Chan  ", "name": "Sergio Chan", "slug": "sergio-chan"},
+    {"input": "Ｓｅｒｇｉｏ", "name": "Sergio", "slug": "sergio"},
+    {"input": "Straße", "name": "Straße", "slug": "strasse"},
+    {"input": "陈 思", "name": "陈 思", "slug": "陈-思"},
+    {"input": "JOHN_Doe", "name": "JOHN_Doe", "slug": "john-doe"},
+    {"input": "Élodie", "name": "Élodie", "slug": "élodie"}
+  ],
+  "qualified": [
+    {
+      "profile": "Sergio Chan",
+      "proposed": null,
+      "normalizedHandle": "",
+      "handle": "sergio-chan-agent",
+      "name": "Sergio Chan-agent",
+      "hasPrefix": true
+    },
+    {
+      "profile": "Sergio Chan",
+      "proposed": "Agent",
+      "normalizedHandle": "agent",
+      "handle": "sergio-chan-agent",
+      "name": "Sergio Chan-Agent",
+      "hasPrefix": true
+    },
+    {
+      "profile": "Sergio Chan",
+      "proposed": "@API Reviewer",
+      "normalizedHandle": "apireviewer",
+      "handle": "sergio-chan-apireviewer",
+      "name": "Sergio Chan-API Reviewer",
+      "hasPrefix": true
+    },
+    {
+      "profile": "Sergio Chan",
+      "proposed": "sergio-chan-worker",
+      "normalizedHandle": "sergio-chan-worker",
+      "handle": "sergio-chan-worker",
+      "name": "Sergio Chan-worker",
+      "hasPrefix": true
+    },
+    {
+      "profile": "Sergio Chan",
+      "proposed": "Sergio Chan-ops",
+      "normalizedHandle": "sergiochan-ops",
+      "handle": "sergio-chan-sergiochan-ops",
+      "name": "Sergio Chan-ops",
+      "hasPrefix": true
+    },
+    {
+      "profile": "Sergio Chan",
+      "proposed": "...",
+      "normalizedHandle": "",
+      "handle": "sergio-chan-agent",
+      "name": "Sergio Chan-...",
+      "hasPrefix": true
+    }
+  ],
+  "invalid": [
+    {
+      "input": "",
+      "message": "Commons user name is required",
+      "code": "user_name_required",
+      "source": "commons-cli",
+      "remediation": "Ask the user for their name, then run: commons user set --name \"<name>\".",
+      "details": {}
+    },
+    {
+      "input": "   ",
+      "message": "Commons user name is required",
+      "code": "user_name_required",
+      "source": "commons-cli",
+      "remediation": "Ask the user for their name, then run: commons user set --name \"<name>\".",
+      "details": {}
+    },
+    {
+      "input": "---",
+      "message": "Commons user name cannot produce an Agent prefix",
+      "code": "invalid_user_name",
+      "source": "commons-cli",
+      "remediation": "Use a name containing at least one letter or number.",
+      "details": {}
+    },
+    {
+      "input": "bad\u0000name",
+      "message": "Commons user name contains unsupported control characters",
+      "code": "invalid_user_name",
+      "source": "commons-cli",
+      "remediation": "Use a normal human-readable name without control characters.",
+      "details": {}
+    },
+    {
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "message": "Commons user name is too long",
+      "code": "invalid_user_name",
+      "source": "commons-cli",
+      "remediation": "Use a name no longer than 64 characters.",
+      "details": {"maximum_length": 64}
+    }
+  ]
+}
+
