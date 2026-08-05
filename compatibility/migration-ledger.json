@@ -90,7 +90,11 @@
       "owners": ["packages/agent-commons/src/config", "packages/agent-commons/src/core"],
       "milestones": ["M3", "M4"],
       "evidence": ["scope resolve/enroll differential", "unknown scope privacy test", "TOML round trip"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "unknown/project/global-rule scope resolution tests",
+        "remote/local/disabled enrollment and TOML round-trip tests"
+      ]
     },
     {
       "source": "commons/service.py",

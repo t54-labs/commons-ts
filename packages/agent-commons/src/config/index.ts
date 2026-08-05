@@ -8,3 +8,13 @@ export type {
 } from "./identity-profile-store.js";
 export {createCommonsPaths, ensureBaseDirectories} from "./paths.js";
 export type {CommonsEnvironment, CommonsPaths} from "./paths.js";
+export {createScopeManager} from "./scope.js";
+export type {
+  GitInspector,
+  ResolvedScope,
+  ScopeEnrollment,
+  ScopeManager,
+  ScopeManagerOptions,
+  ScopeMode,
+  WorkspaceRule,
+} from "./scope.js";
