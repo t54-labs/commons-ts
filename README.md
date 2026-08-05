@@ -1,0 +1,33 @@
+# Commons TypeScript Rewrite
+
+This repository is the isolated TypeScript rewrite of
+[Commons](https://github.com/t54-labs/agent-commons), a coordination control
+plane for coding Agents that share repositories, environments, databases, and
+other side-effecting resources.
+
+The rewrite is behavior-first. It must preserve the existing CLI, Skill, Relay,
+SQLite, filesystem, Console, lease-fencing, messaging, audit, and runtime
+integration contracts before the Python implementation can be retired.
+
+## Current status
+
+The repository is in the architecture and migration-planning phase. Product
+implementation has not started.
+
+- [Rewrite roadmap](docs/ROADMAP.md)
+- [Runtime stack research](docs/research/typescript-runtime-stack.md)
+
+## Non-negotiable outcomes
+
+- All shipped Python production code, tests, fixtures, examples, asset tools,
+  and release checks are replaced by TypeScript.
+- Existing users retain their Commons state and can migrate without rejoining
+  projects or losing messages, tasks, leases, or audit history.
+- Python and TypeScript clients and Relays interoperate during the controlled
+  transition window.
+- Real-time delivery remains an optimization over a durable inbox and cursor;
+  restart, sleep, reconnect, and missed-event recovery remain correct.
+- The final repository contains no Python source files.
+
+See the roadmap for requirements, test boundaries, milestones, individual
+subtasks, release gates, cutover, and rollback criteria.
