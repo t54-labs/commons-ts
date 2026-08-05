@@ -25,5 +25,8 @@
     "@types/node": "24.13.3",
     "typescript": "7.0.2",
     "vitest": "4.1.10"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.0.3": true
   }
 }
