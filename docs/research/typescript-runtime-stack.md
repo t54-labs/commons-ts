@@ -106,7 +106,7 @@ Node version.
 Sources:
 
 - [Node 24 `node:sqlite`](https://nodejs.org/download/release/latest-v24.x/docs/api/sqlite.html)
-- [`better-sqlite3` package documentation](https://www.npmjs.com/package/better-sqlite3)
+- [`better-sqlite3` project documentation](https://github.com/WiseLibs/better-sqlite3)
 
 ### Recommendation
 
