@@ -1,0 +1,210 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "completionRule": "Every entry must be implemented or retired by an approved ADR, and all listed evidence must pass.",
+  "entries": [
+    {
+      "source": "commons/__init__.py",
+      "owners": ["packages/cli"],
+      "milestones": ["M6", "M11"],
+      "evidence": ["version CLI golden test", "npm package metadata test"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/board.py",
+      "owners": ["packages/storage", "packages/core"],
+      "milestones": ["M4", "M5"],
+      "evidence": ["Board filesystem integration", "Python local golden-path differential"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/cli.py",
+      "owners": ["packages/cli"],
+      "milestones": ["M6"],
+      "evidence": ["complete CLI manifest", "argv/output/exit differential suite", "exact npm tarball E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/daemon.py",
+      "owners": ["packages/cli"],
+      "milestones": ["M6", "M7"],
+      "evidence": ["daemon lifecycle E2E", "restart and cursor reconciliation E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/daemon_control.py",
+      "owners": ["packages/cli"],
+      "milestones": ["M6"],
+      "evidence": ["PID/log/start/stop process tests", "stale PID recovery"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/db.py",
+      "owners": ["packages/storage"],
+      "milestones": ["M4"],
+      "evidence": ["Python-created DB compatibility", "schema fingerprint", "transaction and close tests"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/http_server.py",
+      "owners": ["apps/relay", "packages/cli"],
+      "milestones": ["M6", "M7"],
+      "evidence": ["loopback bind without reverse DNS", "real socket startup/shutdown E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/identity.py",
+      "owners": ["packages/core", "packages/config"],
+      "milestones": ["M3", "M4"],
+      "evidence": ["owner slug and prefixed handle vectors", "legacy attribution compatibility"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/paths.py",
+      "owners": ["packages/config"],
+      "milestones": ["M4"],
+      "evidence": ["isolated home path matrix", "private permission integration"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/relay.py",
+      "owners": ["packages/storage", "packages/core", "apps/relay"],
+      "milestones": ["M4", "M7"],
+      "evidence": ["Relay schema migration matrix", "four-way protocol E2E", "Console API and SSE E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/remote.py",
+      "owners": ["packages/client"],
+      "milestones": ["M7"],
+      "evidence": ["Python Relay cross-client E2E", "pagination completeness", "proxy and timeout tests"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/scope.py",
+      "owners": ["packages/config", "packages/core"],
+      "milestones": ["M3", "M4"],
+      "evidence": ["scope resolve/enroll differential", "unknown scope privacy test", "TOML round trip"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/service.py",
+      "owners": ["packages/core"],
+      "milestones": ["M3", "M5"],
+      "evidence": ["local use-case differential suite", "audit and fencing invariants"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/skill_template/__init__.py",
+      "owners": ["packages/skill", "packages/cli"],
+      "milestones": ["M6", "M11"],
+      "evidence": ["npm files manifest", "packaged and installed Skill hash match"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/test_runner.py",
+      "owners": ["packages/testkit", "packages/cli"],
+      "milestones": ["M6", "M10"],
+      "evidence": ["built-in E2E", "runtime prepare/verify", "real process fixture cleanup"],
+      "status": "pending"
+    },
+    {
+      "source": "commons/util.py",
+      "owners": ["packages/contracts", "packages/core", "packages/config"],
+      "milestones": ["M3", "M4"],
+      "evidence": ["ID/time/serialization/redaction golden vectors", "no catch-all utility module"],
+      "status": "pending"
+    },
+    {
+      "source": "examples/multi-agent-demo/src/payment_api.py",
+      "owners": ["examples/multi-agent-demo"],
+      "milestones": ["M9"],
+      "evidence": ["TypeScript demo real Relay E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "examples/multi-agent-demo/src/worker.py",
+      "owners": ["examples/multi-agent-demo"],
+      "milestones": ["M9"],
+      "evidence": ["multi-process worker conflict and handoff E2E"],
+      "status": "pending"
+    },
+    {
+      "source": "scripts/check_docs.py",
+      "owners": ["tools"],
+      "milestones": ["M9"],
+      "evidence": ["TypeScript documentation contract check"],
+      "status": "pending"
+    },
+    {
+      "source": "scripts/check_public_tree.py",
+      "owners": ["tools"],
+      "milestones": ["M9", "M11"],
+      "evidence": ["current-tree and history privacy scan"],
+      "status": "pending"
+    },
+    {
+      "source": "scripts/check_release_artifacts.py",
+      "owners": ["tools"],
+      "milestones": ["M9", "M11"],
+      "evidence": ["exact npm tarball, container, license, Skill, and provenance checks"],
+      "status": "pending"
+    },
+    {
+      "source": "tests/test_commons_core.py",
+      "owners": ["packages/testkit"],
+      "milestones": ["M3", "M4", "M5", "M6", "M7", "M10"],
+      "evidence": ["all 41 behavior tests mapped to TypeScript suites", "differential report"],
+      "status": "pending"
+    },
+    {
+      "source": "tests/test_release_artifacts.py",
+      "owners": ["packages/testkit", "tools"],
+      "milestones": ["M10", "M11"],
+      "evidence": ["both release metadata cases ported", "npm artifact negatives"],
+      "status": "pending"
+    },
+    {
+      "source": "web/e2e/fixture_server.py",
+      "owners": ["packages/testkit", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["Console uses real TypeScript Relay fixture process", "no Python fixture dependency"],
+      "status": "pending"
+    },
+    {
+      "source": "web/scripts/build_layered_village_assets.py",
+      "owners": ["tools", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["layer dimensions/alpha/golden image parity"],
+      "status": "pending"
+    },
+    {
+      "source": "web/scripts/build_village_object_atlas.py",
+      "owners": ["tools", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["atlas metadata and object mask parity"],
+      "status": "pending"
+    },
+    {
+      "source": "web/scripts/build_village_walk_sheets.py",
+      "owners": ["tools", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["sprite frame geometry and visual parity"],
+      "status": "pending"
+    },
+    {
+      "source": "web/scripts/render_layered_village_debug.py",
+      "owners": ["tools", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["TypeScript debug render and approved golden"],
+      "status": "pending"
+    },
+    {
+      "source": "web/scripts/render_village_level_debug.py",
+      "owners": ["tools", "apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["TypeScript level render and approved golden"],
+      "status": "pending"
+    }
+  ]
+}
