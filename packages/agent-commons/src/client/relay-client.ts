@@ -7,16 +7,19 @@ import type {
 } from "../config/index.js";
 import {RemoteClientError, RemotePolicyDenied} from "../contracts/index.js";
 import type {
+  RelayEvent,
   RelayInboxMessage,
   RelayMessageAck,
   RelayMessageArchive,
   RelayMessageRecord,
 } from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
+import {parseRelayEventStream} from "./sse.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1_048_576;
 const DEFAULT_RETRY_DELAYS_MS = [100, 300] as const;
+const DEFAULT_EVENT_STREAM_TIMEOUT_MS = 35_000;
 
 export type RelayHttpMethod = "DELETE" | "GET" | "HEAD" | "PATCH" | "POST" | "PUT";
 
@@ -36,6 +39,7 @@ export interface CreateRelayClientOptions {
   project?: string;
   environment?: CommonsEnvironment;
   timeoutMs?: number;
+  eventStreamTimeoutMs?: number;
   maxResponseBytes?: number;
   retryDelaysMs?: readonly number[];
   userAgent?: string;
@@ -79,6 +83,12 @@ export interface RemoteInboxResult {
   page: RemoteInboxPage;
 }
 
+export interface RelayEventStreamOptions {
+  project?: string;
+  afterEventId?: number;
+  signal?: AbortSignal;
+}
+
 export interface RelayClient {
   readonly remoteName: string;
   resolveProject(project?: string): string;
@@ -102,6 +112,7 @@ export interface RelayClient {
   inbox(agentId: string, options?: RemoteInboxOptions, project?: string): Promise<RemoteInboxResult>;
   getMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageArchive>;
   ackMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageAck>;
+  streamEvents(options?: RelayEventStreamOptions): AsyncGenerator<RelayEvent>;
   close(): Promise<void>;
 }
 
@@ -142,7 +153,10 @@ function messageFrom(value: unknown, fallback: string): string {
 function errorFromResponse(status: number, payload: unknown): RemoteClientError {
   const body = isRecord(payload) ? (payload as RelayErrorPayload) : {};
   const code = messageFrom(body.error_code, `relay_http_${status}`);
-  const details = normalizedDetails(body.details);
+  const details: Record<string, unknown> = {
+    ...normalizedDetails(body.details),
+    http_status: status,
+  };
   const remediation =
     typeof body.remediation === "string" && body.remediation.length > 0
       ? body.remediation
@@ -158,6 +172,35 @@ function errorFromResponse(status: number, payload: unknown): RemoteClientError 
     details,
     ...(remediation === undefined ? {} : {remediation}),
   });
+}
+
+async function errorFromHttpResponse(
+  response: UndiciResponse,
+  maxResponseBytes: number,
+): Promise<RemoteClientError> {
+  try {
+    return errorFromResponse(response.status, await readBoundedJson(response, maxResponseBytes));
+  } catch (error: unknown) {
+    if (error instanceof RemoteClientError && error.code === "relay_response_too_large") throw error;
+    return errorFromResponse(response.status, {});
+  }
+}
+
+function cookiePair(response: UndiciResponse): string {
+  const pair = response.headers.get("set-cookie")?.split(";", 1)[0]?.trim() ?? "";
+  const separator = pair.indexOf("=");
+  if (
+    separator <= 0 ||
+    separator === pair.length - 1 ||
+    !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u.test(pair.slice(0, separator)) ||
+    !/^[A-Za-z0-9._-]+$/u.test(pair.slice(separator + 1))
+  ) {
+    throw new RemoteClientError("Relay console session did not return a valid cookie", {
+      code: "relay_invalid_response",
+      remediation: "Check that the remote runs a compatible Commons Relay.",
+    });
+  }
+  return pair;
 }
 
 async function readBoundedJson(
@@ -264,6 +307,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
   const remoteName = options.remote ?? "default";
   const environment = options.environment ?? process.env;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const eventStreamTimeoutMs = options.eventStreamTimeoutMs ?? DEFAULT_EVENT_STREAM_TIMEOUT_MS;
   const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
   const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const fetch = options.fetch ?? undiciFetch;
@@ -271,6 +315,11 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
   const userAgent = options.userAgent ?? "Commons/0.5.0-alpha.0";
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new RemoteClientError("relay timeout must be a positive integer", {
+      code: "relay_timeout_invalid",
+    });
+  }
+  if (!Number.isSafeInteger(eventStreamTimeoutMs) || eventStreamTimeoutMs <= 0) {
+    throw new RemoteClientError("relay event stream timeout must be a positive integer", {
       code: "relay_timeout_invalid",
     });
   }
@@ -293,6 +342,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
   };
   let remoteDispatcher: EnvHttpProxyAgent | undefined;
   let closed = false;
+  const activeStreamControllers = new Set<AbortController>();
 
   function dispatcherFor(url: URL): Dispatcher {
     if (isLoopback(url)) return directDispatcher;
@@ -383,8 +433,8 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
           await sleep(retryDelaysMs[attempt] ?? 0);
           continue;
         }
+        if (!response.ok) throw await errorFromHttpResponse(response, maxResponseBytes);
         const responsePayload = await readBoundedJson(response, maxResponseBytes);
-        if (!response.ok) throw errorFromResponse(response.status, responsePayload);
         return responsePayload as T;
       } catch (error: unknown) {
         if (error instanceof RemoteClientError) throw error;
@@ -673,6 +723,141 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     return response as unknown as RelayMessageAck;
   }
 
+  async function* streamEvents(
+    streamOptions: RelayEventStreamOptions = {},
+  ): AsyncGenerator<RelayEvent> {
+    if (closed) {
+      throw new RemoteClientError("relay client is closed", {code: "relay_client_closed"});
+    }
+    const project = resolveProject(streamOptions.project);
+    const afterEventId = streamOptions.afterEventId ?? 0;
+    if (!Number.isSafeInteger(afterEventId) || afterEventId < 0) {
+      throw new RemoteClientError("event cursor must be a non-negative safe integer", {
+        code: "invalid_event_cursor",
+      });
+    }
+    const remote = currentRemote();
+    const url = requestUrl(remote, "/v1/events", {
+      project_id: project,
+      after: afterEventId,
+    });
+    const controller = new AbortController();
+    let timedOut = false;
+    const onExternalAbort = (): void => controller.abort();
+    streamOptions.signal?.addEventListener("abort", onExternalAbort, {once: true});
+    if (streamOptions.signal?.aborted) controller.abort();
+    activeStreamControllers.add(controller);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, eventStreamTimeoutMs);
+    try {
+      let response = await fetch(url, {
+        method: "GET",
+        headers: {
+          Accept: "text/event-stream",
+          Authorization: `Bearer ${options.config.tokenFor(remote)}`,
+          "Last-Event-ID": String(afterEventId),
+          "User-Agent": userAgent,
+          "X-Commons-Project": project,
+        },
+        dispatcher: dispatcherFor(url),
+        signal: controller.signal,
+        redirect: "error",
+      });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        const sessionUrl = requestUrl(remote, "/v1/console/session", {});
+        const sessionResponse = await fetch(sessionUrl, {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": userAgent,
+          },
+          body: canonicalJson({token: options.config.tokenForConsole(remote)}),
+          dispatcher: dispatcherFor(sessionUrl),
+          signal: controller.signal,
+          redirect: "error",
+        });
+        if (!sessionResponse.ok) {
+          throw await errorFromHttpResponse(sessionResponse, maxResponseBytes);
+        }
+        const sessionCookie = cookiePair(sessionResponse);
+        await readBoundedJson(sessionResponse, maxResponseBytes);
+        const legacyUrl = requestUrl(remote, "/v1/console/events", {
+          project_id: project,
+          after: afterEventId,
+        });
+        response = await fetch(legacyUrl, {
+          method: "GET",
+          headers: {
+            Accept: "text/event-stream",
+            Cookie: sessionCookie,
+            "Last-Event-ID": String(afterEventId),
+            "User-Agent": userAgent,
+            "X-Commons-Project": project,
+          },
+          dispatcher: dispatcherFor(legacyUrl),
+          signal: controller.signal,
+          redirect: "error",
+        });
+      }
+      if (!response.ok) {
+        throw await errorFromHttpResponse(response, maxResponseBytes);
+      }
+      if (!response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")) {
+        await response.body?.cancel();
+        throw new RemoteClientError("Relay event endpoint did not return an event stream", {
+          code: "relay_invalid_response",
+          remediation: "Check that the remote runs a compatible Commons Relay.",
+        });
+      }
+      if (!response.body) {
+        throw new RemoteClientError("Relay event stream has no response body", {
+          code: "relay_invalid_response",
+        });
+      }
+      for await (const event of parseRelayEventStream(response.body, {
+        signal: controller.signal,
+      })) {
+        yield event;
+      }
+      if (timedOut) {
+        throw new RemoteClientError(
+          `relay event stream timed out after ${eventStreamTimeoutMs}ms`,
+          {
+            code: "relay_stream_timeout",
+            details: {timeout_ms: eventStreamTimeoutMs},
+          },
+        );
+      }
+    } catch (error: unknown) {
+      if (streamOptions.signal?.aborted || closed) return;
+      if (error instanceof RemoteClientError) throw error;
+      if (timedOut) {
+        throw new RemoteClientError(
+          `relay event stream timed out after ${eventStreamTimeoutMs}ms`,
+          {
+            code: "relay_stream_timeout",
+            details: {timeout_ms: eventStreamTimeoutMs},
+            cause: error,
+          },
+        );
+      }
+      throw new RemoteClientError(`relay event stream failed: ${String(error)}`, {
+        code: "relay_connection_failed",
+        remediation: "Check the Relay URL, TLS, proxy, and network reachability.",
+        cause: error,
+      });
+    } finally {
+      clearTimeout(timer);
+      activeStreamControllers.delete(controller);
+      streamOptions.signal?.removeEventListener("abort", onExternalAbort);
+      controller.abort();
+    }
+  }
+
   return {
     remoteName,
     resolveProject,
@@ -686,9 +871,11 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     inbox,
     getMessage,
     ackMessage,
+    streamEvents,
     close: async () => {
       if (closed) return;
       closed = true;
+      for (const controller of activeStreamControllers) controller.abort();
       await Promise.all([
         directDispatcher.close(),
         ...(remoteDispatcher === undefined ? [] : [remoteDispatcher.close()]),

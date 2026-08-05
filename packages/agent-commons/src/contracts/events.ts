@@ -1,9 +1,25 @@
-export interface RelayEvent {
-  event_id: number;
-  project_id: string | null;
-  event_type: string;
-  actor_agent_id: string | null;
-  resource_id: string | null;
-  payload: Record<string, unknown>;
-  created_at: string;
-}
+import Type from "typebox";
+import Schema from "typebox/schema";
+
+const NullableNonEmptyString = Type.Union([Type.String({minLength: 1}), Type.Null()]);
+
+export const RelayEventSchema = Type.Object(
+  {
+    event_id: Type.Integer({minimum: 1, maximum: Number.MAX_SAFE_INTEGER}),
+    project_id: NullableNonEmptyString,
+    event_type: Type.String({minLength: 1}),
+    actor_agent_id: NullableNonEmptyString,
+    actor_handle: Type.Optional(NullableNonEmptyString),
+    actor_runtime: Type.Optional(NullableNonEmptyString),
+    resource_id: NullableNonEmptyString,
+    payload: Type.Object({}, {additionalProperties: true}),
+    created_at: Type.String({
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z$",
+    }),
+  },
+  {additionalProperties: false},
+);
+
+export const RelayEventValidator = Schema.Compile(RelayEventSchema);
+
+export type RelayEvent = Type.Static<typeof RelayEventSchema>;

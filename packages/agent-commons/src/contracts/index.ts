@@ -15,4 +15,5 @@ export type {
   RelayMessageReceipt,
   RelayMessageRecord,
 } from "./messages.js";
+export {RelayEventSchema, RelayEventValidator} from "./events.js";
 export type {RelayEvent} from "./events.js";

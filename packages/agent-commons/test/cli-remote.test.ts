@@ -38,6 +38,7 @@ describe("remote Agent CLI over real Relay HTTP", () => {
     const environment = {
       COMMONS_HOME: home,
       TEAM_RELAY_TOKEN: "fixture-secret",
+      TEAM_CONSOLE_TOKEN: "console-fixture-secret",
       HTTP_PROXY: "not-a-url",
       NO_PROXY: "",
     };
@@ -66,6 +67,8 @@ describe("remote Agent CLI over real Relay HTTP", () => {
       `${address.url}/`,
       "--token-env",
       "TEAM_RELAY_TOKEN",
+      "--console-token-env",
+      "TEAM_CONSOLE_TOKEN",
       "--project",
       "fixture",
       "--json",
@@ -76,6 +79,7 @@ describe("remote Agent CLI over real Relay HTTP", () => {
       name: "default",
       url: address.url,
       token_env: "TEAM_RELAY_TOKEN",
+      console_token_env: "TEAM_CONSOLE_TOKEN",
       project: "fixture",
     });
     expect(readFileSync(join(home, "remotes.json"), "utf8")).not.toContain("fixture-secret");

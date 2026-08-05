@@ -53,6 +53,7 @@ describe("remote configuration", () => {
       project: "platform-api",
     });
     expect(store.tokenFor(store.get("team"))).toBe("secret");
+    expect(store.tokenForConsole(store.get("team"))).toBe("secret");
     expect(readFileSync(paths.remotes, "utf8")).not.toContain("secret");
     expect(statSync(paths.remotes).mode & 0o777).toBe(0o600);
   });
@@ -109,6 +110,37 @@ describe("remote configuration", () => {
         token_file: tokenFile,
       }),
     ).toBe("environment-secret");
+  });
+
+  it("keeps an explicitly split Console token separate from the Relay token", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createRemoteConfigStore({
+      paths,
+      environment: {
+        TEAM_RELAY_TOKEN: "relay-secret",
+        TEAM_CONSOLE_TOKEN: "console-secret",
+      },
+    });
+
+    expect(
+      store.add({
+        name: "team",
+        url: "https://commons.example.test",
+        tokenEnv: "TEAM_RELAY_TOKEN",
+        consoleTokenEnv: "TEAM_CONSOLE_TOKEN",
+        project: "platform-api",
+      }),
+    ).toMatchObject({
+      console_token_env: "TEAM_CONSOLE_TOKEN",
+      console_token_file: null,
+    });
+    const remote = store.get("team");
+    expect(store.tokenFor(remote)).toBe("relay-secret");
+    expect(store.tokenForConsole(remote)).toBe("console-secret");
+    const saved = readFileSync(paths.remotes, "utf8");
+    expect(saved).not.toContain("relay-secret");
+    expect(saved).not.toContain("console-secret");
   });
 
   it("rejects broad token-file permissions and missing token sources", () => {

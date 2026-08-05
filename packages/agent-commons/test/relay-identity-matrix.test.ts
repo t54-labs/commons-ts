@@ -6,6 +6,8 @@ import {tmpdir} from "node:os";
 import {dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
+import {createRelayClient} from "../src/client/index.js";
+import {createCommonsPaths, createRemoteConfigStore} from "../src/config/index.js";
 
 interface Runtime {
   label: "python" | "typescript";
@@ -96,6 +98,7 @@ async function startRelay(
   relayRuntime: Runtime,
   root: string,
   token: string,
+  consoleToken?: string,
 ): Promise<RunningRelay> {
   const port = await reservePort();
   const url = `http://127.0.0.1:${port}`;
@@ -119,6 +122,7 @@ async function startRelay(
       env: {
         ...process.env,
         COMMONS_HOME: join(root, `${relayRuntime.label}-relay-home`),
+        ...(consoleToken === undefined ? {} : {COMMONS_CONSOLE_TOKEN: consoleToken}),
         HTTP_PROXY: "not-a-url",
         HTTPS_PROXY: "not-a-url",
         NO_PROXY: "",
@@ -190,6 +194,46 @@ matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperabilit
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual({version: "0.4.0"});
+  });
+
+  it("streams durable events from the frozen Python Relay", async () => {
+    const root = makeTemporaryDirectory();
+    const token = "matrix-typescript-python-events";
+    const consoleToken = "matrix-typescript-python-console";
+    const relay = await startRelay(runtime("python"), root, token, consoleToken);
+    const config = createRemoteConfigStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "typescript-event-client")}),
+      environment: {
+        MATRIX_RELAY_TOKEN: token,
+        MATRIX_CONSOLE_TOKEN: consoleToken,
+      },
+    });
+    config.add({
+      name: "default",
+      url: relay.url,
+      tokenEnv: "MATRIX_RELAY_TOKEN",
+      consoleTokenEnv: "MATRIX_CONSOLE_TOKEN",
+      project: "matrix",
+    });
+    const client = createRelayClient({config, environment: {}, eventStreamTimeoutMs: 3_000});
+    const agent = await client.registerAgent({
+      runtime: "codex",
+      user_name: "Sergio",
+      handle: "sergio-stream-client",
+    });
+    const stream = client.streamEvents({signal: AbortSignal.timeout(3_000)});
+    try {
+      const first = await stream.next();
+      expect(first.done).toBe(false);
+      expect(first.value).toMatchObject({
+        project_id: "matrix",
+        event_type: "agent.registered",
+        actor_agent_id: agent["agent_id"],
+      });
+    } finally {
+      await stream.return(undefined);
+      await client.close();
+    }
   });
 
   const combinations = [

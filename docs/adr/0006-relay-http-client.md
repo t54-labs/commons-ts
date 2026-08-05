@@ -43,6 +43,19 @@ Primary references:
    retry.
 10. Preserve Relay error codes, source, details, and remediation without
     including bearer tokens, proxy credentials, or raw response bodies.
+11. Prefer the bearer-authenticated `/v1/events` stream. When that endpoint is
+    absent, negotiate the frozen Python 0.4 Console session and subscribe to
+    `/v1/console/events` with the same durable event cursor. Remote config may
+    provide a separate Console token environment variable or private token file
+    for Python Relays that do not share Relay and Console credentials.
+12. Validate every event against the shared TypeBox wire schema before it
+    reaches a subscriber. A wire `id` and JSON `event_id` must agree.
+13. Treat the stream as a notification path, not the source of truth. Persist a
+    per-remote, per-Project, per-subscriber cursor and perform full durable-state
+    reconciliation at startup and after every reconnect.
+14. Allow only one live process to own a subscriber cursor. Serialize the
+    shared cursor file across processes and advance it only after idempotent
+    event application, before any delivery acknowledgement.
 
 ## Evidence
 
@@ -54,19 +67,28 @@ The initial identity client proves through real loopback sockets:
 - loopback reachability with a deliberately unusable proxy and empty
   `NO_PROXY`;
 - bounded 502/503/504 retries, response-size rejection, and timeout failure;
-- dispatcher cleanup after every test.
+- dispatcher cleanup after every test;
+- strict SSE framing, UTF-8, event-size, runtime-schema, and cancellation
+  handling;
+- duplicate suppression, cursor-before-ack ordering, transient reconciliation
+  retry, bounded early-EOF backoff, and single-subscriber ownership;
+- Relay restart with durable replay against the same SQLite database;
+- TypeScript event subscription against both the TypeScript Relay and a real
+  frozen Python 0.4.0 Relay process.
 
 The tests live in
 `packages/agent-commons/test/remote-client.test.ts`.
 
 ## Remaining acceptance gates
 
-- Persist and replay SSE event IDs without message loss.
-- Reconnect after Relay restart and machine sleep/wake with bounded backoff.
-- Reconcile the durable inbox after every streaming reconnect.
+- Implement the concrete inbox, task, and lease reconciliation service behind
+  the tested subscriber callback.
+- Package the subscriber as an independently supervised process and prove
+  recovery after process restart and machine sleep/wake.
 - Prove proxy authentication, TLS errors, cancellation, malformed UTF-8,
   chunked oversized responses, and graceful shutdown with live requests.
-- Run the four-way Python/TypeScript client/Relay process matrix.
+- Extend the process matrix as lease, task, Console, and audit endpoint families
+  land.
 - Evaluate WebSocket only behind the same durable cursor contract.
 
 ## Alternatives considered

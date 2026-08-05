@@ -28,13 +28,22 @@ function addRemote(
   root: string,
   url: string,
   token = "fixture-secret",
+  consoleToken?: string,
 ): RemoteConfigStore {
   const paths = createCommonsPaths({COMMONS_HOME: join(root, "client-home")});
   const config = createRemoteConfigStore({
     paths,
-    environment: {COMMONS_RELAY_TOKEN: token},
+    environment: {
+      COMMONS_RELAY_TOKEN: token,
+      ...(consoleToken === undefined ? {} : {COMMONS_CONSOLE_TOKEN: consoleToken}),
+    },
   });
-  config.add({name: "default", url, project: "fixture"});
+  config.add({
+    name: "default",
+    url,
+    project: "fixture",
+    ...(consoleToken === undefined ? {} : {consoleTokenEnv: "COMMONS_CONSOLE_TOKEN"}),
+  });
   return config;
 }
 
@@ -229,5 +238,88 @@ describe("Relay HTTP client", () => {
     ).rejects.toEqual(
       expect.objectContaining<Partial<RemoteClientError>>({code: "relay_timeout"}),
     );
+  });
+
+  it("preserves retryable status when an event proxy returns HTML", async () => {
+    const server = createServer((_request, response) => {
+      response.writeHead(503, {"Content-Type": "text/html"});
+      response.end("<h1>temporarily unavailable</h1>");
+    });
+    rawServers.push(server);
+    const url = await listenRaw(server);
+    const client = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), url),
+      eventStreamTimeoutMs: 500,
+    });
+    clients.push(client);
+
+    await expect(client.streamEvents().next()).rejects.toMatchObject({
+      code: "relay_http_503",
+      details: {http_status: 503},
+    });
+  });
+
+  it("negotiates the frozen Python console event stream when v1 events is absent", async () => {
+    const requests: string[] = [];
+    let suppliedConsoleToken = "";
+    const event = {
+      event_id: 1,
+      project_id: "fixture",
+      event_type: "agent.registered",
+      actor_agent_id: "agent_legacy",
+      resource_id: null,
+      payload: {runtime: "codex"},
+      created_at: "2026-08-05T23:30:00Z",
+    };
+    const server = createServer((request, response) => {
+      requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
+      if (request.url?.startsWith("/v1/events")) {
+        response.writeHead(404, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({error: "not found"}));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/console/session") {
+        const chunks: Buffer[] = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          suppliedConsoleToken = String(
+            (JSON.parse(Buffer.concat(chunks).toString("utf8")) as {token?: unknown}).token ?? "",
+          );
+          response.writeHead(200, {
+            "Content-Type": "application/json",
+            "Set-Cookie": "commons_console_session=legacy-session; Path=/; HttpOnly; SameSite=Strict",
+          });
+          response.end(JSON.stringify({ok: true, role: "operator"}));
+        });
+        return;
+      }
+      if (request.url?.startsWith("/v1/console/events")) {
+        expect(request.headers.cookie).toBe("commons_console_session=legacy-session");
+        response.writeHead(200, {"Content-Type": "text/event-stream"});
+        response.end(`id: 1\nevent: activity\ndata: ${JSON.stringify(event)}\n\n`);
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    rawServers.push(server);
+    const url = await listenRaw(server);
+    const client = createRelayClient({
+      config: addRemote(
+        makeTemporaryDirectory(),
+        url,
+        "relay-fixture-secret",
+        "console-fixture-secret",
+      ),
+      eventStreamTimeoutMs: 500,
+    });
+    clients.push(client);
+
+    await expect(client.streamEvents().next()).resolves.toEqual({done: false, value: event});
+    expect(requests).toEqual([
+      "GET /v1/events?project_id=fixture&after=0",
+      "POST /v1/console/session",
+      "GET /v1/console/events?project_id=fixture&after=0",
+    ]);
+    expect(suppliedConsoleToken).toBe("console-fixture-secret");
   });
 });

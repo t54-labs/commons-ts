@@ -19,6 +19,8 @@ export interface RemoteDefinition {
   url: string;
   token_env?: string;
   token_file?: string;
+  console_token_env?: string;
+  console_token_file?: string;
   project?: string;
 }
 
@@ -31,6 +33,8 @@ export interface AddRemoteInput {
   url: string;
   tokenEnv?: string;
   tokenFile?: string;
+  consoleTokenEnv?: string;
+  consoleTokenFile?: string;
   project?: string;
 }
 
@@ -40,6 +44,8 @@ export interface AddRemoteResult {
   url: string;
   token_env: string;
   token_file: string | null;
+  console_token_env?: string;
+  console_token_file?: string | null;
   project: string | null;
 }
 
@@ -55,6 +61,7 @@ export interface RemoteConfigStore {
   add(input: AddRemoteInput): AddRemoteResult;
   get(name?: string): RemoteDefinition;
   tokenFor(remote: RemoteDefinition): string;
+  tokenForConsole(remote: RemoteDefinition): string;
 }
 
 function expandUser(path: string): string {
@@ -77,6 +84,12 @@ function parseRemote(value: unknown, name: string, path: string): RemoteDefiniti
     url: value["url"],
     ...(typeof value["token_env"] === "string" ? {token_env: value["token_env"]} : {}),
     ...(typeof value["token_file"] === "string" ? {token_file: value["token_file"]} : {}),
+    ...(typeof value["console_token_env"] === "string"
+      ? {console_token_env: value["console_token_env"]}
+      : {}),
+    ...(typeof value["console_token_file"] === "string"
+      ? {console_token_file: value["console_token_file"]}
+      : {}),
     ...(typeof value["project"] === "string" ? {project: value["project"]} : {}),
   };
 }
@@ -135,11 +148,19 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
     const tokenEnv = input.tokenEnv ?? "COMMONS_RELAY_TOKEN";
     const url = input.url.replace(/\/+$/u, "");
     const tokenFile = input.tokenFile ? expandUser(input.tokenFile) : null;
+    const hasConsoleToken =
+      input.consoleTokenEnv !== undefined || input.consoleTokenFile !== undefined;
+    const consoleTokenEnv = hasConsoleToken
+      ? (input.consoleTokenEnv ?? "COMMONS_CONSOLE_TOKEN")
+      : null;
+    const consoleTokenFile = input.consoleTokenFile ? expandUser(input.consoleTokenFile) : null;
     configuration.remotes[input.name] = {
       url,
       token_env: tokenEnv,
       ...(input.project ? {project: input.project} : {}),
       ...(tokenFile ? {token_file: tokenFile} : {}),
+      ...(consoleTokenEnv ? {console_token_env: consoleTokenEnv} : {}),
+      ...(consoleTokenFile ? {console_token_file: consoleTokenFile} : {}),
     };
     save(configuration);
     return {
@@ -148,6 +169,9 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
       url,
       token_env: tokenEnv,
       token_file: tokenFile,
+      ...(consoleTokenEnv === null
+        ? {}
+        : {console_token_env: consoleTokenEnv, console_token_file: consoleTokenFile}),
       project: input.project ?? null,
     };
   }
@@ -158,21 +182,24 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
     return {...remote};
   }
 
-  function tokenFor(remote: RemoteDefinition): string {
-    const tokenEnvironment = remote.token_env || "COMMONS_RELAY_TOKEN";
+  function credentialFor(
+    tokenEnvironment: string,
+    tokenFile: string | undefined,
+    kind: "relay" | "console",
+  ): string {
     const environmentToken = environment[tokenEnvironment];
     if (environmentToken) return environmentToken;
-    if (remote.token_file) {
-      const path = expandUser(remote.token_file);
+    if (tokenFile) {
+      const path = expandUser(tokenFile);
       let metadata;
       try {
         metadata = statSync(path);
       } catch (error: unknown) {
-        throw new CommonsError(`relay token file cannot be read: ${path}`, {cause: error});
+        throw new CommonsError(`${kind} token file cannot be read: ${path}`, {cause: error});
       }
       if (platform !== "win32" && (metadata.mode & 0o077) !== 0) {
-        throw new RemoteClientError(`relay token file permissions are too broad: ${path}`, {
-          code: "relay_token_permissions_unsafe",
+        throw new RemoteClientError(`${kind} token file permissions are too broad: ${path}`, {
+          code: `${kind}_token_permissions_unsafe`,
           details: {token_file: path, mode: `0o${(metadata.mode & 0o777).toString(8)}`},
           remediation: `chmod 600 "${path}"`,
         });
@@ -181,18 +208,35 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
       try {
         token = readFileSync(path, "utf8").trim();
       } catch (error: unknown) {
-        throw new CommonsError(`relay token file cannot be read: ${path}`, {cause: error});
+        throw new CommonsError(`${kind} token file cannot be read: ${path}`, {cause: error});
       }
       if (token) return token;
     }
     throw new RemoteClientError(
-      `relay token is not available; set ${tokenEnvironment} or configure a token file`,
+      `${kind} token is not available; set ${tokenEnvironment} or configure a token file`,
       {
-        code: "relay_token_unavailable",
-        remediation: `Set ${tokenEnvironment} or configure --token-file for this remote.`,
+        code: `${kind}_token_unavailable`,
+        remediation: `Set ${tokenEnvironment} or configure --${kind === "relay" ? "token" : "console-token"}-file for this remote.`,
       },
     );
   }
 
-  return {load, add, get, tokenFor};
+  function tokenFor(remote: RemoteDefinition): string {
+    return credentialFor(
+      remote.token_env || "COMMONS_RELAY_TOKEN",
+      remote.token_file,
+      "relay",
+    );
+  }
+
+  function tokenForConsole(remote: RemoteDefinition): string {
+    if (!remote.console_token_env && !remote.console_token_file) return tokenFor(remote);
+    return credentialFor(
+      remote.console_token_env || "COMMONS_CONSOLE_TOKEN",
+      remote.console_token_file,
+      "console",
+    );
+  }
+
+  return {load, add, get, tokenFor, tokenForConsole};
 }

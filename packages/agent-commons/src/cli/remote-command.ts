@@ -158,7 +158,7 @@ export async function executeRemoteCommand(
         "the following arguments are required: name",
         usage(
           ["remote", "add"],
-          "name --url URL [--token-env TOKEN_ENV] [--token-file TOKEN_FILE] [--project PROJECT]",
+          "name --url URL [--token-env TOKEN_ENV] [--token-file TOKEN_FILE] [--console-token-env TOKEN_ENV] [--console-token-file TOKEN_FILE] [--project PROJECT]",
         ),
       );
     }
@@ -168,14 +168,18 @@ export async function executeRemoteCommand(
         {name: "--url", required: true},
         {name: "--token-env"},
         {name: "--token-file"},
+        {name: "--console-token-env"},
+        {name: "--console-token-file"},
         {name: "--project"},
       ],
       usage(
         ["remote", "add"],
-        "name --url URL [--token-env TOKEN_ENV] [--token-file TOKEN_FILE] [--project PROJECT]",
+        "name --url URL [--token-env TOKEN_ENV] [--token-file TOKEN_FILE] [--console-token-env TOKEN_ENV] [--console-token-file TOKEN_FILE] [--project PROJECT]",
       ),
     );
     const tokenFile = option(options, "token-file");
+    const consoleTokenEnv = option(options, "console-token-env");
+    const consoleTokenFile = option(options, "console-token-file");
     const project = option(options, "project");
     return {
       value: context.remotes.add({
@@ -183,6 +187,8 @@ export async function executeRemoteCommand(
         url: option(options, "url") ?? "",
         tokenEnv: option(options, "token-env") ?? "COMMONS_RELAY_TOKEN",
         ...(tokenFile === undefined ? {} : {tokenFile}),
+        ...(consoleTokenEnv === undefined ? {} : {consoleTokenEnv}),
+        ...(consoleTokenFile === undefined ? {} : {consoleTokenFile}),
         ...(project === undefined ? {} : {project}),
       }),
       exitCode: 0,
