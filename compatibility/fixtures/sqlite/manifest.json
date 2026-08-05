@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "fixtures": [
+    {
+      "name": "current-local",
+      "scripts": ["current-local.sql"],
+      "expected": "opens_without_migration"
+    },
+    {
+      "name": "current-relay",
+      "scripts": ["current-relay.sql"],
+      "expected": "opens_idempotently"
+    },
+    {
+      "name": "legacy-agent",
+      "scripts": ["legacy-agent.sql"],
+      "expected": "adds_attribution_columns_without_inventing_owner"
+    },
+    {
+      "name": "legacy-message-policy",
+      "scripts": ["legacy-message-policy.sql"],
+      "expected": "backfills_direct_and_legacy_broadcast_policies"
+    },
+    {
+      "name": "legacy-audience",
+      "scripts": ["current-relay.sql", "legacy-audience-seed.sql"],
+      "expected": "backfills_audience_receipt_and_marker_idempotently"
+    },
+    {
+      "name": "legacy-resource-collision",
+      "scripts": ["current-relay.sql", "legacy-resource-collision-seed.sql"],
+      "expected": "rejects_with_resource_migration_conflict_without_mutation"
+    }
+  ]
+}
