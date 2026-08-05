@@ -57,15 +57,19 @@
       "owners": ["packages/agent-commons/src/core", "packages/agent-commons/src/config"],
       "milestones": ["M3", "M4"],
       "evidence": ["owner slug and prefixed handle vectors", "legacy attribution compatibility"],
-      "status": "partial",
-      "implementedEvidence": ["identity normalization and qualification golden vectors"]
+      "status": "implemented",
+      "implementedEvidence": [
+        "identity normalization and qualification golden vectors",
+        "isolated profile load/save/require and private permission tests"
+      ]
     },
     {
       "source": "commons/paths.py",
       "owners": ["packages/agent-commons/src/config"],
       "milestones": ["M4"],
       "evidence": ["isolated home path matrix", "private permission integration"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": ["isolated Commons path and base-directory permission tests"]
     },
     {
       "source": "commons/relay.py",
