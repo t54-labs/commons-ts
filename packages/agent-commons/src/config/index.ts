@@ -18,3 +18,12 @@ export type {
   ScopeMode,
   WorkspaceRule,
 } from "./scope.js";
+export {createRemoteConfigStore} from "./remote-config-store.js";
+export type {
+  AddRemoteInput,
+  AddRemoteResult,
+  RemoteConfiguration,
+  RemoteConfigStore,
+  RemoteConfigStoreOptions,
+  RemoteDefinition,
+} from "./remote-config-store.js";
