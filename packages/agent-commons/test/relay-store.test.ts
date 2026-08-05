@@ -1,0 +1,199 @@
+import Database from "better-sqlite3";
+import {mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach, describe, expect, it} from "vitest";
+import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
+import {openRelayStore} from "../src/storage/index.js";
+
+const fixtureRoot = new URL("../../../compatibility/fixtures/sqlite/", import.meta.url);
+const temporaryDirectories: string[] = [];
+
+function makeTemporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "commons-relay-store-test-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+function fixture(name: string): string {
+  return readFileSync(new URL(name, fixtureRoot), "utf8");
+}
+
+function tableShape(database: Database.Database): Record<string, string[]> {
+  const names = database
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+    .pluck()
+    .all() as string[];
+  return Object.fromEntries(
+    names.map((name) => {
+      const columns = database.prepare(`PRAGMA table_info(${JSON.stringify(name)})`).all() as Array<{
+        name: string;
+        type: string;
+        notnull: number;
+        dflt_value: string | null;
+        pk: number;
+      }>;
+      return [
+        name,
+        columns.map(
+          (column) =>
+            `${column.name}:${column.type}:${column.notnull}:${column.dflt_value ?? "NULL"}:${column.pk}`,
+        ),
+      ];
+    }),
+  );
+}
+
+function indexShape(database: Database.Database): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.keys(tableShape(database)).map((table) => {
+      const indexes = database.prepare(`PRAGMA index_list(${JSON.stringify(table)})`).all() as Array<{
+        name: string;
+        unique: number;
+        origin: string;
+        partial: number;
+      }>;
+      return [
+        table,
+        indexes
+          .map((index) => {
+            const columns = database
+              .prepare(`PRAGMA index_info(${JSON.stringify(index.name)})`)
+              .all() as Array<{name: string}>;
+            return `${index.name}:${index.unique}:${index.origin}:${index.partial}:${columns.map((column) => column.name).join(",")}`;
+          })
+          .toSorted(),
+      ];
+    }),
+  );
+}
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
+
+describe("Relay SQLite store migrations", () => {
+  it("creates the current Python schema and required Relay pragmas", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const oracle = new Database(":memory:");
+    oracle.exec(fixture("current-relay.sql"));
+
+    const store = openRelayStore({paths});
+
+    expect(store.journalMode()).toBe("wal");
+    expect(store.foreignKeysEnabled()).toBe(true);
+    expect(store.busyTimeoutMilliseconds()).toBe(30_000);
+    expect(store.integrityCheck()).toBe("ok");
+    const created = new Database(paths.relayDatabase, {readonly: true});
+    expect(tableShape(created)).toEqual(tableShape(oracle));
+    expect(indexShape(created)).toEqual(indexShape(oracle));
+    expect(statSync(paths.relayDatabase).mode & 0o777).toBe(0o600);
+    expect(
+      created.prepare("SELECT key FROM relay_meta ORDER BY key").pluck().all(),
+    ).toEqual(["message_audience_backfill_v1", "message_receipts_backfill_v2"]);
+
+    created.close();
+    oracle.close();
+    store.close();
+  });
+
+  it("adds attribution columns without inventing an owner for a legacy Agent", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.relayDatabase);
+    setup.exec(fixture("legacy-agent.sql"));
+    setup.close();
+
+    const store = openRelayStore({paths});
+    store.close();
+
+    const database = new Database(paths.relayDatabase, {readonly: true});
+    const columns = (database.prepare("PRAGMA table_info(agents)").all() as Array<{name: string}>).map(
+      (column) => column.name,
+    );
+    expect(columns).toEqual(expect.arrayContaining(["user_name", "user_slug", "host"]));
+    expect(database.prepare("SELECT handle, user_name, user_slug, host FROM agents").get()).toEqual({
+      handle: "legacy-agent",
+      user_name: null,
+      user_slug: null,
+      host: null,
+    });
+    database.close();
+  });
+
+  it("backfills direct and legacy broadcast audience policies", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.relayDatabase);
+    setup.exec(fixture("legacy-message-policy.sql"));
+    setup.close();
+
+    openRelayStore({paths}).close();
+    const database = new Database(paths.relayDatabase, {readonly: true});
+    expect(
+      database.prepare("SELECT message_id, audience_policy FROM messages ORDER BY message_id").all(),
+    ).toEqual([
+      {message_id: "fixture-broadcast", audience_policy: "legacy_registered_at_send"},
+      {message_id: "fixture-direct", audience_policy: "direct_recipient"},
+    ]);
+    database.close();
+  });
+
+  it("backfills audience and receipts exactly once", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.relayDatabase);
+    setup.exec(fixture("current-relay.sql"));
+    setup.exec(fixture("legacy-audience-seed.sql"));
+    setup.close();
+
+    openRelayStore({paths, now: () => new Date("2026-08-05T20:40:00Z")}).close();
+    openRelayStore({paths, now: () => new Date("2026-08-05T20:41:00Z")}).close();
+
+    const database = new Database(paths.relayDatabase, {readonly: true});
+    expect(database.prepare("SELECT message_id, agent_id FROM message_audience").all()).toEqual([
+      {message_id: "fixture-message", agent_id: "fixture-reader"},
+    ]);
+    expect(database.prepare("SELECT message_id, agent_id, acked_at FROM message_receipts").all()).toEqual([
+      {
+        message_id: "fixture-message",
+        agent_id: "fixture-reader",
+        acked_at: "2026-01-02T00:01:00Z",
+      },
+    ]);
+    expect(database.prepare("SELECT COUNT(*) FROM relay_meta WHERE key LIKE 'message_%_backfill_%'").pluck().get()).toBe(2);
+    database.close();
+  });
+
+  it("rolls back all migration writes when active resources collide", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.relayDatabase);
+    setup.exec(fixture("current-relay.sql"));
+    setup.exec(fixture("legacy-resource-collision-seed.sql"));
+    const beforeResources = setup.prepare("SELECT * FROM resources ORDER BY canonical_id").all();
+    const beforeLeases = setup.prepare("SELECT * FROM leases ORDER BY lease_id").all();
+    setup.close();
+
+    expect(() =>
+      openRelayStore({
+        paths,
+        now: () => new Date("2026-08-05T20:42:00Z"),
+        nowSeconds: () => 1_786_000_000,
+      }),
+    ).toThrowError(expect.objectContaining({code: "resource_migration_conflict"}));
+
+    const database = new Database(paths.relayDatabase, {readonly: true});
+    expect(database.prepare("SELECT * FROM resources ORDER BY canonical_id").all()).toEqual(beforeResources);
+    expect(database.prepare("SELECT * FROM leases ORDER BY lease_id").all()).toEqual(beforeLeases);
+    expect(database.prepare("SELECT COUNT(*) FROM relay_meta").pluck().get()).toBe(0);
+    database.close();
+  });
+});
