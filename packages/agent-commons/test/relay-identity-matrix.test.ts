@@ -181,7 +181,7 @@ afterEach(async () => {
 
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
-matrixDescribe("Python 0.4 and TypeScript identity interoperability", () => {
+matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperability", () => {
   it("uses the frozen Python 0.4.0 oracle", () => {
     const oracle = runtime("python");
     const result = spawnSync(oracle.command, [...oracle.prefix, "version", "--json"], {
@@ -249,9 +249,27 @@ matrixDescribe("Python 0.4 and TypeScript identity interoperability", () => {
         workspace_path_redacted: true,
       });
       const agentId = String(registered["agent_id"]);
-      expect(invoke(client, home, token, "remote", "agent", "list")).toEqual([
-        expect.objectContaining({agent_id: agentId, active: true}),
-      ]);
+      const reader = invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "agent",
+        "register",
+        "--runtime",
+        clientLabel === "python" ? "claude-code" : "codex",
+        "--handle",
+        `${clientLabel}-${relayLabel}-reader`,
+      ) as Record<string, unknown>;
+      const readerId = String(reader["agent_id"]);
+      const agents = invoke(client, home, token, "remote", "agent", "list") as unknown[];
+      expect(agents).toHaveLength(2);
+      expect(agents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({agent_id: readerId, active: true}),
+          expect.objectContaining({agent_id: agentId, active: true}),
+        ]),
+      );
       expect(
         invoke(
           client,
@@ -267,14 +285,77 @@ matrixDescribe("Python 0.4 and TypeScript identity interoperability", () => {
         ),
       ).toMatchObject({agent_id: agentId, status: "busy", active: true});
 
+      const message = invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "msg",
+        "broadcast",
+        `matrix message from ${clientLabel} to ${relayLabel}`,
+        "--sender",
+        agentId,
+        "--type",
+        "plan",
+      ) as Record<string, unknown>;
+      expect(message).toMatchObject({
+        sender_agent_id: agentId,
+        recipient_agent_id: null,
+        audience_policy: "active_agents_at_send",
+      });
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "inbox",
+          "--agent",
+          readerId,
+          "--limit",
+          "500",
+        ),
+      ).toMatchObject({
+        messages: [expect.objectContaining({message_id: message["message_id"]})],
+        page: {returned_count: 1, window_complete: true},
+      });
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "msg",
+          "ack",
+          String(message["message_id"]),
+          "--agent",
+          readerId,
+        ),
+      ).toMatchObject({newly_acked: true});
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "msg",
+          "get",
+          String(message["message_id"]),
+          "--agent",
+          readerId,
+        ),
+      ).toMatchObject({
+        receipt_summary: {acked_count: 1, eligible_agent_count: 1, all_acked: true},
+      });
+
       await relay.stop();
       const database = new Database(relay.databasePath, {readonly: true});
       expect(
         database
           .prepare(
-            "SELECT handle, user_name, runtime, workspace, status FROM agents WHERE project_id = ?",
+            "SELECT handle, user_name, runtime, workspace, status FROM agents WHERE project_id = ? AND agent_id = ?",
           )
-          .get("matrix"),
+          .get("matrix", agentId),
       ).toEqual({
         handle: `sergio-${clientLabel}-${relayLabel}`,
         user_name: "Sergio",
@@ -282,6 +363,11 @@ matrixDescribe("Python 0.4 and TypeScript identity interoperability", () => {
         workspace: "platform-api",
         status: "busy",
       });
+      expect(
+        database
+          .prepare("SELECT agent_id FROM message_receipts WHERE message_id = ?")
+          .get(message["message_id"]),
+      ).toEqual({agent_id: readerId});
       database.close();
     });
   }
