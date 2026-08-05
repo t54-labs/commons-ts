@@ -6,6 +6,14 @@ import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError, RelayDenied, RelayError} from "../contracts/index.js";
+import type {
+  RelayInboxOptions,
+  RelayInboxResult,
+  RelayMessageAck,
+  RelayMessageArchive,
+  RelayMessagePayload,
+  RelayMessageRecord,
+} from "../contracts/index.js";
 import {
   canonicalJson,
   canonicalResourceId,
@@ -18,14 +26,6 @@ import {
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
-import type {
-  RelayInboxOptions,
-  RelayInboxResult,
-  RelayMessageAck,
-  RelayMessageArchive,
-  RelayMessagePayload,
-  RelayMessageRecord,
-} from "./relay-messages.js";
 import {RELAY_SCHEMA} from "./relay-schema.js";
 
 export interface OpenRelayStoreOptions {

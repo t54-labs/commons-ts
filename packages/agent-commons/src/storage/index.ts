@@ -28,4 +28,4 @@ export type {
   RelayMessagePayload,
   RelayMessageReceipt,
   RelayMessageRecord,
-} from "./relay-messages.js";
+} from "../contracts/messages.js";

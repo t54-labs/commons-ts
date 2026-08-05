@@ -5,4 +5,7 @@ export type {
   RelayHttpMethod,
   RelayRequestOptions,
   RelayStatus,
+  RemoteInboxOptions,
+  RemoteInboxPage,
+  RemoteInboxResult,
 } from "./relay-client.js";

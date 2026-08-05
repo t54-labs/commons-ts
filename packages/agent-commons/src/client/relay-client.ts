@@ -6,6 +6,12 @@ import type {
   RemoteDefinition,
 } from "../config/index.js";
 import {RemoteClientError, RemotePolicyDenied} from "../contracts/index.js";
+import type {
+  RelayInboxMessage,
+  RelayMessageAck,
+  RelayMessageArchive,
+  RelayMessageRecord,
+} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -48,6 +54,31 @@ export interface RelayStatus {
   authenticated: Record<string, unknown>;
 }
 
+export interface RemoteInboxOptions {
+  unreadOnly?: boolean;
+  limit?: number;
+  cursor?: string | null;
+  beforeMessageId?: string | null;
+}
+
+export interface RemoteInboxPage {
+  requested_limit: number;
+  returned_count: number;
+  server_limit: number;
+  pages_fetched: number;
+  has_more: boolean | null;
+  window_complete: boolean;
+  truncated: boolean;
+  next_cursor: string | null;
+  completeness: string;
+  legacy_response: boolean;
+}
+
+export interface RemoteInboxResult {
+  messages: RelayInboxMessage[];
+  page: RemoteInboxPage;
+}
+
 export interface RelayClient {
   readonly remoteName: string;
   resolveProject(project?: string): string;
@@ -64,6 +95,13 @@ export interface RelayClient {
     status?: string,
     project?: string,
   ): Promise<Record<string, unknown>>;
+  sendMessage(
+    payload: Record<string, unknown>,
+    project?: string,
+  ): Promise<RelayMessageRecord>;
+  inbox(agentId: string, options?: RemoteInboxOptions, project?: string): Promise<RemoteInboxResult>;
+  getMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageArchive>;
+  ackMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageAck>;
   close(): Promise<void>;
 }
 
@@ -471,6 +509,170 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     return response;
   }
 
+  async function sendMessage(
+    payload: Record<string, unknown>,
+    project?: string,
+  ): Promise<RelayMessageRecord> {
+    const response = await request<unknown>({
+      method: "POST",
+      path: "/v1/messages",
+      project: resolveProject(project),
+      payload,
+      retry: false,
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay message response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response as unknown as RelayMessageRecord;
+  }
+
+  async function inbox(
+    agentId: string,
+    inboxOptions: RemoteInboxOptions = {},
+    project?: string,
+  ): Promise<RemoteInboxResult> {
+    const rawLimit = inboxOptions.limit ?? 50;
+    if (!Number.isFinite(rawLimit)) {
+      throw new RemoteClientError("inbox limit must be a finite number", {
+        code: "invalid_limit",
+      });
+    }
+    const requestedLimit = Math.max(1, Math.trunc(rawLimit));
+    const messages: RelayInboxMessage[] = [];
+    let nextCursor = inboxOptions.cursor ?? null;
+    let firstBefore = inboxOptions.beforeMessageId ?? null;
+    let pagesFetched = 0;
+    let lastPage: Record<string, unknown> = {
+      server_limit: 200,
+      has_more: false,
+      window_complete: true,
+      next_cursor: null,
+    };
+    while (messages.length < requestedLimit) {
+      const response = await request<unknown>({
+        method: "GET",
+        path: "/v1/inbox",
+        project: resolveProject(project),
+        query: {
+          agent_id: agentId,
+          unread_only: String(inboxOptions.unreadOnly ?? false),
+          limit: requestedLimit - messages.length,
+          cursor: nextCursor,
+          before: firstBefore,
+          envelope: "true",
+        },
+      });
+      pagesFetched += 1;
+      let pageMessages: unknown[];
+      if (Array.isArray(response)) {
+        const legacyCount = response.length;
+        pageMessages = response;
+        lastPage = {
+          server_limit: legacyCount,
+          has_more: null,
+          window_complete: legacyCount === 0,
+          truncated: requestedLimit > legacyCount && legacyCount >= 200 ? true : null,
+          completeness: legacyCount === 0 ? "complete_empty" : "unknown_legacy",
+          legacy_response: true,
+          next_cursor: null,
+        };
+      } else if (isRecord(response) && Array.isArray(response["messages"])) {
+        pageMessages = response["messages"];
+        lastPage = isRecord(response["page"])
+          ? {...response["page"]}
+          : {
+              server_limit: 200,
+              has_more: false,
+              window_complete: true,
+              next_cursor: null,
+            };
+      } else {
+        throw new RemoteClientError("relay inbox response has an invalid envelope", {
+          code: "relay_invalid_response",
+        });
+      }
+      const remaining = requestedLimit - messages.length;
+      const selected = pageMessages.slice(0, remaining);
+      if (selected.some((item) => !isRecord(item))) {
+        throw new RemoteClientError("relay inbox messages must be objects", {
+          code: "relay_invalid_response",
+        });
+      }
+      messages.push(...(selected as RelayInboxMessage[]));
+      nextCursor =
+        typeof lastPage["next_cursor"] === "string" && lastPage["next_cursor"]
+          ? lastPage["next_cursor"]
+          : null;
+      firstBefore = null;
+      if (!lastPage["has_more"] || !nextCursor || pageMessages.length === 0) break;
+    }
+    const legacyUnknown = lastPage["completeness"] === "unknown_legacy";
+    const hasMore =
+      typeof lastPage["has_more"] === "boolean" ? lastPage["has_more"] : null;
+    const serverLimit = Number(lastPage["server_limit"] ?? 200);
+    return {
+      messages,
+      page: {
+        requested_limit: requestedLimit,
+        returned_count: messages.length,
+        server_limit: Number.isSafeInteger(serverLimit) ? serverLimit : 200,
+        pages_fetched: pagesFetched,
+        has_more: hasMore,
+        window_complete: legacyUnknown ? false : !Boolean(hasMore),
+        truncated: legacyUnknown ? Boolean(lastPage["truncated"]) : Boolean(hasMore),
+        next_cursor: nextCursor,
+        completeness:
+          typeof lastPage["completeness"] === "string"
+            ? lastPage["completeness"]
+            : hasMore
+              ? "partial"
+              : "complete",
+        legacy_response: Boolean(lastPage["legacy_response"]),
+      },
+    };
+  }
+
+  async function getMessage(
+    messageId: string,
+    agentId: string,
+    project?: string,
+  ): Promise<RelayMessageArchive> {
+    const response = await request<unknown>({
+      method: "GET",
+      path: `/v1/messages/${encodeURIComponent(messageId)}`,
+      project: resolveProject(project),
+      query: {agent_id: agentId},
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay message archive response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response as unknown as RelayMessageArchive;
+  }
+
+  async function ackMessage(
+    messageId: string,
+    agentId: string,
+    project?: string,
+  ): Promise<RelayMessageAck> {
+    const response = await request<unknown>({
+      method: "POST",
+      path: `/v1/messages/${encodeURIComponent(messageId)}/ack`,
+      project: resolveProject(project),
+      payload: {agent_id: agentId},
+      retry: true,
+    });
+    if (!isRecord(response)) {
+      throw new RemoteClientError("relay message ACK response must be an object", {
+        code: "relay_invalid_response",
+      });
+    }
+    return response as unknown as RelayMessageAck;
+  }
+
   return {
     remoteName,
     resolveProject,
@@ -480,6 +682,10 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     registerAgent,
     listAgents,
     heartbeatAgent,
+    sendMessage,
+    inbox,
+    getMessage,
+    ackMessage,
     close: async () => {
       if (closed) return;
       closed = true;
