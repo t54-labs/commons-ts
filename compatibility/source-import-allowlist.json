@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "allowed": [
+    {
+      "path": "commons/skill_template/SKILL.md",
+      "purpose": "Canonical model-facing Commons workflow"
+    },
+    {
+      "path": "web/src",
+      "purpose": "Existing React and Phaser Console source"
+    },
+    {
+      "path": "web/public",
+      "purpose": "Console static and visual assets after provenance review"
+    },
+    {
+      "path": "web/e2e/console.spec.ts",
+      "purpose": "Existing Console browser behavior coverage"
+    },
+    {
+      "path": "web/package.json",
+      "purpose": "Reference dependency and script manifest"
+    },
+    {
+      "path": "video",
+      "purpose": "Existing Remotion TypeScript application and reviewed media"
+    },
+    {
+      "path": "docs",
+      "purpose": "Product contracts and operational documentation after privacy review"
+    }
+  ],
+  "alwaysDenied": [
+    ".git",
+    ".commons",
+    ".env",
+    "*.db",
+    "*.sqlite",
+    "*.log",
+    "secrets",
+    "credentials",
+    "private runtime data",
+    "production deployment configuration"
+  ]
+}
