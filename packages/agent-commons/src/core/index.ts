@@ -13,3 +13,17 @@ export {
   userSlug,
 } from "./identity.js";
 export type {IdentityErrorOptions, UserProfile} from "./identity.js";
+export {canonicalJson, hashAuditEvent} from "./audit.js";
+export type {CanonicalJson} from "./audit.js";
+export {
+  makeCommonsId,
+  parseTtlSeconds,
+  unixTimestampSeconds,
+  utcTimestamp,
+} from "./primitives.js";
+export type {
+  CommonsId,
+  CommonsIdPrefix,
+  DateFactory,
+  UuidFactory,
+} from "./primitives.js";
