@@ -3,6 +3,9 @@ import {fileURLToPath} from "node:url";
 import {createIdentityProfileStore, createCommonsPaths, createScopeManager} from "../config/index.js";
 import type {CommonsEnvironment, IdentityProfileStore, ScopeManager} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
+import {createLocalCoordinator} from "../local/index.js";
+import type {LocalCoordinator} from "../local/index.js";
+import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
@@ -16,6 +19,7 @@ export interface CliDependencies {
   version: string;
   identity: IdentityProfileStore;
   scope: ScopeManager;
+  local(): {coordinator: LocalCoordinator; close(): void};
 }
 
 export interface RunCliOptions {
@@ -48,10 +52,15 @@ function createDependencies(options: RunCliOptions): CliDependencies {
   if (options.dependencies) return options.dependencies;
   const environment = options.environment ?? process.env;
   const paths = createCommonsPaths(environment);
+  const identity = createIdentityProfileStore({paths, environment});
   return {
     version: packageVersion(),
-    identity: createIdentityProfileStore({paths, environment}),
+    identity,
     scope: createScopeManager({paths}),
+    local: () => {
+      const store = openLocalStore({paths});
+      return {coordinator: createLocalCoordinator({store, identity}), close: () => store.close()};
+    },
   };
 }
 
@@ -172,6 +181,101 @@ function executeScope(argv: readonly string[], dependencies: CliDependencies, cw
   };
 }
 
+function positionalArgument(
+  argv: readonly string[],
+  destination: string,
+  usage: string,
+): string {
+  const value = argv[0];
+  if (!value) throw new CliUsageError(`the following arguments are required: ${destination}`, usage);
+  if (argv.length > 1) {
+    throw new CliUsageError(`unrecognized arguments: ${argv.slice(1).join(" ")}`, usage);
+  }
+  return value;
+}
+
+function executeAgent(argv: readonly string[], dependencies: CliDependencies): CommandResult {
+  const usage = commandUsage(["agent"], "{register,heartbeat,list,status,show,unregister} ...");
+  const {command, rest} = requiredCommand(
+    argv,
+    ["register", "heartbeat", "list", "status", "show", "unregister"],
+    "agent_cmd",
+    usage,
+  );
+  const withCoordinator = (operation: (coordinator: LocalCoordinator) => CommandResult): CommandResult => {
+    const session = dependencies.local();
+    try {
+      return operation(session.coordinator);
+    } finally {
+      session.close();
+    }
+  };
+  if (command === "register") {
+      const options = parseOptions(
+        rest,
+        [
+          {name: "--runtime"},
+          {name: "--workspace"},
+          {name: "--name"},
+          {name: "--task"},
+          {name: "--runtime-version"},
+        ],
+        commandUsage(
+          ["agent", "register"],
+          "[--runtime RUNTIME] [--workspace WORKSPACE] [--name NAME] [--task TASK] [--runtime-version RUNTIME_VERSION]",
+        ),
+      );
+      dependencies.identity.require();
+      return withCoordinator((coordinator) => ({
+        value: coordinator.registerAgent({
+          runtime: options["runtime"] ?? "custom",
+          ...(options["workspace"] === undefined ? {} : {workspace: options["workspace"]}),
+          ...(options["name"] === undefined ? {} : {name: options["name"]}),
+          ...(options["task"] === undefined ? {} : {task: options["task"]}),
+          ...(options["runtime_version"] === undefined
+            ? {}
+            : {runtimeVersion: options["runtime_version"]}),
+        }),
+        exitCode: 0,
+      }));
+  }
+  if (command === "heartbeat") {
+    const options = parseOptions(
+      rest,
+      [{name: "--agent", required: true}, {name: "--status"}],
+      commandUsage(["agent", "heartbeat"], "--agent AGENT [--status STATUS]"),
+    );
+    return withCoordinator((coordinator) => ({
+      value: coordinator.heartbeatAgent(options["agent"] ?? "", options["status"]),
+      exitCode: 0,
+    }));
+  }
+  if (command === "list" || command === "status") {
+    parseOptions(rest, [], commandUsage(["agent", command]));
+    return withCoordinator((coordinator) => ({value: coordinator.listAgents(), exitCode: 0}));
+  }
+  if (command === "show") {
+    const agentId = positionalArgument(
+      rest,
+      "agent_id",
+      commandUsage(["agent", "show"], "agent_id"),
+    );
+    return withCoordinator((coordinator) => {
+      const agent = coordinator.showAgent(agentId);
+      return {value: agent ?? {error: "not found"}, exitCode: agent ? 0 : 1};
+    });
+  }
+  const agentId = positionalArgument(
+    rest,
+    "agent_id",
+    commandUsage(["agent", "unregister"], "agent_id"),
+  );
+  return withCoordinator((coordinator) => ({
+    value: coordinator.unregisterAgent(agentId),
+    exitCode: 0,
+  }));
+}
+
 function execute(
   argv: readonly string[],
   dependencies: CliDependencies,
@@ -198,6 +302,7 @@ function execute(
   }
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
+  if (command === "agent") return executeAgent(rest, dependencies);
   throw new CommonsError(`command not implemented in TypeScript yet: ${command}`, {
     code: "command_not_implemented",
     remediation: "Use the Python 0.4.x CLI for this command until its compatibility slice lands.",
