@@ -18,3 +18,14 @@ export type {
   RelayStatus,
   RelayStore,
 } from "./relay-store.js";
+export type {
+  RelayInboxMessage,
+  RelayInboxOptions,
+  RelayInboxPage,
+  RelayInboxResult,
+  RelayMessageAck,
+  RelayMessageArchive,
+  RelayMessagePayload,
+  RelayMessageReceipt,
+  RelayMessageRecord,
+} from "./relay-messages.js";

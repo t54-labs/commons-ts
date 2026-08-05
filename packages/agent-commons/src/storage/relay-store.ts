@@ -17,6 +17,15 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
+import {createRelayMessageOperations} from "./relay-messages.js";
+import type {
+  RelayInboxOptions,
+  RelayInboxResult,
+  RelayMessageAck,
+  RelayMessageArchive,
+  RelayMessagePayload,
+  RelayMessageRecord,
+} from "./relay-messages.js";
 import {RELAY_SCHEMA} from "./relay-schema.js";
 
 export interface OpenRelayStoreOptions {
@@ -81,6 +90,10 @@ export interface RelayStore {
   registerAgent(payload: RelayAgentPayload): RelayAgentRecord;
   heartbeatAgent(payload: RelayAgentPayload): RelayAgentPresence;
   listAgents(projectId: string): RelayAgentPresence[];
+  sendMessage(payload: RelayMessagePayload): RelayMessageRecord;
+  fetchInbox(projectId: string, agentId: string, options?: RelayInboxOptions): RelayInboxResult;
+  getMessage(projectId: string, messageId: string, agentId: string): RelayMessageArchive;
+  ackMessage(messageId: string, agentId?: string | null, projectId?: string | null): RelayMessageAck;
   status(projectId: string): RelayStatus;
   close(): void;
 }
@@ -774,6 +787,21 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     return agentWithPresence(updated, now);
   });
 
+  const messages = createRelayMessageOperations({
+    database,
+    now,
+    makeId,
+    appendAudit: (eventType, payload, createdAt, projectId, actorAgentId) =>
+      appendRelayAudit(
+        database,
+        eventType,
+        payload,
+        createdAt,
+        projectId,
+        actorAgentId,
+      ),
+  });
+
   return {
     path,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),
@@ -793,6 +821,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           .prepare("SELECT * FROM agents WHERE project_id = ? ORDER BY heartbeat_at DESC")
           .all(projectId) as RelayAgentRecord[]
       ).map((agent) => agentWithPresence(agent, now)),
+    ...messages,
     status: (projectId) => ({
       ok: true,
       service: "commons-relay",
