@@ -15,5 +15,14 @@ export type {
   RelayMessageReceipt,
   RelayMessageRecord,
 } from "./messages.js";
+export {RELAY_LEASE_MODES} from "./leases.js";
+export type {
+  RelayLeaseMode,
+  RelayLeasePayload,
+  RelayLeaseRecord,
+  RelayLeaseRelease,
+  RelayLeaseRenewal,
+  RelayLeaseState,
+} from "./leases.js";
 export {RelayEventSchema, RelayEventValidator} from "./events.js";
 export type {RelayEvent} from "./events.js";

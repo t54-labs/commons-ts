@@ -18,6 +18,12 @@ export type {
   RelayStatus,
   RelayStore,
 } from "./relay-store.js";
+export {createRelayLeaseOperations} from "./relay-leases.js";
+export type {
+  CreateRelayLeaseOperationsOptions,
+  RelayLeaseClockSnapshot,
+  RelayLeaseOperations,
+} from "./relay-leases.js";
 export type {
   RelayInboxMessage,
   RelayInboxOptions,

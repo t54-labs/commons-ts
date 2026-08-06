@@ -10,6 +10,10 @@ import type {
   RelayEvent,
   RelayInboxOptions,
   RelayInboxResult,
+  RelayLeasePayload,
+  RelayLeaseRecord,
+  RelayLeaseRelease,
+  RelayLeaseRenewal,
   RelayMessageAck,
   RelayMessageArchive,
   RelayMessagePayload,
@@ -26,6 +30,7 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
+import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
 import {RELAY_SCHEMA} from "./relay-schema.js";
 
@@ -95,6 +100,15 @@ export interface RelayStore {
   fetchInbox(projectId: string, agentId: string, options?: RelayInboxOptions): RelayInboxResult;
   getMessage(projectId: string, messageId: string, agentId: string): RelayMessageArchive;
   ackMessage(messageId: string, agentId?: string | null, projectId?: string | null): RelayMessageAck;
+  acquireLease(payload: RelayLeasePayload): RelayLeaseRecord;
+  listLeases(projectId: string, activeOnly?: boolean): RelayLeaseRecord[];
+  renewLease(leaseId: string, payload: RelayLeasePayload): RelayLeaseRenewal;
+  releaseLease(
+    leaseId: string,
+    holderAgentId?: string | null,
+    projectId?: string | null,
+    fencingEpoch?: number | null,
+  ): RelayLeaseRelease;
   eventsAfter(projectId: string, afterEventId: number, limit?: number): RelayEvent[];
   status(projectId: string): RelayStatus;
   close(): void;
@@ -500,7 +514,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   const path = options.databasePath ?? options.paths.relayDatabase;
   mkdirSync(dirname(path), {mode: 0o700, recursive: true});
   const now = options.now ?? (() => new Date());
-  const nowSeconds = options.nowSeconds ?? (() => Date.now() / 1_000);
+  const nowSeconds = options.nowSeconds ?? (() => now().getTime() / 1_000);
   const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
   const randomIndex = options.randomIndex ?? randomInt;
   const requireUserPrefix = options.requireUserPrefix ?? true;
@@ -814,6 +828,28 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         actorAgentId,
       ),
   });
+  const leases = createRelayLeaseOperations({
+    database,
+    clock: () => {
+      const date = now();
+      const seconds = options.nowSeconds ? options.nowSeconds() : date.getTime() / 1_000;
+      if (!Number.isFinite(seconds)) {
+        throw new RelayError("clock returned an invalid Unix timestamp");
+      }
+      return {timestamp: utcTimestamp(() => date), seconds};
+    },
+    makeId,
+    appendAudit: (eventType, payload, createdAt, projectId, actorAgentId, resourceId) =>
+      appendRelayAudit(
+        database,
+        eventType,
+        payload,
+        createdAt,
+        projectId,
+        actorAgentId,
+        resourceId,
+      ),
+  });
 
   return {
     path,
@@ -835,6 +871,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           .all(projectId) as RelayAgentRecord[]
       ).map((agent) => agentWithPresence(agent, now)),
     ...messages,
+    ...leases,
     eventsAfter: (projectId, afterEventId, limit = 100) => {
       const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
       const rows = database

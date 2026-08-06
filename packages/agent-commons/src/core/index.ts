@@ -28,3 +28,9 @@ export type {
   UuidFactory,
 } from "./primitives.js";
 export {canonicalResourceId} from "./resource.js";
+export {
+  isFencedLeaseMode,
+  leaseModesConflict,
+  relayLeaseMode,
+  relayLeaseTtlSeconds,
+} from "./lease.js";

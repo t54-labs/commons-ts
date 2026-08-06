@@ -222,6 +222,16 @@ Lease acquisition uses an immediate transaction so concurrent conflicting
 acquires have one winner. Renewal is atomic and retains the lease ID and fencing
 epoch. Release requires the current holder and exact fencing epoch.
 
+ADR 0007 records two intentional TypeScript corrections to the frozen oracle:
+expected acquisition and expiration denials commit their audit evidence before
+the stable policy error is returned, and an explicitly supplied nonpositive or
+malformed `ttl_seconds` value is rejected instead of falling through to the
+default TTL. Complete-history reads also materialize elapsed leases, and
+same-holder guidance retains a parsed `ttl_seconds` duration. These changes
+require no schema migration, retain protocol version 1 for valid requests, and
+remain explicit differential-test rows throughout the mixed-Relay support
+window.
+
 ## Relay protocol inventory
 
 ### Read endpoints
