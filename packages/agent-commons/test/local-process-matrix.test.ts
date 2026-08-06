@@ -257,6 +257,82 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       invokeJson(python, home, "plan", "diff", "--task", taskId, "--from", "2", "--to", "3"),
     );
 
+    const directMessage = invokeJson(
+      python,
+      home,
+      "msg",
+      "send",
+      typescriptAgentId,
+      "Python sent token=matrix-secret",
+      "--sender",
+      pythonAgentId,
+      "--task",
+      taskId,
+      "--type",
+      "question",
+    );
+    const directMessageId = String(directMessage["message_id"]);
+    expect(directMessage).toMatchObject({redacted: true});
+    expect(invokeJson(typescript, home, "msg", "read", directMessageId)).toMatchObject({
+      sender_agent_id: pythonAgentId,
+      recipient_agent_id: typescriptAgentId,
+      task_id: taskId,
+      message_type: "question",
+      body: "Python sent token=[REDACTED]",
+      untrusted: true,
+    });
+    const broadcastMessage = invokeJson(
+      typescript,
+      home,
+      "msg",
+      "broadcast",
+      "TypeScript hid AKIA1234567890ABCDEF",
+      "--sender",
+      typescriptAgentId,
+      "--task",
+      taskId,
+    );
+    const broadcastMessageId = String(broadcastMessage["message_id"]);
+    expect(broadcastMessage).toMatchObject({redacted: true});
+    expect(invokeJson<unknown[]>(python, home, "inbox", "--agent", typescriptAgentId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({message_id: directMessageId}),
+        expect.objectContaining({
+          message_id: broadcastMessageId,
+          body: "TypeScript hid [REDACTED]",
+        }),
+      ]),
+    );
+    const replyMessage = invokeJson(
+      typescript,
+      home,
+      "msg",
+      "reply",
+      directMessageId,
+      "Reply password=matrix-reply",
+      "--sender",
+      typescriptAgentId,
+    );
+    const replyMessageId = String(replyMessage["message_id"]);
+    expect(invokeJson(python, home, "msg", "read", replyMessageId)).toMatchObject({
+      thread_id: directMessage["thread_id"],
+      task_id: taskId,
+      sender_agent_id: typescriptAgentId,
+      recipient_agent_id: pythonAgentId,
+      message_type: "answer",
+      body: "Reply password=[REDACTED]",
+    });
+    expect(invokeJson(python, home, "msg", "ack", directMessageId)).toEqual({
+      ok: true,
+      message_id: directMessageId,
+    });
+    expect(invokeJson(typescript, home, "msg", "read", directMessageId)).toMatchObject({
+      acked_at: expect.any(String),
+    });
+    expect(invokeJson(typescript, home, "msg", "inbox")).toEqual(
+      invokeJson(python, home, "msg", "inbox"),
+    );
+
     expect(
       invokeJson(python, home, "resource", "alias", "add", "staging", "env:matrix/staging"),
     ).toEqual({alias: "staging", canonical_id: "env:matrix/staging"});
@@ -437,6 +513,22 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     expect(
       JSON.parse(readFileSync(join(paths.board, "plans", `${String(planV3["plan_id"])}.json`), "utf8")),
     ).toMatchObject({task_id: taskId, version: 3, created_by: typescriptAgentId});
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(paths.board, "inbox", typescriptAgentId, `${directMessageId}.json`),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({message_id: directMessageId, acked_at: expect.any(String)});
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(paths.board, "inbox", "broadcast", `${broadcastMessageId}.json`),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({message_id: broadcastMessageId, recipient_agent_id: null});
     const auditTypes = readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8")
       .trim()
       .split("\n")
@@ -447,6 +539,8 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
         "task.created",
         "task.updated",
         "plan.published",
+        "message.sent",
+        "message.acked",
         "lease.granted",
         "lease.denied",
         "lease.renewed",
@@ -475,6 +569,16 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       {version: 2, created_by: typescriptAgentId},
       {version: 3, created_by: typescriptAgentId},
     ]);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM message_threads").get()).toEqual({count: 2});
+    expect(
+      database
+        .prepare("SELECT thread_id, task_id, message_type FROM messages WHERE message_id = ?")
+        .get(replyMessageId),
+    ).toEqual({
+      thread_id: directMessage["thread_id"],
+      task_id: taskId,
+      message_type: "answer",
+    });
     expect(
       database
         .prepare("SELECT alias, canonical_id FROM resource_aliases ORDER BY alias")
