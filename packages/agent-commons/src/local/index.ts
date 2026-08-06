@@ -9,6 +9,7 @@ export type {
   LocalLeaseForceReleaseResult,
   LocalLeaseReleaseResult,
   LocalLeaseRenewResult,
+  LocalTaskCreateResult,
   RegisterLocalAgentInput,
   RegisterLocalAgentResult,
 } from "./coordinator.js";

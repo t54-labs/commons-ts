@@ -18,7 +18,9 @@ import type {
   LocalResourceRecord,
   LocalResourceView,
   LocalStore,
+  LocalTaskMutation,
   LocalTaskRecord,
+  LocalTaskUpdateInput,
 } from "../storage/index.js";
 
 export interface LocalCoordinatorSystem {
@@ -91,12 +93,22 @@ export interface LocalLeaseForceReleaseResult extends LocalLeaseReleaseResult {
   reason: string;
 }
 
+export interface LocalTaskCreateResult {
+  task_id: string;
+  title: string;
+  status: "created";
+}
+
 export interface LocalCoordinator {
   registerAgent(input?: RegisterLocalAgentInput): RegisterLocalAgentResult;
   heartbeatAgent(agentId: string, status?: string): LocalAgentHeartbeatResult;
   unregisterAgent(agentId: string): LocalAgentUnregisterResult;
   listAgents(): LocalAgentRecord[];
   showAgent(agentId: string): LocalAgentRecord | null;
+  createTask(title: string, ownerAgentId?: string | null): LocalTaskCreateResult;
+  updateTask(taskId: string, input?: LocalTaskUpdateInput): LocalTaskRecord;
+  listTasks(): LocalTaskRecord[];
+  showTask(taskId: string): LocalTaskRecord;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -142,11 +154,18 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
   const system = options.system ?? defaultSystem;
   const version = options.version ?? "0.5.0-alpha.0";
 
-  function publishMutation(mutation: ReturnType<LocalStore["heartbeatAgent"]>): void {
+  function publishAgentMutation(mutation: ReturnType<LocalStore["heartbeatAgent"]>): void {
     if (!options.board) return;
     options.board.publishAuditEvent({...mutation.audit});
     options.board.publishAgent({...mutation.agent});
     if (mutation.task) options.board.publishTask({...mutation.task});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function publishTaskMutation(mutation: LocalTaskMutation): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    options.board.publishTask({...mutation.task});
     options.board.publishStatus({...options.store.currentStatus(version)});
   }
 
@@ -203,7 +222,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
         ...(task === undefined ? {} : {task}),
         audit_created_at: utcTimestamp(system.now),
       });
-      publishMutation(mutation);
+      publishAgentMutation(mutation);
       return {
         agent_id: agentId,
         task_id: taskId,
@@ -222,7 +241,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
         heartbeatAt,
         utcTimestamp(system.now),
       );
-      publishMutation(mutation);
+      publishAgentMutation(mutation);
       return {ok: true, agent_id: agentId, heartbeat_at: heartbeatAt};
     },
     unregisterAgent: (agentId) => {
@@ -231,11 +250,23 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
         utcTimestamp(system.now),
         utcTimestamp(system.now),
       );
-      publishMutation(mutation);
+      publishAgentMutation(mutation);
       return {ok: true, agent_id: agentId, status: "offline"};
     },
     listAgents: () => options.store.listAgents(),
     showAgent: (agentId) => options.store.findAgent(agentId),
+    createTask: (title, ownerAgentId = null) => {
+      const mutation = options.store.createTask({title, ownerAgentId});
+      publishTaskMutation(mutation);
+      return {task_id: mutation.task.task_id, title: mutation.task.title, status: "created"};
+    },
+    updateTask: (taskId, input = {}) => {
+      const mutation = options.store.updateTask(taskId, input);
+      publishTaskMutation(mutation);
+      return mutation.task;
+    },
+    listTasks: () => options.store.listTasks(),
+    showTask: (taskId) => options.store.getTask(taskId),
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

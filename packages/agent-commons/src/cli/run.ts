@@ -23,6 +23,7 @@ import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js"
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalResourceCommand} from "./local-resource-command.js";
+import {executeLocalTaskCommand} from "./local-task-command.js";
 import {executeRelayCommand} from "./relay-command.js";
 import {executeRemoteCommand} from "./remote-command.js";
 
@@ -334,12 +335,12 @@ async function execute(
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
   if (command === "agent") return executeAgent(rest, dependencies);
-  if (command === "lease" || command === "resource") {
+  if (command === "lease" || command === "resource" || command === "task") {
     const session = dependencies.local();
     try {
-      return command === "lease"
-        ? executeLocalLeaseCommand(rest, session.coordinator)
-        : executeLocalResourceCommand(rest, session.coordinator);
+      if (command === "lease") return executeLocalLeaseCommand(rest, session.coordinator);
+      if (command === "resource") return executeLocalResourceCommand(rest, session.coordinator);
+      return executeLocalTaskCommand(rest, session.coordinator);
     } finally {
       session.close();
     }

@@ -10,6 +10,8 @@ import type {CommonsIdPrefix} from "../core/index.js";
 import {createLocalResourceOperations} from "./local-resources.js";
 import type {LocalResourceOperations} from "./local-resources.js";
 import {LOCAL_SCHEMA, LOCAL_SCHEMA_COLUMNS, LOCAL_SCHEMA_VERSION} from "./local-schema.js";
+import {createLocalTaskOperations} from "./local-tasks.js";
+import type {LocalTaskOperations} from "./local-tasks.js";
 
 export interface OpenLocalStoreOptions {
   paths: CommonsPaths;
@@ -78,7 +80,7 @@ export interface LocalStatus {
   recent_events: Array<Record<string, unknown>>;
 }
 
-export interface LocalStore extends LocalResourceOperations {
+export interface LocalStore extends LocalResourceOperations, LocalTaskOperations {
   readonly path: string;
   schemaVersion(): number;
   journalMode(): string;
@@ -381,8 +383,31 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
         resourceId,
       ),
   });
+  const taskOperations = createLocalTaskOperations({
+    database,
+    now: () => resourceClock().timestamp,
+    makeId,
+    appendAudit: (
+      eventType,
+      payload,
+      createdAt,
+      actorAgentId,
+      taskId = null,
+      resourceId = null,
+    ) =>
+      appendAuditEvent(
+        database,
+        eventType,
+        payload,
+        createdAt,
+        actorAgentId,
+        taskId,
+        resourceId,
+      ),
+  });
   return {
     ...resourceOperations,
+    ...taskOperations,
     path: options.paths.localDatabase,
     schemaVersion: () => readSchemaVersion(database) ?? LOCAL_SCHEMA_VERSION,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),

@@ -28,6 +28,14 @@ export type {
   LocalResourceRecord,
   LocalResourceView,
 } from "./local-resources.js";
+export {createLocalTaskOperations} from "./local-tasks.js";
+export type {
+  CreateLocalTaskOperationsOptions,
+  LocalTaskCreateInput,
+  LocalTaskMutation,
+  LocalTaskOperations,
+  LocalTaskUpdateInput,
+} from "./local-tasks.js";
 export {openRelayStore} from "./relay-store.js";
 export type {
   OpenRelayStoreOptions,
