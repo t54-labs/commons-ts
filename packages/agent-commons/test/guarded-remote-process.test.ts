@@ -1040,6 +1040,7 @@ describe("Relay-backed guarded process execution", () => {
         expect(wrapperStderr.join("")).toBe("");
         expect(JSON.parse(wrapperStdout.join(""))).toMatchObject({
           error_code: "guarded_lease_renewal_failed",
+          error_source: "commons-cli",
         });
         expect(readFileSync(readyMarker, "utf8")).toBe("ready:stopped");
       } finally {

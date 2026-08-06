@@ -416,7 +416,10 @@ async function executeGuardedCommand(
         exitCode: outcome.exitCode,
         actorAgentId,
       });
-      if (renewalError instanceof PolicyDenied || renewalError instanceof RemotePolicyDenied) {
+      if (
+        (renewalError instanceof PolicyDenied || renewalError instanceof RemotePolicyDenied)
+        && renewalError.code !== "inactive_lease"
+      ) {
         throw renewalError;
       }
       const message = renewalError instanceof Error ? renewalError.message : String(renewalError);
