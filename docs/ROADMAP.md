@@ -803,6 +803,13 @@ concurrency invariants pass, and rollback is demonstrated.
 **Exit gate:** all local Python behavior is reproduced through TypeScript APIs
 against real SQLite and filesystem state.
 
+**Implementation status (2026-08-06): complete.** The integrated golden path,
+negative policy matrix, restart-safe outbox tests, and real Python 0.4 mixed-
+process matrix are recorded in
+[`docs/testing/local-application.md`](testing/local-application.md). This status
+applies to the local application API only; Milestone 6 still owns the complete
+installed CLI, daemon, wrappers, Skill, and diagnostics experience.
+
 ### Milestone 6 - CLI, daemon, wrappers, Skill, and diagnostics
 
 **Objective:** replace the installed Python user experience.

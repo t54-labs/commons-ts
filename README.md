@@ -28,7 +28,8 @@ The completed vertical slices currently include:
   conflict/renew/release/force-release, hash-chain audit query/verification,
   and deterministic task/resource Markdown export through the CLI, SQLite,
   and filesystem Board, plus restart-safe outbox/cursor reconciliation and
-  local watch application APIs;
+  local watch application APIs, with the complete local golden path and
+  negative policy matrix passing;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
@@ -39,6 +40,7 @@ packaging, operational hardening, and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
+- [Local application test boundary](docs/testing/local-application.md)
 
 ## Non-negotiable outcomes
 
