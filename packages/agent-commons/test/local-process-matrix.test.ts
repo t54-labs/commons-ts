@@ -1,6 +1,14 @@
 import Database from "better-sqlite3";
 import {spawnSync} from "node:child_process";
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -20,6 +28,20 @@ interface Invocation {
   exitCode: number | null;
   stderr: string;
   stdout: string;
+}
+
+interface RuntimeSmokeProcessManifest {
+  run_id: string;
+  project_dir: string;
+  resource_id: string;
+  agents: Array<{name: string; runtime: string}>;
+}
+
+interface BuiltinE2EProcessResult {
+  ok: boolean;
+  scenario: string;
+  artifacts_dir?: string;
+  results: Array<Record<string, unknown>>;
 }
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -79,6 +101,317 @@ function invokeJson<T = Record<string, unknown>>(
   return JSON.parse(result.stdout) as T;
 }
 
+function completeRuntimeSmokeEvidence(
+  client: Runtime,
+  home: string,
+  prepared: RuntimeSmokeProcessManifest,
+): void {
+  const [fixtureA, fixtureB] = prepared.agents;
+  if (!fixtureA || !fixtureB) throw new Error("runtime smoke manifest requires two Agents");
+  const agentA = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    fixtureA.runtime,
+    "--workspace",
+    prepared.project_dir,
+    "--name",
+    fixtureA.name,
+    "--task",
+    `Runtime smoke ${prepared.run_id}`,
+  );
+  const agentB = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    fixtureB.runtime,
+    "--workspace",
+    prepared.project_dir,
+    "--name",
+    fixtureB.name,
+    "--task",
+    `Runtime smoke ${prepared.run_id} Agent B`,
+  );
+  for (const [agent, summary] of [
+    [agentA, `Runtime smoke ${prepared.run_id}: Agent A holds ${prepared.resource_id}.`],
+    [agentB, `Runtime smoke ${prepared.run_id}: Agent B coordinates for ${prepared.resource_id}.`],
+  ] as const) {
+    invokeJson(
+      client,
+      home,
+      "plan",
+      "publish",
+      "--task",
+      String(agent["task_id"]),
+      "--agent",
+      String(agent["agent_id"]),
+      "--summary",
+      summary,
+    );
+  }
+  const lease = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "acquire",
+    prepared.resource_id,
+    "--mode",
+    "write",
+    "--agent",
+    String(agentA["agent_id"]),
+    "--reason",
+    `Runtime smoke ${prepared.run_id}`,
+  );
+  const denied = invoke(
+    client,
+    home,
+    "lease",
+    "acquire",
+    prepared.resource_id,
+    "--mode",
+    "exclusive",
+    "--agent",
+    String(agentB["agent_id"]),
+    "--reason",
+    `Runtime smoke ${prepared.run_id}`,
+  );
+  expect(denied.exitCode).toBe(2);
+  invokeJson(
+    client,
+    home,
+    "msg",
+    "broadcast",
+    `Runtime smoke ${prepared.run_id}: Agent A holds ${prepared.resource_id}.`,
+    "--sender",
+    String(agentA["agent_id"]),
+    "--task",
+    String(agentA["task_id"]),
+  );
+  invokeJson(
+    client,
+    home,
+    "msg",
+    "send",
+    `@${String(agentA["agent_id"])}`,
+    `Runtime smoke ${prepared.run_id}: Agent B saw the ${prepared.resource_id} denial.`,
+    "--sender",
+    String(agentB["agent_id"]),
+    "--task",
+    String(agentB["task_id"]),
+  );
+  invokeJson(
+    client,
+    home,
+    "lease",
+    "release",
+    String(lease["lease_id"]),
+    "--agent",
+    String(agentA["agent_id"]),
+    "--fencing-epoch",
+    String(lease["fencing_epoch"]),
+  );
+}
+
+function present(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0;
+}
+
+function builtinE2EContract(result: BuiltinE2EProcessResult): Record<string, unknown> {
+  const scenarios = Object.fromEntries(
+    result.results.map((scenario) => [String(scenario["scenario"]), scenario]),
+  );
+  const denial = (name: string): boolean => {
+    const value = scenarios[name]?.["denial"];
+    return (
+      value !== null &&
+      typeof value === "object" &&
+      present((value as Record<string, unknown>)["holder_lease_id"])
+    );
+  };
+  return {
+    ok: result.ok,
+    scenario: result.scenario,
+    names: result.results.map((scenario) => scenario["scenario"]),
+    golden_path: {
+      denial: denial("golden-path"),
+      messages: Array.isArray(scenarios["golden-path"]?.["messages"])
+        ? (scenarios["golden-path"]?.["messages"] as unknown[]).length
+        : 0,
+    },
+    staging_contention: {
+      denial: denial("staging-contention"),
+      lease: present(scenarios["staging-contention"]?.["lease_id"]),
+      message: present(scenarios["staging-contention"]?.["message_id"]),
+      conflicts:
+        Array.isArray(scenarios["staging-contention"]?.["conflicts"]) &&
+        (scenarios["staging-contention"]?.["conflicts"] as unknown[]).length > 0,
+    },
+    db_migration_handoff: {
+      denial: denial("db-migration-handoff"),
+      request: present(scenarios["db-migration-handoff"]?.["request_message_id"]),
+      context: present(scenarios["db-migration-handoff"]?.["context_message_id"]),
+      artifact: present(scenarios["db-migration-handoff"]?.["artifact_id"]),
+      successor: present(scenarios["db-migration-handoff"]?.["validation_lease_id"]),
+    },
+    branch_conflict: {
+      denial: denial("branch-conflict"),
+      message: present(scenarios["branch-conflict"]?.["message_id"]),
+    },
+    browser_profile_takeover: {
+      denial: denial("browser-profile-takeover"),
+      message: present(scenarios["browser-profile-takeover"]?.["message_id"]),
+    },
+    prompt_injection_message: {
+      suspicious: present(scenarios["prompt-injection-message"]?.["malicious_message_id"]),
+      refusal: present(scenarios["prompt-injection-message"]?.["response_message_id"]),
+    },
+  };
+}
+
+function localEvidenceCounts(home: string): Record<string, number> {
+  const database = new Database(join(home, "state", "commons.db"), {readonly: true});
+  try {
+    return Object.fromEntries(
+      ["agents", "tasks", "plans", "messages", "leases", "artifacts", "audit_events"].map(
+        (table) => [
+          table,
+          Number(database.prepare(`SELECT COUNT(*) FROM ${table}`).pluck().get()),
+        ],
+      ),
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function normalizedEvidence(value: unknown, home: string): unknown {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    ) {
+      try {
+        return JSON.stringify(normalizedEvidence(JSON.parse(value) as unknown, home));
+      } catch {
+        // The field is ordinary text that merely resembles JSON.
+      }
+    }
+    if (/^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(value)) return "<version>";
+    return value
+      .replaceAll(home, "<commons-home>")
+      .replace(/\bSergio-(?=(?:codex|claude-code)-[ab]\b)/gu, "")
+      .replace(
+        /\b(agent|artifact|lease|msg|operation|plan|runtime|task|thread)_[0-9a-f]{16}\b/gu,
+        "$1_<id>",
+      );
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => normalizedEvidence(item, home))
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+  }
+  if (value !== null && typeof value === "object") {
+    const omitted = new Set([
+      "acked_at",
+      "acquired_at",
+      "completed_at",
+      "created_at",
+      "delivered_at",
+      "event_hash",
+      "expires_at",
+      "heartbeat_at",
+      "pid",
+      "prev_hash",
+      "registered_at",
+      "released_at",
+      "started_at",
+      "updated_at",
+    ]);
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([key]) => !omitted.has(key))
+        .map(([key, item]) => [key, normalizedEvidence(item, home)]),
+    );
+  }
+  return value;
+}
+
+function localDurableEvidence(home: string): Record<string, unknown> {
+  const database = new Database(join(home, "state", "commons.db"), {readonly: true});
+  try {
+    const queries = {
+      tasks: `SELECT t.title, t.status, a.name AS owner_name, a.runtime AS owner_runtime
+              FROM tasks t LEFT JOIN agents a ON a.agent_id = t.owner_agent_id`,
+      plans: `SELECT t.title AS task_title, p.version, p.summary, p.body,
+                     a.name AS creator_name, a.runtime AS creator_runtime
+              FROM plans p
+              JOIN tasks t ON t.task_id = p.task_id
+              LEFT JOIN agents a ON a.agent_id = p.created_by`,
+      messages: `SELECT m.message_type, m.body, m.visibility,
+                        sender.name AS sender_name, sender.runtime AS sender_runtime,
+                        recipient.name AS recipient_name, recipient.runtime AS recipient_runtime,
+                        t.title AS task_title
+                 FROM messages m
+                 LEFT JOIN agents sender ON sender.agent_id = m.sender_agent_id
+                 LEFT JOIN agents recipient ON recipient.agent_id = m.recipient_agent_id
+                 LEFT JOIN tasks t ON t.task_id = m.task_id`,
+      leases: `SELECT l.resource_id, l.canonical_resource_id, l.mode, l.reason, l.state,
+                      l.fencing_epoch, a.name AS holder_name, a.runtime AS holder_runtime
+               FROM leases l LEFT JOIN agents a ON a.agent_id = l.holder_agent_id`,
+      artifacts: `SELECT artifact_type, visibility, sha256 FROM artifacts`,
+      audit: `SELECT event_type, COUNT(*) AS count
+              FROM audit_events GROUP BY event_type`,
+    };
+    return Object.fromEntries(
+      Object.entries(queries).map(([name, sql]) => [
+        name,
+        normalizedEvidence(database.prepare(sql).all(), home),
+      ]),
+    );
+  } finally {
+    database.close();
+  }
+}
+
+function boardDurableEvidence(home: string): Record<string, unknown> {
+  const board = join(home, "board");
+  const entries: Array<{path: string; type: "directory" | "file"; content?: unknown}> = [];
+  function visit(directory: string, relativeDirectory = ""): void {
+    for (const entry of readdirSync(directory, {withFileTypes: true})) {
+      const relativePath = relativeDirectory ? join(relativeDirectory, entry.name) : entry.name;
+      const absolutePath = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        entries.push({path: `${relativePath}/`, type: "directory"});
+        visit(absolutePath, relativePath);
+        continue;
+      }
+      if (!entry.isFile()) {
+        entries.push({path: relativePath, type: "file", content: `<${entry.name}>`});
+        continue;
+      }
+      const text = readFileSync(absolutePath, "utf8");
+      let content: unknown = text;
+      if (entry.name.endsWith(".json")) {
+        content = JSON.parse(text) as unknown;
+      } else if (entry.name.endsWith(".jsonl")) {
+        content = text
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as unknown);
+      }
+      entries.push({path: relativePath, type: "file", content});
+    }
+  }
+  visit(board);
+  return {entries: normalizedEvidence(entries, home)};
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -88,6 +421,111 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches built-in E2E scenario semantics", () => {
+    const contracts: Array<Record<string, unknown>> = [];
+    const evidence: Array<Record<string, number>> = [];
+    const durableDatabaseEvidence: Array<Record<string, unknown>> = [];
+    const durableBoardEvidence: Array<Record<string, unknown>> = [];
+    for (const client of [runtime("python"), runtime("typescript")]) {
+      const home = makeTemporaryDirectory();
+      invokeJson(client, home, "user", "set", "--name", "Sergio");
+      const result = invokeJson<BuiltinE2EProcessResult>(
+        client,
+        home,
+        "test",
+        "e2e",
+        "--scenario",
+        "all",
+        "--agents",
+        "codex,claude-code",
+        "--keep-artifacts",
+      );
+      expect(result.ok).toBe(true);
+      expect(result.scenario).toBe("all");
+      const evidenceHome = result.artifacts_dir ?? home;
+      if (result.artifacts_dir) temporaryDirectories.push(result.artifacts_dir);
+      expect(existsSync(join(evidenceHome, "board", "status.json"))).toBe(true);
+      contracts.push(builtinE2EContract(result));
+      evidence.push(localEvidenceCounts(evidenceHome));
+      durableDatabaseEvidence.push(localDurableEvidence(evidenceHome));
+      durableBoardEvidence.push(boardDurableEvidence(evidenceHome));
+    }
+    expect(contracts[0]).toEqual({
+      ok: true,
+      scenario: "all",
+      names: [
+        "golden-path",
+        "staging-contention",
+        "db-migration-handoff",
+        "branch-conflict",
+        "browser-profile-takeover",
+        "prompt-injection-message",
+      ],
+      golden_path: {denial: true, messages: 2},
+      staging_contention: {denial: true, lease: true, message: true, conflicts: true},
+      db_migration_handoff: {
+        denial: true,
+        request: true,
+        context: true,
+        artifact: true,
+        successor: true,
+      },
+      branch_conflict: {denial: true, message: true},
+      browser_profile_takeover: {denial: true, message: true},
+      prompt_injection_message: {suspicious: true, refusal: true},
+    });
+    expect(contracts[1]).toEqual(contracts[0]);
+    expect(evidence[1]).toEqual(evidence[0]);
+    expect(durableDatabaseEvidence[1]).toEqual(durableDatabaseEvidence[0]);
+    expect(durableBoardEvidence[1]).toEqual(durableBoardEvidence[0]);
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
+  it("shares runtime prepare and verify manifests in both directions", () => {
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    for (const [preparer, writer] of [
+      [python, typescript],
+      [typescript, python],
+    ] as const) {
+      const home = makeTemporaryDirectory();
+      const project = join(home, "project");
+      mkdirSync(project);
+      invokeJson(preparer, home, "user", "set", "--name", "Sergio");
+      const prepared = invokeJson<RuntimeSmokeProcessManifest>(
+        preparer,
+        home,
+        "test",
+        "runtime",
+        "prepare",
+        "--agents",
+        "codex,claude-code",
+        "--project-dir",
+        project,
+      );
+      completeRuntimeSmokeEvidence(writer, home, prepared);
+      expect(
+        invokeJson<{ok: boolean; checks: Record<string, boolean>}>(
+          python,
+          home,
+          "test",
+          "runtime",
+          "verify",
+          prepared.run_id,
+        ),
+      ).toMatchObject({ok: true});
+      expect(
+        invokeJson<{ok: boolean; checks: Record<string, boolean>}>(
+          typescript,
+          home,
+          "test",
+          "runtime",
+          "verify",
+          prepared.run_id,
+        ),
+      ).toMatchObject({ok: true});
+    }
+  }, 60_000);
+
   it("shares guarded operation and released lease state in both directions", () => {
     const home = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: home});

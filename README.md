@@ -31,7 +31,7 @@ The completed vertical slices currently include:
   local watch application APIs, with the complete local golden path and
   negative policy matrix passing;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
-  lease acquire/list/renew/release;
+  lease acquire/list/renew/release plus optimistic task create/update/list/show;
 - local `init`, `up`, `status`, continuous and one-shot `watch`, Board
   path/sync, and `commonsd` foreground/background lifecycle commands, with
   stale-PID, signal, occupied-port, and Python/TypeScript process-interoperability
@@ -44,16 +44,21 @@ The completed vertical slices currently include:
   operation audit, and remote execution records shared lease evidence plus a
   command-free durable outcome message; unknown and disabled scopes fail
   closed; and
+- read-only diagnostics, one canonical Codex/Claude Code/Cline Skill package,
+  explicit runtime identity with conservative `custom` fallback, six built-in
+  local E2E scenarios, and a private runtime prepare/verify handshake whose
+  manifests interoperate with the frozen Python 0.4 CLI; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, durable remote reconnect supervision, runtime adapters, Console,
-packaging, operational hardening, and
-production cutover gates remain open.
+Durable remote reconnect supervision, automatic host lifecycle adapters,
+Console completion, the full install/upgrade matrix, operational hardening,
+and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
 - [Local application test boundary](docs/testing/local-application.md)
+- [Built-in E2E and runtime smoke boundary](docs/testing/built-in-e2e.md)
 
 ## Non-negotiable outcomes
 

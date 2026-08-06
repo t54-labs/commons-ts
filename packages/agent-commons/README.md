@@ -1,9 +1,8 @@
 # agent-commons
 
 This workspace is the only publishable runtime package in Commons TypeScript.
-It owns the CLI, Relay, storage, and implemented coordination slices, and will
-also contain the completed daemon, local coordination engine, runtime adapters,
-and built-in E2E runner before general availability. The package already ships
+It owns the CLI, Relay, storage, daemon, local coordination engine, explicit
+runtime identity, and built-in E2E/runtime smoke runner. The package also ships
 the canonical Skill for Codex, Claude Code, and Cline.
 
 ## Skill installation
@@ -28,6 +27,25 @@ and home:
 npm run test:package:skill --workspace agent-commons
 ```
 
+## Built-in verification
+
+Run deterministic local coordination scenarios or prepare a two-runtime Skill
+handshake:
+
+```bash
+commons test e2e --scenario all --agents codex,claude-code --json
+commons test runtime prepare --agents codex,claude-code --project-dir "$PWD" --json
+commons test runtime verify <run_id> --json
+```
+
+Built-in E2E preserves Python's in-place behavior by default. Use `--isolated
+--strict` for a clean CI/self-test; add `--keep-artifacts` to that mode to
+inspect its temporary SQLite/Board state.
+
+`runtime verify` reports durable checks and may return `ok: false` with process
+exit code zero when a valid run is incomplete. The repository document
+`docs/testing/built-in-e2e.md` defines the evidence boundary.
+
 ## Runtime identity
 
 Registration preserves an explicit non-`auto` `--runtime`. Compatibility
@@ -50,8 +68,8 @@ runtime-adapter installation and lifecycle configuration.
 | `client` | Relay HTTP/SSE transport, cursor, retries, reconciliation | Coordination policy |
 | `relay` | Auth, HTTP/SSE lifecycle, Console read transport | Domain rules and raw migration logic |
 | `cli` | Argv, process output, wrappers, daemon control, installer | Duplicated core or protocol behavior |
-| `runtime-adapters` | Codex, Claude Code, and Cline lifecycle translation | Relay protocol reimplementation |
-| `test-runner` | Built-in E2E/runtime commands and process fixtures | Production-only hidden behavior |
+| `runtime` | Explicit Codex, Claude Code, and Cline identity resolution | Host lifecycle claims or Relay protocol reimplementation |
+| `testing` | Built-in E2E/runtime commands and evidence verification | Production-only hidden behavior |
 
 Each module exposes one small interface through its `index.ts`. Callers and
 tests import only that interface, never an implementation file. A new public

@@ -122,10 +122,16 @@
     },
     {
       "source": "commons/test_runner.py",
-      "owners": ["packages/agent-commons/test", "packages/agent-commons/src/cli"],
+      "owners": ["packages/agent-commons/src/testing", "packages/agent-commons/src/cli", "packages/agent-commons/test"],
       "milestones": ["M6", "M10"],
       "evidence": ["built-in E2E", "runtime prepare/verify", "real process fixture cleanup"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "six deterministic policy and handoff scenarios over real local SQLite and filesystem Board state",
+        "Python-compatible in-place defaults plus opt-in isolated and strict fixture modes documented in ADR 0019",
+        "private shell-safe runtime prompts plus strict manifest parsing and durable evidence verification",
+        "bidirectional frozen Python 0.4 and TypeScript process prepare/write/verify compatibility with fixture cleanup"
+      ]
     },
     {
       "source": "commons/util.py",

@@ -866,9 +866,14 @@ reports duplicate and legacy paths, and passes an isolated exact-tarball install
 and Doctor hash verification through a repository-owned packaging test. M6.10
 runtime identity resolution is also implemented: explicit CLI identity wins,
 an adapter may provide `COMMONS_AGENT_RUNTIME`, and every unresolved or legacy
-`auto` value falls back to `custom` without process or path inference. Built-in
-E2E, complete differential CLI coverage, and the full package-install matrix
-remain open.
+`auto` value falls back to `custom` without process or path inference. M6.11 is
+implemented as six real SQLite/Board coordination scenarios plus a private,
+shell-safe runtime prepare/verify harness. Built-in E2E preserves Python's
+in-place default and adds opt-in isolated/strict modes recorded in ADR 0019.
+Frozen Python 0.4 and TypeScript processes can prepare, populate, and verify
+each other's manifests and durable evidence.
+Complete differential CLI coverage and the full package-install matrix remain
+open.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

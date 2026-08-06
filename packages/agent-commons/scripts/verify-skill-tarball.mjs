@@ -83,7 +83,7 @@ function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-function runCommons(executable, args, environment, cwd) {
+function runCommonsWithStatus(executable, args, environment, cwd, expectedStatus) {
   const result = spawnSync(executable, args, {
     cwd,
     encoding: "utf8",
@@ -92,11 +92,15 @@ function runCommons(executable, args, environment, cwd) {
   });
   assert.equal(
     result.status,
-    0,
+    expectedStatus,
     `commons ${args.join(" ")} failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
   );
   assert.equal(result.stderr, "");
   return JSON.parse(result.stdout);
+}
+
+function runCommons(executable, args, environment, cwd) {
+  return runCommonsWithStatus(executable, args, environment, cwd, 0);
 }
 
 try {
@@ -180,6 +184,191 @@ try {
   assert.equal(doctor.skills.cline_rule.user_up_to_date, true);
   assert.equal(existsSync(commonsHome), false);
 
+  const testEnvironment = {...environment, COMMONS_USER_NAME: "Package Tester"};
+  const e2e = runCommons(
+    executable,
+    [
+      "test",
+      "e2e",
+      "--scenario",
+      "all",
+      "--agents",
+      "codex,claude-code",
+      "--isolated",
+      "--strict",
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  assert.equal(e2e.ok, true);
+  assert.equal(e2e.results.length, 6);
+  const runtime = runCommons(
+    executable,
+    ["test", "runtime", "prepare", "--project-dir", workspace, "--json"],
+    testEnvironment,
+    workspace,
+  );
+  assert.match(runtime.run_id, /^runtime_[0-9a-f]{16}$/u);
+  assert.equal(existsSync(runtime.prompt_paths.agent_a), true);
+  assert.equal(existsSync(runtime.prompt_paths.agent_b), true);
+  const incomplete = runCommons(
+    executable,
+    ["test", "runtime", "verify", runtime.run_id, "--json"],
+    testEnvironment,
+    workspace,
+  );
+  assert.equal(incomplete.ok, false);
+
+  const [fixtureA, fixtureB] = runtime.agents;
+  const agentA = runCommons(
+    executable,
+    [
+      "agent",
+      "register",
+      "--runtime",
+      fixtureA.runtime,
+      "--workspace",
+      workspace,
+      "--name",
+      fixtureA.name,
+      "--task",
+      `Runtime smoke ${runtime.run_id}`,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  const agentB = runCommons(
+    executable,
+    [
+      "agent",
+      "register",
+      "--runtime",
+      fixtureB.runtime,
+      "--workspace",
+      workspace,
+      "--name",
+      fixtureB.name,
+      "--task",
+      `Runtime smoke ${runtime.run_id} Agent B`,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  for (const [agent, summary] of [
+    [agentA, `Runtime smoke ${runtime.run_id}: Agent A holds ${runtime.resource_id}.`],
+    [agentB, `Runtime smoke ${runtime.run_id}: Agent B coordinates for ${runtime.resource_id}.`],
+  ]) {
+    runCommons(
+      executable,
+      [
+        "plan",
+        "publish",
+        "--task",
+        agent.task_id,
+        "--agent",
+        agent.agent_id,
+        "--summary",
+        summary,
+        "--json",
+      ],
+      testEnvironment,
+      workspace,
+    );
+  }
+  const lease = runCommons(
+    executable,
+    [
+      "lease",
+      "acquire",
+      runtime.resource_id,
+      "--mode",
+      "write",
+      "--agent",
+      agentA.agent_id,
+      "--reason",
+      `Runtime smoke ${runtime.run_id}`,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  const denial = runCommonsWithStatus(
+    executable,
+    [
+      "lease",
+      "acquire",
+      runtime.resource_id,
+      "--mode",
+      "exclusive",
+      "--agent",
+      agentB.agent_id,
+      "--reason",
+      `Runtime smoke ${runtime.run_id}`,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+    2,
+  );
+  assert.equal(denial.error_source, "commons-policy");
+  runCommons(
+    executable,
+    [
+      "msg",
+      "broadcast",
+      `Runtime smoke ${runtime.run_id}: Agent A holds ${runtime.resource_id}.`,
+      "--sender",
+      agentA.agent_id,
+      "--task",
+      agentA.task_id,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  runCommons(
+    executable,
+    [
+      "msg",
+      "send",
+      `@${agentA.agent_id}`,
+      `Runtime smoke ${runtime.run_id}: Agent B saw the ${runtime.resource_id} denial.`,
+      "--sender",
+      agentB.agent_id,
+      "--task",
+      agentB.task_id,
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  runCommons(
+    executable,
+    [
+      "lease",
+      "release",
+      lease.lease_id,
+      "--agent",
+      agentA.agent_id,
+      "--fencing-epoch",
+      String(lease.fencing_epoch),
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  const complete = runCommons(
+    executable,
+    ["test", "runtime", "verify", runtime.run_id, "--json"],
+    testEnvironment,
+    workspace,
+  );
+  assert.equal(complete.ok, true);
+  assert.equal(Object.values(complete.checks).every(Boolean), true);
+
   process.stdout.write(
     `${JSON.stringify({
       ok: true,
@@ -187,6 +376,7 @@ try {
       package: `${manifest.name}@${manifest.version}`,
       skill_sha256: sha256(packagedSkill),
       targets: installed.installed.map((location) => location.target),
+      e2e_scenarios: e2e.results.map((scenario) => scenario.scenario),
     })}\n`,
   );
 } finally {

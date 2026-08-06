@@ -38,6 +38,7 @@ import {executeLocalResourceCommand} from "./local-resource-command.js";
 import {executeLocalTaskCommand} from "./local-task-command.js";
 import {executeRelayCommand} from "./relay-command.js";
 import {executeRemoteCommand} from "./remote-command.js";
+import {executeTestCommand} from "./test-command.js";
 import {
   executeDeployCommand,
   executeBrowserCommand,
@@ -61,7 +62,7 @@ export interface CliDependencies {
   identity: IdentityProfileStore;
   remotes: RemoteConfigStore;
   scope: ScopeManager;
-  local(): {coordinator: LocalCoordinator; close(): void};
+  local(paths?: CommonsPaths): {coordinator: LocalCoordinator; close(): void};
 }
 
 export interface RunCliOptions {
@@ -103,13 +104,13 @@ function createDependencies(options: RunCliOptions): CliDependencies {
     identity,
     remotes: createRemoteConfigStore({paths, environment}),
     scope: createScopeManager({paths}),
-    local: () => {
-      const store = openLocalStore({paths});
+    local: (localPaths = paths) => {
+      const store = openLocalStore({paths: localPaths});
       return {
         coordinator: createLocalCoordinator({
           store,
           identity,
-          board: createFilesystemBoard({paths}),
+          board: createFilesystemBoard({paths: localPaths}),
           version,
         }),
         close: () => store.close(),
@@ -495,6 +496,14 @@ async function execute(
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
   if (command === "agent") return executeAgent(rest, dependencies, environment);
+  if (command === "test") {
+    return executeTestCommand(rest, {
+      cwd,
+      paths: dependencies.paths,
+      identity: dependencies.identity,
+      local: dependencies.local,
+    });
+  }
   if (
     command === "inbox" ||
     command === "artifact" ||
