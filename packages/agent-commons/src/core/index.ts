@@ -27,7 +27,7 @@ export type {
   DateFactory,
   UuidFactory,
 } from "./primitives.js";
-export {canonicalResourceId} from "./resource.js";
+export {canonicalLocalResourceId, canonicalResourceId} from "./resource.js";
 export {
   isFencedLeaseMode,
   leaseModesConflict,

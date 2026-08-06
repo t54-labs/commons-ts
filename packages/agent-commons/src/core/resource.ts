@@ -1,4 +1,13 @@
-import {RelayError} from "../contracts/index.js";
+import {CommonsError, RelayError} from "../contracts/index.js";
+
+export function canonicalLocalResourceId(resourceId: string): string {
+  const canonical = resourceId.trim().toLowerCase();
+  if (canonical.length > 0) return canonical;
+  throw new CommonsError("resource id must not be empty", {
+    code: "invalid_resource_id",
+    details: {resource_id: resourceId},
+  });
+}
 
 export function canonicalResourceId(resourceId: string): string {
   const value = String(resourceId).normalize("NFKC").trim();

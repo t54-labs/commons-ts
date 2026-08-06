@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {CommonsError} from "../src/contracts/index.js";
+import {CommonsError, PolicyDenied} from "../src/contracts/index.js";
 import {IdentityError} from "../src/core/index.js";
 
 describe("stable Commons errors", () => {
@@ -35,5 +35,15 @@ describe("stable Commons errors", () => {
       new IdentityError("identity failure", {code: "identity_error"}),
     ).toBeInstanceOf(CommonsError);
   });
-});
 
+  it("classifies local policy denials independently from CLI and Relay failures", () => {
+    const error = new PolicyDenied("lease conflict", {lease_id: "lease_fixture"});
+    expect(error).toBeInstanceOf(CommonsError);
+    expect(error).toMatchObject({
+      name: "PolicyDenied",
+      code: "policy_denied",
+      source: "commons-policy",
+      details: {lease_id: "lease_fixture"},
+    });
+  });
+});

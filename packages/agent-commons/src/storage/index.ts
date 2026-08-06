@@ -9,6 +9,25 @@ export type {
   OpenLocalStoreOptions,
   PersistAgentRegistration,
 } from "./local-store.js";
+export {createLocalResourceOperations} from "./local-resources.js";
+export type {
+  CreateLocalResourceOperationsOptions,
+  LocalLeaseAcquireInput,
+  LocalLeaseConflictView,
+  LocalLeaseDecision,
+  LocalLeaseForceReleaseInput,
+  LocalLeaseMutation,
+  LocalLeaseRecord,
+  LocalLeaseReleaseInput,
+  LocalLeaseRenewInput,
+  LocalMutation,
+  LocalResourceAliasMutation,
+  LocalResourceAliasRecord,
+  LocalResourceClockSnapshot,
+  LocalResourceOperations,
+  LocalResourceRecord,
+  LocalResourceView,
+} from "./local-resources.js";
 export {openRelayStore} from "./relay-store.js";
 export type {
   OpenRelayStoreOptions,

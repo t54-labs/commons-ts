@@ -5,11 +5,17 @@ import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
-import {canonicalJson, hashAuditEvent} from "../core/index.js";
+import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
+import type {CommonsIdPrefix} from "../core/index.js";
+import {createLocalResourceOperations} from "./local-resources.js";
+import type {LocalResourceOperations} from "./local-resources.js";
 import {LOCAL_SCHEMA, LOCAL_SCHEMA_COLUMNS, LOCAL_SCHEMA_VERSION} from "./local-schema.js";
 
 export interface OpenLocalStoreOptions {
   paths: CommonsPaths;
+  now?: () => Date;
+  nowSeconds?: () => number;
+  makeId?: (prefix: CommonsIdPrefix) => string;
 }
 
 export interface LocalAgentRecord {
@@ -72,7 +78,7 @@ export interface LocalStatus {
   recent_events: Array<Record<string, unknown>>;
 }
 
-export interface LocalStore {
+export interface LocalStore extends LocalResourceOperations {
   readonly path: string;
   schemaVersion(): number;
   journalMode(): string;
@@ -240,6 +246,18 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     throw error;
   }
 
+  const now = options.now ?? (() => new Date());
+  const nowSeconds = options.nowSeconds;
+  const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
+  function resourceClock(): {timestamp: string; seconds: number} {
+    const date = now();
+    const seconds = nowSeconds === undefined ? date.getTime() / 1_000 : nowSeconds();
+    if (!Number.isFinite(seconds)) {
+      throw new CommonsError("clock returned an invalid timestamp", {code: "invalid_clock"});
+    }
+    return {timestamp: utcTimestamp(() => date), seconds};
+  }
+
   let closed = false;
   const registerAgent = database.transaction((input: PersistAgentRegistration) => {
     const agent = input.agent;
@@ -341,7 +359,30 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       };
     },
   );
+  const resourceOperations = createLocalResourceOperations({
+    database,
+    clock: resourceClock,
+    makeId,
+    appendAudit: (
+      eventType,
+      payload,
+      createdAt,
+      actorAgentId,
+      taskId = null,
+      resourceId = null,
+    ) =>
+      appendAuditEvent(
+        database,
+        eventType,
+        payload,
+        createdAt,
+        actorAgentId,
+        taskId,
+        resourceId,
+      ),
+  });
   return {
+    ...resourceOperations,
     path: options.paths.localDatabase,
     schemaVersion: () => readSchemaVersion(database) ?? LOCAL_SCHEMA_VERSION,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),

@@ -2,7 +2,7 @@
 
 - Status: Accepted with mixed-Relay compatibility gates
 - Date: 2026-08-06
-- Roadmap: M3.9, M4.8-M4.9, M7.10
+- Roadmap: M3.8-M3.9, M4.8-M4.9, M5.6, M7.10
 
 ## Context
 
@@ -52,6 +52,16 @@ the Relay's audit and lease-validation contracts.
 9. Generate same-holder renewal guidance from the parsed TTL. Preserve a
    supplied duration string when present and otherwise emit the equivalent
    positive number of seconds.
+10. Preserve Python local bare-alias normalization, including aliases such as
+    `staging -> env:project/staging`, while rejecting an empty local resource
+    identifier.
+11. Reject local alias reassignment and late alias creation when the alias is
+    already a fenced resource, has lease history, or has dependent aliases.
+    Python's unconditional `INSERT OR REPLACE` can otherwise make an existing
+    lease invisible through a newly remapped name.
+12. Materialize local lease expiry before renewal and commit the expiry audit
+    before returning `inactive_lease`. An elapsed local lease cannot be revived
+    merely because no previous command happened to materialize its expiry.
 
 ## Evidence
 
@@ -66,6 +76,15 @@ The RelayStore lease tests prove:
 - two real Node processes racing through independent SQLite connections have
   one exclusive-lease winner and one policy denial.
 
+The local resource and lease tests additionally prove:
+
+- bare aliases resolve before mode-conflict evaluation;
+- denial audit rows and outbox entries commit before `PolicyDenied` is exposed;
+- alias reassignment, late alias overlay, and dependent-alias orphaning fail
+  without changing canonical ownership;
+- fencing epochs advance across successor leases; and
+- renewal materializes and preserves expiry instead of reviving ownership.
+
 ## Compatibility and migration
 
 No schema or data migration is required. A TypeScript Relay can add
@@ -74,6 +93,11 @@ same invalid request. Consumers must treat these as additional truthful audit
 events, not duplicate lease transitions. During the mixed-Relay window,
 differential tests compare valid lease state exactly and assert this documented
 audit delta separately.
+
+The local alias and expired-renewal checks are also intentional compatibility
+corrections. Existing valid Python databases remain readable. An operation that
+would remap a historical or active resource must keep its existing alias or use
+a new unused alias; operators do not need to rewrite stored state.
 
 ## Alternatives considered
 
@@ -92,6 +116,7 @@ still returning the existing policy error.
 ## Rollback
 
 Reverting this decision requires removing the additional audit expectations
-and restoring Python's truthiness fallback. It does not require a database
-rollback, but doing so would knowingly reintroduce silent TTL extension and
+and restoring Python's truthiness fallback and unconditional local alias
+replacement. It does not require a database rollback, but doing so would
+knowingly reintroduce silent TTL extension, alias-based lease bypass, and
 missing coordination evidence.

@@ -1,5 +1,5 @@
 import {describe, expect, it} from "vitest";
-import {canonicalResourceId} from "../src/core/index.js";
+import {canonicalLocalResourceId, canonicalResourceId} from "../src/core/index.js";
 
 describe("canonical resource identifiers", () => {
   it.each([
@@ -18,6 +18,16 @@ describe("canonical resource identifiers", () => {
   ])("rejects %s", (input, expected) => {
     expect(() => canonicalResourceId(input)).toThrowError(
       expect.objectContaining({code: "invalid_resource_id", message: expected}),
+    );
+  });
+});
+
+describe("canonical local resource identifiers", () => {
+  it("preserves the Python local alias contract", () => {
+    expect(canonicalLocalResourceId(" Staging ")).toBe("staging");
+    expect(canonicalLocalResourceId(" ENV:Fixture/Staging ")).toBe("env:fixture/staging");
+    expect(() => canonicalLocalResourceId("   ")).toThrowError(
+      expect.objectContaining({code: "invalid_resource_id"}),
     );
   });
 });
