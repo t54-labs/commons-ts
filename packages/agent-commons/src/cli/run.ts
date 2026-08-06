@@ -21,6 +21,7 @@ import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
+import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalInboxCommand, executeLocalMessageCommand} from "./local-message-command.js";
 import {executeLocalContextCommand} from "./local-context-command.js";
@@ -340,6 +341,7 @@ async function execute(
   if (command === "agent") return executeAgent(rest, dependencies);
   if (
     command === "inbox" ||
+    command === "artifact" ||
     command === "context" ||
     command === "lease" ||
     command === "msg" ||
@@ -350,6 +352,7 @@ async function execute(
     const session = dependencies.local();
     try {
       if (command === "inbox") return executeLocalInboxCommand(rest, session.coordinator);
+      if (command === "artifact") return executeLocalArtifactCommand(rest, session.coordinator, cwd);
       if (command === "context") return executeLocalContextCommand(rest, session.coordinator);
       if (command === "lease") return executeLocalLeaseCommand(rest, session.coordinator);
       if (command === "msg") return executeLocalMessageCommand(rest, session.coordinator);

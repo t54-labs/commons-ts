@@ -6,6 +6,10 @@ import type {IdentityProfileStore} from "../config/index.js";
 import {makeCommonsId, qualifyName, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
 import type {
+  LocalArtifactAttachInput,
+  LocalArtifactAttachResult,
+  LocalArtifactMutation,
+  LocalArtifactRecord,
   LocalAgentRecord,
   LocalAuditEvent,
   LocalLeaseAcquireInput,
@@ -162,6 +166,9 @@ export interface LocalCoordinator {
     senderAgentId?: string | null,
   ): LocalMessageSendResult;
   showContext(taskId?: string | null): LocalMessageRecord[];
+  attachArtifact(input: LocalArtifactAttachInput): LocalArtifactAttachResult;
+  listArtifacts(taskId?: string | null): LocalArtifactRecord[];
+  showArtifact(artifactId: string): LocalArtifactRecord;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -251,6 +258,12 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
       thread_id: mutation.message.thread_id,
       redacted: mutation.redacted,
     };
+  }
+
+  function publishArtifactMutation(mutation: LocalArtifactMutation): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    options.board.publishStatus({...options.store.currentStatus(version)});
   }
 
   function publishCoordination(
@@ -422,6 +435,13 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
           (message) =>
             message.message_type === "context" && (taskId === null || message.task_id === taskId),
         ),
+    attachArtifact: (input) => {
+      const mutation = options.store.attachArtifact(input);
+      publishArtifactMutation(mutation);
+      return mutation.result;
+    },
+    listArtifacts: (taskId = null) => options.store.listArtifacts(taskId),
+    showArtifact: (artifactId) => options.store.getArtifact(artifactId),
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

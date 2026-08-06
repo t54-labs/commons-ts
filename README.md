@@ -23,16 +23,17 @@ The completed vertical slices currently include:
   atomic fenced leases;
 - local task, versioned-plan, direct-message, broadcast, reply, per-Agent ACK,
   frozen audience, cursor-paginated inbox, receipt summary, archive lookup, and
-  context publish/request/show lifecycles plus resource aliases and fenced
-  lease acquire/conflict/renew/release/force-release through the CLI, SQLite,
-  and filesystem Board;
+  context publish/request/show lifecycles plus artifact attach/list/show with
+  redaction and path containment, resource aliases, and fenced lease acquire/
+  conflict/renew/release/force-release through the CLI, SQLite, and filesystem
+  Board;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, artifacts, audit/export/watch, runtime adapters, Console,
-packaging, operational hardening, and production cutover gates remain open.
+Remote tasks, audit/export/watch, runtime adapters, Console, packaging,
+operational hardening, and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

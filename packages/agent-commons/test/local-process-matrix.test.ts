@@ -820,4 +820,74 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       ),
     ).toMatchObject({message_type: "context-request", task_id: taskId});
   }, PROCESS_MATRIX_TIMEOUT_MS);
+
+  it("round-trips redacted artifact evidence through Python and TypeScript processes", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    const pythonSource = join(home, "python-artifact.log");
+    const typescriptSource = join(home, "typescript-artifact.log");
+    writeFileSync(pythonSource, "python fixture ok\n", "utf8");
+    writeFileSync(typescriptSource, "api_key=typescript-artifact-secret\n", "utf8");
+
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const task = invokeJson(python, home, "task", "create", "Share artifact evidence");
+    const taskId = String(task["task_id"]);
+    const pythonArtifact = invokeJson(
+      python,
+      home,
+      "artifact",
+      "attach",
+      "--task",
+      taskId,
+      "--type",
+      "safe-log",
+      "--path",
+      pythonSource,
+    );
+    expect(invokeJson<unknown[]>(typescript, home, "artifact", "list", "--task", taskId)).toEqual([
+      expect.objectContaining({
+        artifact_id: pythonArtifact["artifact_id"],
+        sha256: pythonArtifact["sha256"],
+      }),
+    ]);
+
+    const typescriptArtifact = invokeJson(
+      typescript,
+      home,
+      "artifact",
+      "attach",
+      "--task",
+      taskId,
+      "--type",
+      "secret-risk",
+      "--path",
+      typescriptSource,
+      "--visibility",
+      "public",
+    );
+    expect(typescriptArtifact).toMatchObject({redacted: true, visibility: "human-only"});
+    expect(readFileSync(String(typescriptArtifact["stored_path"]), "utf8")).toBe(
+      "api_key=[REDACTED]\n",
+    );
+    expect(
+      invokeJson(python, home, "artifact", "show", String(typescriptArtifact["artifact_id"])),
+    ).toMatchObject({
+      task_id: taskId,
+      artifact_type: "secret-risk",
+      visibility: "human-only",
+      sha256: typescriptArtifact["sha256"],
+    });
+    expect(invokeJson<unknown[]>(python, home, "artifact", "list", "--task", taskId)).toHaveLength(2);
+
+    const database = new Database(paths.localDatabase, {readonly: true});
+    expect(database.prepare("SELECT COUNT(*) FROM artifacts WHERE task_id = ?").pluck().get(taskId)).toBe(2);
+    database.close();
+    const auditTypes = readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => (JSON.parse(line) as {event_type: string}).event_type);
+    expect(auditTypes).toContain("artifact.attached");
+  }, PROCESS_MATRIX_TIMEOUT_MS);
 });

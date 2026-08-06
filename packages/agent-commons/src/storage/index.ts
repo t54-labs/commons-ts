@@ -1,4 +1,13 @@
 export {openLocalStore} from "./local-store.js";
+export {createLocalArtifactOperations} from "./local-artifacts.js";
+export type {
+  CreateLocalArtifactOperationsOptions,
+  LocalArtifactAttachInput,
+  LocalArtifactAttachResult,
+  LocalArtifactMutation,
+  LocalArtifactOperations,
+  LocalArtifactRecord,
+} from "./local-artifacts.js";
 export type {
   LocalAgentRecord,
   LocalAgentMutation,
