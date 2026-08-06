@@ -7,6 +7,7 @@ export type {
   UnconfiguredUserProfile,
 } from "./identity-profile-store.js";
 export {createCommonsPaths, ensureBaseDirectories} from "./paths.js";
+export {DEFAULT_COMMONS_CONFIG, ensureDefaultCommonsConfig} from "./bootstrap.js";
 export type {CommonsEnvironment, CommonsPaths} from "./paths.js";
 export {createScopeManager} from "./scope.js";
 export type {

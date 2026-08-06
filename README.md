@@ -31,12 +31,15 @@ The completed vertical slices currently include:
   local watch application APIs, with the complete local golden path and
   negative policy matrix passing;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
-  lease acquire/list/renew/release; and
+  lease acquire/list/renew/release;
+- local `init`, `status`, `watch --once`, and Board path/sync process commands;
+  and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, top-level status/watch and daemon UX, runtime adapters, Console,
-packaging, operational hardening, and production cutover gates remain open.
+Remote tasks, continuous watch/up and daemon UX, guarded wrappers, runtime
+adapters, Console, packaging, operational hardening, and production cutover
+gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

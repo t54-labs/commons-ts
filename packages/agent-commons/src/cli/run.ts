@@ -24,6 +24,7 @@ import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalAuditCommand} from "./local-audit-command.js";
 import {executeLocalExportCommand} from "./local-export-command.js";
+import {executeLocalSystemCommand} from "./local-system-command.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalInboxCommand, executeLocalMessageCommand} from "./local-message-command.js";
 import {executeLocalContextCommand} from "./local-context-command.js";
@@ -337,6 +338,9 @@ async function execute(
   if (command === "version") {
     parseOptions(rest, [], commandUsage(["version"]));
     return {value: {version: dependencies.version}, exitCode: 0};
+  }
+  if (command === "init" || command === "status" || command === "watch" || command === "board") {
+    return executeLocalSystemCommand(command, rest, dependencies);
   }
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);

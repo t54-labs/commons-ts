@@ -226,6 +226,7 @@ export interface LocalCoordinator {
     leaseId: string,
     input: LocalLeaseForceReleaseInput,
   ): LocalLeaseForceReleaseResult;
+  status(): LocalStatus;
 }
 
 const defaultSystem: LocalCoordinatorSystem = {
@@ -713,5 +714,6 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
       publishCoordination(mutation.audits, [mutation.lease]);
       return {ok: true, lease_id: leaseId, reason: input.reason};
     },
+    status: () => options.store.currentStatus(version),
   };
 }

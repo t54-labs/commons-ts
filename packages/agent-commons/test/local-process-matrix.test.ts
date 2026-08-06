@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -84,6 +84,49 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches bootstrap, status, watch-once, and Board process behavior", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+
+    expect(invokeJson(typescript, home, "init")).toEqual({
+      ok: true,
+      config: paths.config,
+    });
+    expect(invokeJson(python, home, "init")).toEqual({
+      ok: true,
+      config: paths.config,
+    });
+    expect(invokeJson(typescript, home, "board", "path")).toEqual(
+      invokeJson(python, home, "board", "path"),
+    );
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    invokeJson(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "claude-code",
+      "--name",
+      "system-matrix",
+      "--task",
+      "Compare local system commands",
+    );
+
+    const pythonStatus = invokeJson<Record<string, unknown>>(python, home, "status");
+    const typescriptStatus = invokeJson<Record<string, unknown>>(typescript, home, "status");
+    expect({...typescriptStatus, version: undefined}).toEqual({...pythonStatus, version: undefined});
+    rmSync(join(paths.board, "status.json"));
+    const watched = invokeJson<Record<string, unknown>>(typescript, home, "watch", "--once");
+    expect({...watched, version: undefined}).toEqual({...pythonStatus, version: undefined});
+    expect(existsSync(join(paths.board, "status.json"))).toBe(true);
+    expect(invokeJson(typescript, home, "board", "sync")).toEqual(
+      invokeJson(python, home, "board", "sync"),
+    );
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
   it("reconciles Python outbox events across TypeScript restarts without duplicate Board audit", () => {
     const home = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: home});
