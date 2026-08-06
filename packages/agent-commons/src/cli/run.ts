@@ -14,13 +14,15 @@ import type {
   RemoteConfigStore,
   ScopeManager,
 } from "../config/index.js";
-import {CommonsError} from "../contracts/index.js";
+import {CommonsError, PolicyDenied} from "../contracts/index.js";
 import {createLocalCoordinator} from "../local/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
+import {executeLocalLeaseCommand} from "./local-lease-command.js";
+import {executeLocalResourceCommand} from "./local-resource-command.js";
 import {executeRelayCommand} from "./relay-command.js";
 import {executeRemoteCommand} from "./remote-command.js";
 
@@ -332,6 +334,16 @@ async function execute(
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
   if (command === "agent") return executeAgent(rest, dependencies);
+  if (command === "lease" || command === "resource") {
+    const session = dependencies.local();
+    try {
+      return command === "lease"
+        ? executeLocalLeaseCommand(rest, session.coordinator)
+        : executeLocalResourceCommand(rest, session.coordinator);
+    } finally {
+      session.close();
+    }
+  }
   if (command === "relay") {
     return executeRelayCommand(rest, {environment, io, paths: dependencies.paths});
   }
@@ -381,6 +393,10 @@ export async function runCli(
   } catch (error: unknown) {
     if (error instanceof CliUsageError) {
       io.stderr(`${error.usage}\ncommons: error: ${error.message}\n`);
+      return 2;
+    }
+    if (error instanceof PolicyDenied) {
+      io.stdout(jsonRequested ? serializeJson(commonsErrorPayload(error)) : humanize(commonsErrorPayload(error)));
       return 2;
     }
     if (error instanceof CommonsError) {

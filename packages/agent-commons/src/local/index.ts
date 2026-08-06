@@ -5,6 +5,10 @@ export type {
   LocalAgentUnregisterResult,
   LocalCoordinator,
   LocalCoordinatorSystem,
+  LocalLeaseAcquireResult,
+  LocalLeaseForceReleaseResult,
+  LocalLeaseReleaseResult,
+  LocalLeaseRenewResult,
   RegisterLocalAgentInput,
   RegisterLocalAgentResult,
 } from "./coordinator.js";

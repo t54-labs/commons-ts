@@ -5,7 +5,21 @@ import type {FilesystemBoard} from "../board/index.js";
 import type {IdentityProfileStore} from "../config/index.js";
 import {makeCommonsId, qualifyName, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
-import type {LocalAgentRecord, LocalStore, LocalTaskRecord} from "../storage/index.js";
+import type {
+  LocalAgentRecord,
+  LocalAuditEvent,
+  LocalLeaseAcquireInput,
+  LocalLeaseConflictView,
+  LocalLeaseForceReleaseInput,
+  LocalLeaseRecord,
+  LocalLeaseReleaseInput,
+  LocalLeaseRenewInput,
+  LocalResourceAliasRecord,
+  LocalResourceRecord,
+  LocalResourceView,
+  LocalStore,
+  LocalTaskRecord,
+} from "../storage/index.js";
 
 export interface LocalCoordinatorSystem {
   cwd(): string;
@@ -53,12 +67,48 @@ export interface LocalAgentUnregisterResult {
   status: "offline";
 }
 
+export interface LocalLeaseAcquireResult {
+  lease_id: string;
+  resource_id: string;
+  mode: LocalLeaseRecord["mode"];
+  holder_agent_id: string | null;
+  fencing_epoch: number;
+  expires_at: number;
+}
+
+export interface LocalLeaseRenewResult {
+  ok: true;
+  lease_id: string;
+  expires_at: number;
+}
+
+export interface LocalLeaseReleaseResult {
+  ok: true;
+  lease_id: string;
+}
+
+export interface LocalLeaseForceReleaseResult extends LocalLeaseReleaseResult {
+  reason: string;
+}
+
 export interface LocalCoordinator {
   registerAgent(input?: RegisterLocalAgentInput): RegisterLocalAgentResult;
   heartbeatAgent(agentId: string, status?: string): LocalAgentHeartbeatResult;
   unregisterAgent(agentId: string): LocalAgentUnregisterResult;
   listAgents(): LocalAgentRecord[];
   showAgent(agentId: string): LocalAgentRecord | null;
+  addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
+  listResources(): LocalResourceRecord[];
+  showResource(resourceId: string): LocalResourceView;
+  acquireLease(input: LocalLeaseAcquireInput): LocalLeaseAcquireResult;
+  listLeases(activeOnly?: boolean): LocalLeaseRecord[];
+  leaseConflicts(resourceId: string, mode?: string): LocalLeaseConflictView;
+  renewLease(leaseId: string, input?: LocalLeaseRenewInput): LocalLeaseRenewResult;
+  releaseLease(leaseId: string, input?: LocalLeaseReleaseInput): LocalLeaseReleaseResult;
+  forceReleaseLease(
+    leaseId: string,
+    input: LocalLeaseForceReleaseInput,
+  ): LocalLeaseForceReleaseResult;
 }
 
 const defaultSystem: LocalCoordinatorSystem = {
@@ -97,6 +147,16 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     options.board.publishAuditEvent({...mutation.audit});
     options.board.publishAgent({...mutation.agent});
     if (mutation.task) options.board.publishTask({...mutation.task});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function publishCoordination(
+    audits: readonly LocalAuditEvent[],
+    leases: readonly LocalLeaseRecord[] = [],
+  ): void {
+    if (!options.board) return;
+    for (const audit of audits) options.board.publishAuditEvent({...audit});
+    for (const lease of leases) options.board.publishLease({...lease});
     options.board.publishStatus({...options.store.currentStatus(version)});
   }
 
@@ -176,5 +236,47 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     },
     listAgents: () => options.store.listAgents(),
     showAgent: (agentId) => options.store.findAgent(agentId),
+    addResourceAlias: (alias, canonicalResource) => {
+      const mutation = options.store.addResourceAlias(alias, canonicalResource);
+      publishCoordination(mutation.audits);
+      return mutation.alias;
+    },
+    listResources: () => options.store.listResources(),
+    showResource: (resourceId) => options.store.showResource(resourceId),
+    acquireLease: (input) => {
+      const decision = options.store.acquireLease(input);
+      publishCoordination(decision.audits, decision.changedLeases);
+      if (!decision.ok) throw decision.error;
+      return {
+        lease_id: decision.lease.lease_id,
+        resource_id: decision.lease.resource_id,
+        mode: decision.lease.mode,
+        holder_agent_id: decision.lease.holder_agent_id,
+        fencing_epoch: decision.lease.fencing_epoch,
+        expires_at: decision.lease.expires_at,
+      };
+    },
+    listLeases: (activeOnly = false) => options.store.listLeases(activeOnly),
+    leaseConflicts: (resourceId, mode) => {
+      const mutation = options.store.leaseConflicts(resourceId, mode);
+      publishCoordination(mutation.audits, mutation.changedLeases ?? []);
+      return mutation.value;
+    },
+    renewLease: (leaseId, input = {}) => {
+      const decision = options.store.renewLease(leaseId, input);
+      publishCoordination(decision.audits, decision.changedLeases);
+      if (!decision.ok) throw decision.error;
+      return {ok: true, lease_id: leaseId, expires_at: decision.lease.expires_at};
+    },
+    releaseLease: (leaseId, input = {}) => {
+      const mutation = options.store.releaseLease(leaseId, input);
+      publishCoordination(mutation.audits, [mutation.lease]);
+      return {ok: true, lease_id: leaseId};
+    },
+    forceReleaseLease: (leaseId, input) => {
+      const mutation = options.store.forceReleaseLease(leaseId, input);
+      publishCoordination(mutation.audits, [mutation.lease]);
+      return {ok: true, lease_id: leaseId, reason: input.reason};
+    },
   };
 }

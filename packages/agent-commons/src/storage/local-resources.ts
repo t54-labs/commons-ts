@@ -71,6 +71,7 @@ export interface LocalLeaseForceReleaseInput {
 export interface LocalMutation<T> {
   value: T;
   audits: LocalAuditEvent[];
+  changedLeases?: LocalLeaseRecord[];
 }
 
 export interface LocalLeaseMutation {
@@ -79,8 +80,18 @@ export interface LocalLeaseMutation {
 }
 
 export type LocalLeaseDecision =
-  | {ok: true; lease: LocalLeaseRecord; audits: LocalAuditEvent[]}
-  | {ok: false; error: PolicyDenied; audits: LocalAuditEvent[]};
+  | {
+      ok: true;
+      lease: LocalLeaseRecord;
+      audits: LocalAuditEvent[];
+      changedLeases: LocalLeaseRecord[];
+    }
+  | {
+      ok: false;
+      error: PolicyDenied;
+      audits: LocalAuditEvent[];
+      changedLeases: LocalLeaseRecord[];
+    };
 
 export interface LocalResourceAliasMutation {
   alias: LocalResourceAliasRecord;
@@ -112,6 +123,11 @@ export interface LocalResourceOperations {
 export interface LocalResourceClockSnapshot {
   timestamp: string;
   seconds: number;
+}
+
+interface LocalExpiryMutation {
+  audits: LocalAuditEvent[];
+  leases: LocalLeaseRecord[];
 }
 
 export interface CreateLocalResourceOperationsOptions {
@@ -220,7 +236,7 @@ export function createLocalResourceOperations(
   function expireLeases(
     canonicalResourceId: string,
     clock: LocalResourceClockSnapshot,
-  ): LocalAuditEvent[] {
+  ): LocalExpiryMutation {
     const leases = database
       .prepare(
         `SELECT * FROM leases
@@ -229,6 +245,7 @@ export function createLocalResourceOperations(
       )
       .all(canonicalResourceId, clock.seconds) as LocalLeaseRecord[];
     const audits: LocalAuditEvent[] = [];
+    const changedLeases: LocalLeaseRecord[] = [];
     for (const lease of leases) {
       const changed = database
         .prepare("UPDATE leases SET state = 'expired' WHERE lease_id = ? AND state = 'active'")
@@ -244,8 +261,11 @@ export function createLocalResourceOperations(
           lease.resource_id,
         ),
       );
+      changedLeases.push(
+        record(database.prepare("SELECT * FROM leases WHERE lease_id = ?").get(lease.lease_id)),
+      );
     }
-    return audits;
+    return {audits, leases: changedLeases};
   }
 
   const addAlias = database.transaction(
@@ -349,7 +369,8 @@ export function createLocalResourceOperations(
     const reason = validateOptionalString(input.reason, "reason");
     const clock = options.clock();
     const resource = ensureResource(input.resourceId, clock);
-    const audits = expireLeases(resource.canonical_id, clock);
+    const expiry = expireLeases(resource.canonical_id, clock);
+    const audits = [...expiry.audits];
     const active = database
       .prepare(
         `SELECT * FROM leases
@@ -404,6 +425,7 @@ export function createLocalResourceOperations(
         ok: false,
         error: new PolicyDenied(`lease conflict for ${input.resourceId}`, details),
         audits,
+        changedLeases: expiry.leases,
       };
     }
 
@@ -449,10 +471,14 @@ export function createLocalResourceOperations(
         input.resourceId,
       ),
     );
+    const lease = record<LocalLeaseRecord>(
+      database.prepare("SELECT * FROM leases WHERE lease_id = ?").get(leaseId),
+    );
     return {
       ok: true,
-      lease: record(database.prepare("SELECT * FROM leases WHERE lease_id = ?").get(leaseId)),
+      lease,
       audits,
+      changedLeases: [...expiry.leases, lease],
     };
   });
 
@@ -461,7 +487,7 @@ export function createLocalResourceOperations(
       const mode = localLeaseMode(requestedMode);
       const clock = options.clock();
       const resource = ensureResource(resourceId, clock);
-      const audits = expireLeases(resource.canonical_id, clock);
+      const expiry = expireLeases(resource.canonical_id, clock);
       const active = database
         .prepare(
           "SELECT * FROM leases WHERE canonical_resource_id = ? AND state = 'active' ORDER BY acquired_at, rowid",
@@ -475,7 +501,8 @@ export function createLocalResourceOperations(
             .filter((lease) => leaseModesConflict(lease.mode, mode))
             .map((value) => record<LocalLeaseRecord>(value)),
         },
-        audits,
+        audits: expiry.audits,
+        changedLeases: expiry.leases,
       } satisfies LocalMutation<LocalLeaseConflictView>;
     },
   );
@@ -493,7 +520,8 @@ export function createLocalResourceOperations(
       }
       assertFencingEpoch(input.fencingEpoch, lease.fencing_epoch, leaseId);
       const clock = options.clock();
-      const audits = expireLeases(lease.canonical_resource_id, clock);
+      const expiry = expireLeases(lease.canonical_resource_id, clock);
+      const audits = [...expiry.audits];
       const currentLease = database
         .prepare("SELECT * FROM leases WHERE lease_id = ?")
         .get(leaseId) as LocalLeaseRecord;
@@ -506,6 +534,7 @@ export function createLocalResourceOperations(
             "inactive_lease",
           ),
           audits,
+          changedLeases: expiry.leases,
         };
       }
       const expiresAt = clock.seconds + ttlSeconds;
@@ -520,10 +549,14 @@ export function createLocalResourceOperations(
           currentLease.resource_id,
         ),
       );
+      const renewedLease = record<LocalLeaseRecord>(
+        database.prepare("SELECT * FROM leases WHERE lease_id = ?").get(leaseId),
+      );
       return {
         ok: true,
-        lease: record(database.prepare("SELECT * FROM leases WHERE lease_id = ?").get(leaseId)),
+        lease: renewedLease,
         audits,
+        changedLeases: [...expiry.leases, renewedLease],
       };
     },
   );
