@@ -32,12 +32,14 @@ The completed vertical slices currently include:
   negative policy matrix passing;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release;
-- local `init`, `status`, `watch --once`, and Board path/sync process commands;
-  and
+- local `init`, `up`, `status`, continuous and one-shot `watch`, Board
+  path/sync, and `commonsd` foreground/background lifecycle commands, with
+  stale-PID, signal, occupied-port, and Python/TypeScript process-interoperability
+  coverage; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, continuous watch/up and daemon UX, guarded wrappers, runtime
+Remote tasks, durable remote reconnect supervision, guarded wrappers, runtime
 adapters, Console, packaging, operational hardening, and production cutover
 gates remain open.
 

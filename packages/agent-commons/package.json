@@ -9,7 +9,8 @@
     "npm": ">=11.5.1 <13"
   },
   "bin": {
-    "commons": "./dist/cli/commons.js"
+    "commons": "./dist/cli/commons.js",
+    "commonsd": "./dist/cli/commonsd.js"
   },
   "files": [
     "dist",
@@ -27,7 +28,7 @@
   "scripts": {
     "build": "tsc -b",
     "test": "npm run build && vitest run",
-    "test:compat:python": "node -e \"if (!process.env.COMMONS_PYTHON_CLI) { console.error('COMMONS_PYTHON_CLI must point to the frozen agent-commons 0.4.0 executable'); process.exit(2) }\" && npm run build && vitest run --no-file-parallelism test/local-process-matrix.test.ts test/relay-identity-matrix.test.ts",
+    "test:compat:python": "node -e \"if (!process.env.COMMONS_PYTHON_CLI) { console.error('COMMONS_PYTHON_CLI must point to the frozen agent-commons 0.4.0 executable'); process.exit(2) }\" && npm run build && vitest run --no-file-parallelism test/local-process-matrix.test.ts test/relay-identity-matrix.test.ts test/daemon-compatibility.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {

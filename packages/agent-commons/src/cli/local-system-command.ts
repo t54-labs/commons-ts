@@ -6,10 +6,14 @@ import type {LocalCoordinator} from "../local/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
 import {localCommand, localUsage} from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
+import {humanize, serializeJson} from "./output.js";
 
 export interface LocalSystemCommandDependencies {
   paths: CommonsPaths;
   local(): {coordinator: LocalCoordinator; close(): void};
+  io: {stdout(value: string): void};
+  jsonRequested: boolean;
+  signal?: AbortSignal;
 }
 
 function interval(value: string | undefined, usage: string): number {
@@ -41,6 +45,54 @@ function withLocal<T>(
   }
 }
 
+function processWatchSignal(external?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup(): void;
+} {
+  if (external) return {signal: external, cleanup: () => undefined};
+  const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  process.once("SIGINT", abort);
+  process.once("SIGTERM", abort);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      process.off("SIGINT", abort);
+      process.off("SIGTERM", abort);
+    },
+  };
+}
+
+async function continuousWatch(
+  dependencies: LocalSystemCommandDependencies,
+  intervalMs: number,
+): Promise<LocalCommandResult> {
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+    throw new CommonsError("watch interval must be a positive finite number", {
+      code: "invalid_watch_interval",
+      details: {interval_ms: intervalMs},
+    });
+  }
+  const session = dependencies.local();
+  const lifecycle = processWatchSignal(dependencies.signal);
+  try {
+    for await (const snapshot of session.coordinator.watch({
+      intervalMs,
+      reconciliationIntervalMs: intervalMs,
+      signal: lifecycle.signal,
+    })) {
+      dependencies.io.stdout("\u001bc");
+      dependencies.io.stdout(
+        dependencies.jsonRequested ? serializeJson(snapshot.status) : humanize(snapshot.status),
+      );
+    }
+    return {value: {ok: true}, exitCode: 0};
+  } finally {
+    lifecycle.cleanup();
+    session.close();
+  }
+}
+
 export async function executeLocalSystemCommand(
   command: "board" | "init" | "status" | "watch",
   argv: readonly string[],
@@ -61,10 +113,7 @@ export async function executeLocalSystemCommand(
       usage,
     );
     if (options["watch"] === "true") {
-      throw new CommonsError("continuous status watch is not implemented yet", {
-        code: "command_not_implemented",
-        remediation: "Use commons watch --once until the TypeScript daemon slice lands.",
-      });
+      return continuousWatch(dependencies, interval(options["interval"], usage));
     }
     if (options["interval"] !== undefined) interval(options["interval"], usage);
     return {value: withLocal(dependencies, (coordinator) => coordinator.status()), exitCode: 0};
@@ -78,10 +127,7 @@ export async function executeLocalSystemCommand(
       usage,
     );
     if (options["once"] !== "true") {
-      throw new CommonsError("continuous local watch is not implemented yet", {
-        code: "command_not_implemented",
-        remediation: "Use commons watch --once until the TypeScript daemon slice lands.",
-      });
+      return continuousWatch(dependencies, interval(options["interval"], usage));
     }
     interval(options["interval"], usage);
     const session = dependencies.local();

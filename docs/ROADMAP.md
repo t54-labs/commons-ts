@@ -845,6 +845,15 @@ installed CLI, daemon, wrappers, Skill, and diagnostics experience.
 **Exit gate:** the npm-installed TypeScript CLI is behavior-compatible and can
 replace the Python CLI for opt-in users without changing their state.
 
+**Implementation status (2026-08-06): in progress.** The local system-command
+portion of M6.2 and the local daemon-lifecycle portion of M6.5 are implemented,
+including continuous watch, background readiness, stale-PID and process-
+identity safety, graceful signals, and bidirectional Python/TypeScript daemon
+supervision tests. Guarded wrappers, diagnostics, Skill/runtime installation,
+complete differential CLI coverage, and package-install gates remain open.
+Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
+implied by the local daemon.
+
 ### Milestone 7 - Remote client, durable subscription, and Relay service
 
 **Objective:** replace the Python network stack while preserving mixed clients.

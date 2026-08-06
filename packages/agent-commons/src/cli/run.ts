@@ -24,6 +24,7 @@ import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalAuditCommand} from "./local-audit-command.js";
 import {executeLocalExportCommand} from "./local-export-command.js";
+import {executeLocalDaemonCommand} from "./local-daemon-command.js";
 import {executeLocalSystemCommand} from "./local-system-command.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalInboxCommand, executeLocalMessageCommand} from "./local-message-command.js";
@@ -53,6 +54,7 @@ export interface RunCliOptions {
   environment?: CommonsEnvironment;
   cwd?: string;
   dependencies?: CliDependencies;
+  signal?: AbortSignal;
 }
 
 interface CommandResult {
@@ -319,6 +321,8 @@ async function execute(
   cwd: string,
   environment: CommonsEnvironment,
   io: CliIo,
+  jsonRequested: boolean,
+  signal?: AbortSignal,
 ): Promise<CommandResult> {
   const command = argv[0];
   if (!command) {
@@ -340,7 +344,20 @@ async function execute(
     return {value: {version: dependencies.version}, exitCode: 0};
   }
   if (command === "init" || command === "status" || command === "watch" || command === "board") {
-    return executeLocalSystemCommand(command, rest, dependencies);
+    return executeLocalSystemCommand(command, rest, {
+      paths: dependencies.paths,
+      local: dependencies.local,
+      io,
+      jsonRequested,
+      ...(signal === undefined ? {} : {signal}),
+    });
+  }
+  if (command === "daemon" || command === "up") {
+    return executeLocalDaemonCommand(command, rest, {
+      environment,
+      paths: dependencies.paths,
+      local: dependencies.local,
+    });
   }
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
@@ -416,6 +433,8 @@ export async function runCli(
       options.cwd ?? process.cwd(),
       environment,
       io,
+      jsonRequested,
+      options.signal,
     );
     io.stdout(jsonRequested ? serializeJson(result.value) : humanize(result.value));
     return result.exitCode;
