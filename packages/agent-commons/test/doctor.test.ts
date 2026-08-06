@@ -186,9 +186,38 @@ describe("Commons doctor", () => {
         configured: false,
         installed: false,
         identity_hint: true,
+        identity_status: "available",
+        identity_source: "COMMONS_AGENT_RUNTIME",
         status: "not_implemented",
       },
     });
+  });
+
+  it("reports an unsupported runtime hint without exposing its value", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {
+        COMMONS_HOME: join(root, "commons-home"),
+        COMMONS_AGENT_RUNTIME: "private-unknown-runtime",
+        PATH: "",
+      },
+      workspace,
+    );
+
+    const report = parseReport((await invoke("doctor", "--json")).stdout);
+
+    expect(report.runtime_adapters.codex).toMatchObject({
+      configured: false,
+      identity_hint: false,
+      identity_status: "invalid",
+      status: "not_implemented",
+    });
+    expect(report.warnings).toContain(
+      "COMMONS_AGENT_RUNTIME is not a supported adapter identity; automatic registration will use custom",
+    );
+    expect(JSON.stringify(report)).not.toContain("private-unknown-runtime");
   });
 
   it("validates scope before --fix writes or migrates state", async () => {

@@ -11,6 +11,7 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
+import {normalizeRegisteredRuntime} from "../runtime/index.js";
 import type {
   LocalArtifactAttachInput,
   LocalArtifactAttachResult,
@@ -509,7 +510,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
   return {
     registerAgent: (input = {}) => {
       const profile = options.identity.require();
-      const runtime = input.runtime ?? "custom";
+      const runtime = normalizeRegisteredRuntime(input.runtime);
       const workspace = canonicalWorkspace(input.workspace ?? system.cwd());
       const workspaceLabel = basename(workspace);
       const name = qualifyName(profile, input.name || `${runtime}-${workspaceLabel}`);

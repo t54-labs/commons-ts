@@ -114,6 +114,31 @@ describe("Relay HTTP client", () => {
     ).resolves.toMatchObject({status: "busy", presence: "online"});
   });
 
+  it("normalizes runtime identity at the public raw registration boundary", async () => {
+    const root = makeTemporaryDirectory();
+    const server = createRelayServer({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "relay-home")}),
+      token: "fixture-secret",
+    });
+    relayServers.push(server);
+    const address = await server.listen({host: "127.0.0.1", port: 0});
+    const client = createRelayClient({config: addRemote(root, address.url)});
+    clients.push(client);
+
+    await expect(
+      client.request({
+        method: "POST",
+        path: "/v1/agents/register",
+        project: "fixture",
+        payload: {
+          runtime: "auto",
+          user_name: "Sergio",
+          handle: "sergio-raw-client",
+        },
+      }),
+    ).resolves.toMatchObject({runtime: "custom"});
+  });
+
   it("rejects project mismatches locally and preserves Relay policy errors", async () => {
     const root = makeTemporaryDirectory();
     const server = createRelayServer({

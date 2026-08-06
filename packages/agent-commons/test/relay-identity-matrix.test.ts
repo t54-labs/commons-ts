@@ -162,6 +162,7 @@ function invoke(
     env: {
       ...process.env,
       COMMONS_HOME: home,
+      COMMONS_AGENT_RUNTIME: clientRuntime.label === "typescript" ? "codex" : "claude-code",
       MATRIX_RELAY_TOKEN: token,
       HTTP_PROXY: "not-a-url",
       HTTPS_PROXY: "not-a-url",
@@ -253,11 +254,17 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
     });
     const client = createRelayClient({config, remote: "python-team", environment: {}});
     try {
-      const holder = await client.registerAgent({
-        runtime: "codex",
-        user_name: "Sergio",
-        handle: "sergio-python-lease-holder",
+      const holder = await client.request<Record<string, unknown>>({
+        method: "POST",
+        path: "/v1/agents/register",
+        project: "matrix",
+        payload: {
+          runtime: "auto",
+          user_name: "Sergio",
+          handle: "sergio-python-lease-holder",
+        },
       });
+      expect(holder).toMatchObject({runtime: "custom"});
       const contender = await client.registerAgent({
         runtime: "claude-code",
         user_name: "Sergio",
@@ -312,6 +319,52 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
     }
   });
 
+  it("normalizes frozen Python automatic registration in the TypeScript Relay", async () => {
+    const root = makeTemporaryDirectory();
+    const token = "matrix-python-auto-typescript-relay";
+    const relay = await startRelay(runtime("typescript"), root, token);
+    const client = runtime("python");
+    const home = join(root, "python-auto-client-home");
+    invoke(client, home, token, "user", "set", "--name", "Sergio");
+    invoke(
+      client,
+      home,
+      token,
+      "remote",
+      "add",
+      "default",
+      "--url",
+      relay.url,
+      "--token-env",
+      "MATRIX_RELAY_TOKEN",
+      "--project",
+      "matrix",
+    );
+
+    const registered = invoke(
+      client,
+      home,
+      token,
+      "remote",
+      "agent",
+      "register",
+      "--runtime",
+      "auto",
+      "--handle",
+      "python-auto-typescript-relay",
+    ) as Record<string, unknown>;
+    expect(registered).toMatchObject({runtime: "custom"});
+
+    await relay.stop();
+    const database = new Database(relay.databasePath, {readonly: true});
+    expect(
+      database
+        .prepare("SELECT runtime FROM agents WHERE project_id = ? AND agent_id = ?")
+        .get("matrix", registered["agent_id"]),
+    ).toEqual({runtime: "custom"});
+    database.close();
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
   const combinations = [
     ["python", "python"],
     ["python", "typescript"],
@@ -353,7 +406,7 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
         "agent",
         "register",
         "--runtime",
-        clientLabel === "python" ? "claude-code" : "codex",
+        clientLabel === "python" ? "claude-code" : "auto",
         "--workspace",
         `/private/${clientLabel}-${relayLabel}/platform-api`,
         "--device-name",
@@ -364,6 +417,7 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
       expect(registered).toMatchObject({
         project_id: "matrix",
         handle: `sergio-${clientLabel}-${relayLabel}`,
+        runtime: clientLabel === "python" ? "claude-code" : "codex",
         user_name: "Sergio",
         workspace: "platform-api",
         workspace_path_redacted: true,
@@ -377,7 +431,7 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
         "agent",
         "register",
         "--runtime",
-        clientLabel === "python" ? "claude-code" : "codex",
+        clientLabel === "python" ? "claude-code" : "auto",
         "--handle",
         `${clientLabel}-${relayLabel}-reader`,
       ) as Record<string, unknown>;

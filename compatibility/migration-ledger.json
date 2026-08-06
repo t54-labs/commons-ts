@@ -19,9 +19,9 @@
     },
     {
       "source": "commons/cli.py",
-      "owners": ["packages/agent-commons/src/cli"],
+      "owners": ["packages/agent-commons/src/cli", "packages/agent-commons/src/runtime"],
       "milestones": ["M6"],
-      "evidence": ["complete CLI manifest", "argv/output/exit differential suite", "exact npm tarball E2E"],
+      "evidence": ["complete CLI manifest", "argv/output/exit differential suite", "explicit and adapter-provided runtime identity", "exact npm tarball E2E"],
       "status": "pending"
     },
     {
@@ -78,16 +78,16 @@
     },
     {
       "source": "commons/relay.py",
-      "owners": ["packages/agent-commons/src/storage", "packages/agent-commons/src/core", "packages/agent-commons/src/relay"],
+      "owners": ["packages/agent-commons/src/storage", "packages/agent-commons/src/core", "packages/agent-commons/src/relay", "packages/agent-commons/src/runtime"],
       "milestones": ["M4", "M7"],
-      "evidence": ["Relay schema migration matrix", "four-way protocol E2E", "Console API and SSE E2E"],
+      "evidence": ["Relay schema migration matrix", "no-literal-auto registration storage", "four-way protocol E2E", "Console API and SSE E2E"],
       "status": "pending"
     },
     {
       "source": "commons/remote.py",
-      "owners": ["packages/agent-commons/src/client"],
-      "milestones": ["M7"],
-      "evidence": ["Python Relay cross-client E2E", "pagination completeness", "proxy and timeout tests"],
+      "owners": ["packages/agent-commons/src/client", "packages/agent-commons/src/runtime"],
+      "milestones": ["M6", "M7"],
+      "evidence": ["registration runtime normalization", "Python Relay cross-client E2E", "pagination completeness", "proxy and timeout tests"],
       "status": "pending"
     },
     {

@@ -131,6 +131,28 @@ describe("Relay Agent identity and presence", () => {
     store.close();
   });
 
+  it("never persists a literal automatic runtime from direct Relay input", () => {
+    const root = makeTemporaryDirectory();
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      makeId: (prefix) => `${prefix}_1111111111111111`,
+      randomIndex: () => 0,
+    });
+
+    expect(
+      store.registerAgent({
+        project_id: "fixture",
+        runtime: "auto",
+        user_name: "Sergio",
+        handle: "sergio-fallback",
+      }),
+    ).toMatchObject({runtime: "custom"});
+    expect(store.listAgents("fixture")).toEqual([
+      expect.objectContaining({runtime: "custom"}),
+    ]);
+    store.close();
+  });
+
   it("returns suggestions for a conflicting handle and rejects an owner change", () => {
     const root = makeTemporaryDirectory();
     let id = 0;

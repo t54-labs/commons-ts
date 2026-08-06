@@ -37,6 +37,7 @@ describe("remote Agent CLI over real Relay HTTP", () => {
     const address = await server.listen({host: "127.0.0.1", port: 0});
     const environment = {
       COMMONS_HOME: home,
+      COMMONS_AGENT_RUNTIME: "cline",
       TEAM_RELAY_TOKEN: "fixture-secret",
       TEAM_CONSOLE_TOKEN: "console-fixture-secret",
       HTTP_PROXY: "not-a-url",
@@ -121,12 +122,32 @@ describe("remote Agent CLI over real Relay HTTP", () => {
       workspace: "platform-api",
       workspace_path_redacted: true,
     });
+    const automaticRegistration = await invoke(
+      "remote",
+      "agent",
+      "register",
+      "--runtime",
+      "auto",
+      "--handle",
+      "automatic",
+      "--name",
+      "Automatic worker",
+      "--json",
+    );
+    expect(automaticRegistration.exitCode).toBe(0);
+    expect(JSON.parse(automaticRegistration.stdout)).toMatchObject({
+      runtime: "cline",
+      handle: "sergio-automatic",
+    });
 
     const listed = await invoke("remote", "agent", "list", "--json");
     expect(listed.exitCode).toBe(0);
-    expect(JSON.parse(listed.stdout)).toEqual([
-      expect.objectContaining({agent_id: agent["agent_id"], handle: "sergio-api"}),
-    ]);
+    expect(JSON.parse(listed.stdout)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({agent_id: agent["agent_id"], handle: "sergio-api"}),
+        expect.objectContaining({handle: "sergio-automatic", runtime: "cline"}),
+      ]),
+    );
     const heartbeat = await invoke(
       "remote",
       "agent",

@@ -32,6 +32,7 @@ import {
   posixShellJoin,
   relayLeaseTtlSeconds,
 } from "../core/index.js";
+import {normalizeRegisteredRuntime} from "../runtime/index.js";
 import {parseRelayEventStream} from "./sse.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -633,6 +634,11 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
       }
     }
     const url = requestUrl(remote, requestOptions.path, query);
+    const pathname = url.pathname.replace(/\/+$/u, "");
+    if (method === "POST" && pathname.endsWith("/v1/agents/register")) {
+      payload ??= {};
+      payload["runtime"] = normalizeRegisteredRuntime(payload["runtime"]);
+    }
     if (requestOptions.requireAuth ?? true) {
       headers["Authorization"] = `Bearer ${options.config.tokenFor(remote)}`;
     }
@@ -750,11 +756,15 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     payload: Record<string, unknown>,
     project?: string,
   ): Promise<Record<string, unknown>> {
+    const registration = {
+      ...payload,
+      runtime: normalizeRegisteredRuntime(payload["runtime"]),
+    };
     const response = await request<unknown>({
       method: "POST",
       path: "/v1/agents/register",
       project: resolveProject(project),
-      payload,
+      payload: registration,
       retry: false,
     });
     if (!isRecord(response)) {

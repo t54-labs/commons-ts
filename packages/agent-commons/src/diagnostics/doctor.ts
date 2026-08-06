@@ -28,6 +28,7 @@ import type {
 } from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
 import {redactSecrets} from "../core/index.js";
+import {inspectRuntimeAdapterHint} from "../runtime/index.js";
 import {
   LOCAL_EXTENSION_SCHEMA_COLUMNS,
   LOCAL_EXTENSION_SCHEMA_VERSION,
@@ -218,6 +219,7 @@ export interface DoctorRuntimeAdapterReport {
   configured: false;
   installed: false;
   identity_hint: boolean;
+  identity_status: "available" | "invalid" | "not_provided";
   identity_source: "COMMONS_AGENT_RUNTIME" | null;
   runtime: string;
   status: "not_implemented";
@@ -1374,21 +1376,37 @@ function userReport(options: DoctorOptions, issues: IssueCollector): DoctorUserR
   }
 }
 
-function runtimeAdapters(environment: CommonsEnvironment): DoctorRuntimeAdaptersReport {
-  const selected = (environment["COMMONS_AGENT_RUNTIME"] ?? "").trim().toLowerCase();
-  const adapter = (runtime: string, aliases: readonly string[]): DoctorRuntimeAdapterReport => ({
-    configured: false,
-    installed: false,
-    identity_hint: aliases.includes(selected),
-    identity_source: aliases.includes(selected) ? "COMMONS_AGENT_RUNTIME" : null,
-    runtime,
-    status: "not_implemented",
-    enforcement: "skill-only",
-  });
+function runtimeAdapters(
+  environment: CommonsEnvironment,
+  issues: IssueCollector,
+): DoctorRuntimeAdaptersReport {
+  const hint = inspectRuntimeAdapterHint(environment);
+  if (hint.provided && !hint.valid) {
+    issues.warnings.push(
+      "COMMONS_AGENT_RUNTIME is not a supported adapter identity; automatic registration will use custom",
+    );
+  }
+  const adapter = (runtime: string): DoctorRuntimeAdapterReport => {
+    const selected = hint.runtime === runtime;
+    return {
+      configured: false,
+      installed: false,
+      identity_hint: selected,
+      identity_status: selected
+        ? "available"
+        : hint.provided && !hint.valid
+          ? "invalid"
+          : "not_provided",
+      identity_source: selected ? hint.source : null,
+      runtime,
+      status: "not_implemented",
+      enforcement: "skill-only",
+    };
+  };
   return {
-    codex: adapter("codex", ["codex"]),
-    claude: adapter("claude-code", ["claude", "claude-code"]),
-    cline: adapter("cline", ["cline"]),
+    codex: adapter("codex"),
+    claude: adapter("claude-code"),
+    cline: adapter("cline"),
   };
 }
 
@@ -1465,7 +1483,7 @@ export async function diagnoseCommons(options: DoctorOptions): Promise<DoctorRep
     remotes: remote.report,
     skills: skillReport(options, scope.workspace, environment, issues),
     runtimes,
-    runtime_adapters: runtimeAdapters(environment),
+    runtime_adapters: runtimeAdapters(environment, issues),
     connectivity: await connectivityReport(options, scope, remote.selected, issues),
     counts: database.counts,
     errors: issues.errors,

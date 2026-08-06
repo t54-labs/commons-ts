@@ -16,12 +16,20 @@ function makeTemporaryDirectory(): string {
   return directory;
 }
 
-function invoke(home: string, ...argv: string[]): {status: number | null; stdout: string; stderr: string} {
+function invokeWithEnvironment(
+  home: string,
+  environment: Record<string, string>,
+  ...argv: string[]
+): {status: number | null; stdout: string; stderr: string} {
   const result = spawnSync(process.execPath, [cli, ...argv], {
     encoding: "utf8",
-    env: {...process.env, COMMONS_HOME: home},
+    env: {...process.env, COMMONS_HOME: home, ...environment},
   });
   return {status: result.status, stdout: result.stdout, stderr: result.stderr};
+}
+
+function invoke(home: string, ...argv: string[]): {status: number | null; stdout: string; stderr: string} {
+  return invokeWithEnvironment(home, {COMMONS_AGENT_RUNTIME: ""}, ...argv);
 }
 
 afterEach(() => {
@@ -117,5 +125,57 @@ describe("compiled local Agent CLI", () => {
       error_source: "commons-cli",
     });
     expect(existsSync(join(root, "home", "state", "commons.db"))).toBe(false);
+  });
+
+  it("resolves automatic runtime identity from an explicit adapter hint", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "home");
+    const workspace = join(root, "fixture-project");
+    await mkdir(workspace, {recursive: true});
+    expect(invoke(home, "user", "set", "--name", "Sergio", "--json").status).toBe(0);
+
+    const hinted = invokeWithEnvironment(
+      home,
+      {COMMONS_AGENT_RUNTIME: "claude"},
+      "agent",
+      "register",
+      "--runtime",
+      "auto",
+      "--workspace",
+      workspace,
+      "--name",
+      "hinted",
+      "--json",
+    );
+    const fallback = invoke(
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "auto",
+      "--workspace",
+      workspace,
+      "--name",
+      "fallback",
+      "--json",
+    );
+    const explicit = invokeWithEnvironment(
+      home,
+      {COMMONS_AGENT_RUNTIME: "codex"},
+      "agent",
+      "register",
+      "--runtime",
+      "cline",
+      "--workspace",
+      workspace,
+      "--name",
+      "explicit",
+      "--json",
+    );
+
+    expect(JSON.parse(hinted.stdout)).toMatchObject({runtime: "claude-code"});
+    expect(JSON.parse(fallback.stdout)).toMatchObject({runtime: "custom"});
+    expect(JSON.parse(explicit.stdout)).toMatchObject({runtime: "cline"});
+    expect(invoke(home, "agent", "list", "--json").stdout).not.toContain('"auto"');
   });
 });

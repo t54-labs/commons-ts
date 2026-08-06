@@ -18,6 +18,7 @@ import type {
 import {CommonsError, PolicyDenied, RemotePolicyDenied} from "../contracts/index.js";
 import {createLocalCoordinator} from "../local/index.js";
 import type {LocalCoordinator} from "../local/index.js";
+import {resolveRuntimeIdentity} from "../runtime/index.js";
 import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
@@ -314,7 +315,11 @@ function positionalArgument(
   return value;
 }
 
-function executeAgent(argv: readonly string[], dependencies: CliDependencies): CommandResult {
+function executeAgent(
+  argv: readonly string[],
+  dependencies: CliDependencies,
+  environment: CommonsEnvironment,
+): CommandResult {
   const usage = commandUsage(["agent"], "{register,heartbeat,list,status,show,unregister} ...");
   const {command, rest} = requiredCommand(
     argv,
@@ -346,9 +351,10 @@ function executeAgent(argv: readonly string[], dependencies: CliDependencies): C
         ),
       );
       dependencies.identity.require();
+      const runtime = resolveRuntimeIdentity(options["runtime"], environment).runtime;
       return withCoordinator((coordinator) => ({
         value: coordinator.registerAgent({
-          runtime: options["runtime"] ?? "custom",
+          runtime,
           ...(options["workspace"] === undefined ? {} : {workspace: options["workspace"]}),
           ...(options["name"] === undefined ? {} : {name: options["name"]}),
           ...(options["task"] === undefined ? {} : {task: options["task"]}),
@@ -488,7 +494,7 @@ async function execute(
   }
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);
-  if (command === "agent") return executeAgent(rest, dependencies);
+  if (command === "agent") return executeAgent(rest, dependencies, environment);
   if (
     command === "inbox" ||
     command === "artifact" ||

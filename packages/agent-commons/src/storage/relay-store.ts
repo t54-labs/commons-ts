@@ -33,6 +33,7 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
+import {normalizeRegisteredRuntime} from "../runtime/index.js";
 import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
 import {relayPresence} from "./relay-presence.js";
@@ -575,7 +576,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   const registerAgent = database.transaction((payload: RelayAgentPayload): RelayAgentRecord => {
     const projectId = required(payload, "project_id");
     const agentId = payload["agent_id"] ? String(payload["agent_id"]) : makeId("agent");
-    const runtime = payload["runtime"] ? String(payload["runtime"]) : "custom";
+    const runtime = normalizeRegisteredRuntime(payload["runtime"]);
     const requestedHandle = normalizeRelayHandle(payload["handle"]);
     const requestedCode = normalizeContactCode(payload["contact_code"]);
     const timestamp = utcTimestamp(now);

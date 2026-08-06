@@ -1,6 +1,7 @@
 import {homedir, hostname} from "node:os";
 import {basename, isAbsolute, join} from "node:path";
 import {qualifyHandle, qualifyName} from "../core/index.js";
+import {resolveRuntimeIdentity} from "../runtime/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
 import {executeRemoteInboxAlias, executeRemoteMessageCommand} from "./remote-message-command.js";
 import {executeRemoteLeaseCommand} from "./remote-lease-command.js";
@@ -68,7 +69,10 @@ async function executeAgent(
     const project = option(options, "project") ?? scopedProject(context, remote);
     const profile = context.identity.require();
     const agentId = option(options, "agent");
-    const runtime = option(options, "runtime") ?? "custom";
+    const runtime = resolveRuntimeIdentity(
+      option(options, "runtime"),
+      context.environment,
+    ).runtime;
     const workspace = workspaceValue(
       option(options, "workspace"),
       option(options, "share-workspace-path") === "true",

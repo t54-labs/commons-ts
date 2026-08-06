@@ -28,6 +28,17 @@ and home:
 npm run test:package:skill --workspace agent-commons
 ```
 
+## Runtime identity
+
+Registration preserves an explicit non-`auto` `--runtime`. Compatibility
+invocations that omit the value or pass `auto` use the adapter-provided
+`COMMONS_AGENT_RUNTIME` only when it names Codex, Claude Code, or Cline;
+otherwise they register as `custom`. Commons never guesses from process names,
+paths, Git metadata, or unrelated environment variables. Adapter-hint aliases
+are canonicalized, while explicit runtime values remain unchanged for
+compatibility. `doctor` reports identity availability separately from
+runtime-adapter installation and lifecycle configuration.
+
 ## Deep modules
 
 | Module | Owns | Must not own |
