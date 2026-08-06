@@ -427,7 +427,8 @@ The protocol ledger must cover:
 The ledger must cover both schemas, including:
 
 - local: `schema_meta`, `agents`, `tasks`, `plans`, `message_threads`,
-  `messages`, `resources`, `resource_aliases`, `leases`, `operations`,
+  `messages`, additive `message_policies`, `message_audience`, and
+  `message_receipts`, `resources`, `resource_aliases`, `leases`, `operations`,
   `artifacts`, `audit_events`, `event_outbox`, and `client_requests`;
 - Relay: `relay_meta`, `projects`, `agents`, `messages`, `message_audience`,
   `message_receipts`, `resources`, `leases`, `audit_events`, `tasks`, and
