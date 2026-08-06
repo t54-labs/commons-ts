@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {CommonsError} from "../contracts/index.js";
-import {CliUsageError, parseOptions} from "./argv.js";
+import {CliUsageError, parseIntegerOption, parseOptions} from "./argv.js";
 import {
   remoteCommand,
   remoteOption,
@@ -45,18 +45,6 @@ function bodyValue(body: string | undefined, file: string | undefined): string {
   throw new CommonsError("message body requires a positional body or --file");
 }
 
-function integerOption(value: string | undefined, name: string, usage: string): number {
-  const raw = value ?? "50";
-  if (!/^[+-]?\d+$/u.test(raw.trim())) {
-    throw new CliUsageError(`argument --${name}: invalid int value: '${raw}'`, usage);
-  }
-  const result = Number(raw);
-  if (!Number.isSafeInteger(result)) {
-    throw new CliUsageError(`argument --${name}: invalid int value: '${raw}'`, usage);
-  }
-  return result;
-}
-
 async function executeInbox(
   argv: readonly string[],
   context: RemoteCommandContext,
@@ -88,7 +76,12 @@ async function executeInbox(
       remoteOption(options, "agent") ?? "",
       {
         unreadOnly: remoteOption(options, "unread-only") === "true",
-        limit: integerOption(remoteOption(options, "limit"), "limit", commandUsage),
+        limit: parseIntegerOption(
+          remoteOption(options, "limit"),
+          "--limit",
+          commandUsage,
+          50,
+        ),
         ...(cursor === undefined ? {} : {cursor}),
         ...(beforeMessageId === undefined ? {} : {beforeMessageId}),
       },

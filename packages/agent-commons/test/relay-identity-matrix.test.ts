@@ -185,7 +185,7 @@ afterEach(async () => {
 
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
-matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperability", () => {
+matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => {
   it("uses the frozen Python 0.4.0 oracle", () => {
     const oracle = runtime("python");
     const result = spawnSync(oracle.command, [...oracle.prefix, "version", "--json"], {
@@ -404,7 +404,7 @@ matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperabilit
         ),
       ).toMatchObject({agent_id: agentId, status: "busy", active: true});
 
-      if (clientLabel === "python") {
+      {
         const resourceId = `git-branch:matrix/${clientLabel}-${relayLabel}`;
         const lease = invoke(
           client,

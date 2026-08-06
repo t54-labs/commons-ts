@@ -11,8 +11,23 @@ integration contracts before the Python implementation can be retired.
 
 ## Current status
 
-The repository is in the architecture and migration-planning phase. Product
-implementation has not started.
+The repository is in active prerelease implementation. It is not yet a
+drop-in replacement for Python `agent-commons` and must not be used for a
+production cutover.
+
+The completed vertical slices currently include:
+
+- Node 24/npm workspace, configuration, identity, scope, SQLite, and local
+  Agent foundations;
+- Relay Agent identity, durable messaging, durable SSE subscriptions, and
+  atomic fenced leases;
+- remote CLI commands for configuration/status, Agents, messages/inbox, and
+  lease acquire/list/renew/release; and
+- real Python 0.4/TypeScript client and Relay process compatibility tests for
+  the implemented protocol surface.
+
+Tasks, the remaining local coordination surface, runtime adapters, Console,
+packaging, operational hardening, and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

@@ -3,6 +3,7 @@ import {basename, isAbsolute, join} from "node:path";
 import {qualifyHandle, qualifyName} from "../core/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
 import {executeRemoteInboxAlias, executeRemoteMessageCommand} from "./remote-message-command.js";
+import {executeRemoteLeaseCommand} from "./remote-lease-command.js";
 import {
   remoteCommand as command,
   remoteOption as option,
@@ -144,10 +145,10 @@ export async function executeRemoteCommand(
   argv: readonly string[],
   context: RemoteCommandContext,
 ): Promise<RemoteCommandResult> {
-  const commandUsage = usage(["remote"], "{add,status,agent,msg,inbox} ...");
+  const commandUsage = usage(["remote"], "{add,status,agent,msg,inbox,lease} ...");
   const selected = command(
     argv,
-    ["add", "status", "agent", "msg", "inbox"],
+    ["add", "status", "agent", "msg", "inbox", "lease"],
     "remote_cmd",
     commandUsage,
   );
@@ -209,5 +210,6 @@ export async function executeRemoteCommand(
   }
   if (selected.command === "msg") return executeRemoteMessageCommand(selected.rest, context);
   if (selected.command === "inbox") return executeRemoteInboxAlias(selected.rest, context);
+  if (selected.command === "lease") return executeRemoteLeaseCommand(selected.rest, context);
   return executeAgent(selected.rest, context);
 }

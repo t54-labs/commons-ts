@@ -1,8 +1,9 @@
 # agent-commons
 
-This workspace is the only published runtime package in Commons TypeScript. It
-will contain the CLI, daemon, Relay, local coordination engine, storage,
-runtime adapters, built-in E2E runner, and canonical Skill.
+This workspace is the only publishable runtime package in Commons TypeScript.
+It owns the CLI, Relay, storage, and implemented coordination slices, and will
+also contain the completed daemon, local coordination engine, runtime adapters,
+built-in E2E runner, and canonical Skill before general availability.
 
 ## Deep modules
 
@@ -27,4 +28,3 @@ package export requires an ADR.
 The TypeScript rewrite uses prerelease versions until compatibility, packaging,
 runtime, and real Relay E2E gates pass. The version does not claim parity with
 the Python `0.4.x` line before the compatibility report closes.
-

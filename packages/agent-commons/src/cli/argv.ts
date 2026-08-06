@@ -39,6 +39,23 @@ export function normalizeArgv(raw: readonly string[]): NormalizedArgv {
   return {argv, jsonRequested};
 }
 
+export function parseIntegerOption(
+  value: string | undefined,
+  name: string,
+  usage: string,
+  defaultValue?: number,
+): number {
+  const raw = value ?? (defaultValue === undefined ? "" : String(defaultValue));
+  if (!/^[+-]?\d+$/u.test(raw.trim())) {
+    throw new CliUsageError(`argument ${name}: invalid int value: '${raw}'`, usage);
+  }
+  const result = Number(raw);
+  if (!Number.isSafeInteger(result)) {
+    throw new CliUsageError(`argument ${name}: invalid int value: '${raw}'`, usage);
+  }
+  return result;
+}
+
 export function parseOptions(
   argv: readonly string[],
   definitions: readonly OptionDefinition[],

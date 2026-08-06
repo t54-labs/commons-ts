@@ -80,12 +80,15 @@ The initial identity client proves through real loopback sockets:
 - fail-closed validation of malformed lease responses and shell-safe conflict
   guidance rewritten with the actual remote and Project; and
 - the TypeScript Relay client completing the fenced lease lifecycle against a
-  real frozen Python 0.4.0 Relay process.
+  real frozen Python 0.4.0 Relay process; and
+- Python 0.4 and TypeScript CLI processes each completing acquire, list, renew,
+  and release against both Python 0.4 and TypeScript Relay processes.
 
 The tests live in `packages/agent-commons/test/remote-client.test.ts`,
 `packages/agent-commons/test/remote-lease-client.test.ts`,
 `packages/agent-commons/test/relay-lease-http.test.ts`, and
-`packages/agent-commons/test/relay-identity-matrix.test.ts`.
+`packages/agent-commons/test/relay-identity-matrix.test.ts`, with CLI behavior
+covered by `packages/agent-commons/test/cli-remote-lease.test.ts`.
 
 ## Remaining acceptance gates
 
