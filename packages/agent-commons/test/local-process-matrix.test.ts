@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -22,6 +22,7 @@ interface Invocation {
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
+const PROCESS_MATRIX_TIMEOUT_MS = 15_000;
 const temporaryDirectories: string[] = [];
 
 function makeTemporaryDirectory(): string {
@@ -191,6 +192,70 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     expect(invokeJson<unknown[]>(python, home, "task", "list")).toEqual([
       expect.objectContaining({task_id: taskId, status: "cancelled"}),
     ]);
+
+    const planV1Path = join(home, "plan-v1.md");
+    const planV2Path = join(home, "plan-v2.md");
+    const planV3Path = join(home, "plan-v3.md");
+    writeFileSync(planV1Path, "alpha\nbeta\ngamma\n", "utf8");
+    writeFileSync(planV2Path, "alpha\nbeta changed\ngamma\n", "utf8");
+    writeFileSync(planV3Path, "tail without newline", "utf8");
+    const planV1 = invokeJson(
+      python,
+      home,
+      "plan",
+      "publish",
+      "--task",
+      taskId,
+      "--summary",
+      "First",
+      "--file",
+      planV1Path,
+      "--agent",
+      pythonAgentId,
+    );
+    const planV2 = invokeJson(
+      typescript,
+      home,
+      "plan",
+      "publish",
+      "--task",
+      taskId,
+      "--summary",
+      "Second",
+      "--file",
+      planV2Path,
+      "--agent",
+      typescriptAgentId,
+    );
+    expect(planV1).toMatchObject({task_id: taskId, version: 1});
+    expect(planV2).toMatchObject({task_id: taskId, version: 2});
+    expect(invokeJson<unknown[]>(python, home, "plan", "show", "--task", taskId)).toEqual([
+      expect.objectContaining({plan_id: planV1["plan_id"], version: 1}),
+      expect.objectContaining({plan_id: planV2["plan_id"], version: 2}),
+    ]);
+    expect(
+      invokeJson(typescript, home, "plan", "diff", "--task", taskId, "--from", "1", "--to", "2"),
+    ).toEqual(
+      invokeJson(python, home, "plan", "diff", "--task", taskId, "--from", "1", "--to", "2"),
+    );
+    const planV3 = invokeJson(
+      typescript,
+      home,
+      "plan",
+      "publish",
+      "--task",
+      taskId,
+      "--file",
+      planV3Path,
+      "--agent",
+      typescriptAgentId,
+    );
+    expect(planV3).toMatchObject({task_id: taskId, version: 3});
+    expect(
+      invokeJson(typescript, home, "plan", "diff", "--task", taskId, "--from", "2", "--to", "3"),
+    ).toEqual(
+      invokeJson(python, home, "plan", "diff", "--task", taskId, "--from", "2", "--to", "3"),
+    );
 
     expect(
       invokeJson(python, home, "resource", "alias", "add", "staging", "env:matrix/staging"),
@@ -369,6 +434,9 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       status: "cancelled",
       owner_agent_id: typescriptAgentId,
     });
+    expect(
+      JSON.parse(readFileSync(join(paths.board, "plans", `${String(planV3["plan_id"])}.json`), "utf8")),
+    ).toMatchObject({task_id: taskId, version: 3, created_by: typescriptAgentId});
     const auditTypes = readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8")
       .trim()
       .split("\n")
@@ -378,6 +446,7 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
         "resource.alias_added",
         "task.created",
         "task.updated",
+        "plan.published",
         "lease.granted",
         "lease.denied",
         "lease.renewed",
@@ -399,6 +468,15 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     });
     expect(
       database
+        .prepare("SELECT version, created_by FROM plans WHERE task_id = ? ORDER BY version")
+        .all(taskId),
+    ).toEqual([
+      {version: 1, created_by: pythonAgentId},
+      {version: 2, created_by: typescriptAgentId},
+      {version: 3, created_by: typescriptAgentId},
+    ]);
+    expect(
+      database
         .prepare("SELECT alias, canonical_id FROM resource_aliases ORDER BY alias")
         .all(),
     ).toEqual([{alias: "staging", canonical_id: "env:matrix/staging"}]);
@@ -411,5 +489,5 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       {fencing_epoch: 2, state: "force_released"},
     ]);
     database.close();
-  });
+  }, PROCESS_MATRIX_TIMEOUT_MS);
 });
