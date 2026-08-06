@@ -150,6 +150,18 @@ export interface LocalCoordinator {
   readMessageArchive(messageId: string): LocalMessageArchive;
   replyMessage(messageId: string, body: string, senderAgentId?: string | null): LocalMessageSendResult;
   ackMessage(messageId: string, agentId?: string | null): LocalMessageAckResult;
+  publishContext(
+    taskId: string,
+    summary: string,
+    senderAgentId?: string | null,
+  ): LocalMessageSendResult;
+  requestContext(
+    recipientAgentId: string,
+    taskId: string | null,
+    reason: string,
+    senderAgentId?: string | null,
+  ): LocalMessageSendResult;
+  showContext(taskId?: string | null): LocalMessageRecord[];
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -229,6 +241,16 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     for (const audit of mutation.audits) options.board.publishAuditEvent({...audit});
     if (mutation.message) options.board.publishMessage({...mutation.message});
     options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function sendCoordinatedMessage(input: LocalMessageSendInput): LocalMessageSendResult {
+    const mutation = options.store.sendMessage(input);
+    publishMessageMutation(mutation);
+    return {
+      message_id: mutation.message.message_id,
+      thread_id: mutation.message.thread_id,
+      redacted: mutation.redacted,
+    };
   }
 
   function publishCoordination(
@@ -341,15 +363,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     showPlans: (taskId) => options.store.showPlans(taskId),
     diffPlans: (taskId, fromVersion, toVersion) =>
       options.store.diffPlans(taskId, fromVersion, toVersion),
-    sendMessage: (input) => {
-      const mutation = options.store.sendMessage(input);
-      publishMessageMutation(mutation);
-      return {
-        message_id: mutation.message.message_id,
-        thread_id: mutation.message.thread_id,
-        redacted: mutation.redacted,
-      };
-    },
+    sendMessage: sendCoordinatedMessage,
     listMessages: (agentId = null) => options.store.listMessages(agentId),
     fetchInbox: (agentId = null, inboxOptions = {}) =>
       options.store.fetchInbox(agentId, inboxOptions),
@@ -385,6 +399,29 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
           }
         : {ok: true, message_id: messageId};
     },
+    publishContext: (taskId, summary, senderAgentId = null) =>
+      sendCoordinatedMessage({
+        body: summary,
+        senderAgentId,
+        recipientAgentId: null,
+        taskId,
+        messageType: "context",
+      }),
+    requestContext: (recipientAgentId, taskId, reason, senderAgentId = null) =>
+      sendCoordinatedMessage({
+        body: `Context request: ${reason}`,
+        senderAgentId,
+        recipientAgentId,
+        taskId,
+        messageType: "context-request",
+      }),
+    showContext: (taskId = null) =>
+      options.store
+        .listMessages()
+        .filter(
+          (message) =>
+            message.message_type === "context" && (taskId === null || message.task_id === taskId),
+        ),
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

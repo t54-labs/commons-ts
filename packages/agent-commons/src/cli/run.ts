@@ -23,6 +23,7 @@ import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js"
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalInboxCommand, executeLocalMessageCommand} from "./local-message-command.js";
+import {executeLocalContextCommand} from "./local-context-command.js";
 import {executeLocalPlanCommand} from "./local-plan-command.js";
 import {executeLocalResourceCommand} from "./local-resource-command.js";
 import {executeLocalTaskCommand} from "./local-task-command.js";
@@ -339,6 +340,7 @@ async function execute(
   if (command === "agent") return executeAgent(rest, dependencies);
   if (
     command === "inbox" ||
+    command === "context" ||
     command === "lease" ||
     command === "msg" ||
     command === "plan" ||
@@ -348,6 +350,7 @@ async function execute(
     const session = dependencies.local();
     try {
       if (command === "inbox") return executeLocalInboxCommand(rest, session.coordinator);
+      if (command === "context") return executeLocalContextCommand(rest, session.coordinator);
       if (command === "lease") return executeLocalLeaseCommand(rest, session.coordinator);
       if (command === "msg") return executeLocalMessageCommand(rest, session.coordinator);
       if (command === "plan") return executeLocalPlanCommand(rest, session.coordinator);

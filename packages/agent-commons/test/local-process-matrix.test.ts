@@ -705,4 +705,119 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     ).toBe(3);
     database.close();
   }, PROCESS_MATRIX_TIMEOUT_MS);
+
+  it("round-trips task context through alternating Python and TypeScript processes", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    const summaryPath = join(home, "typescript-context.md");
+    writeFileSync(summaryPath, "TypeScript password=matrix-context", "utf8");
+
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const pythonAgent = invokeJson(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "claude-code",
+      "--name",
+      "python-context",
+    );
+    const typescriptAgent = invokeJson(
+      typescript,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "codex",
+      "--name",
+      "typescript-context",
+    );
+    const pythonAgentId = String(pythonAgent["agent_id"]);
+    const typescriptAgentId = String(typescriptAgent["agent_id"]);
+    const task = invokeJson(
+      python,
+      home,
+      "task",
+      "create",
+      "Exchange context across runtimes",
+      "--owner",
+      pythonAgentId,
+    );
+    const taskId = String(task["task_id"]);
+
+    const pythonContext = invokeJson(
+      python,
+      home,
+      "context",
+      "publish",
+      "--task",
+      taskId,
+      "--summary",
+      "Python token=context-secret",
+      "--agent",
+      pythonAgentId,
+    );
+    expect(invokeJson<unknown[]>(typescript, home, "context", "show", "--task", taskId)).toEqual([
+      expect.objectContaining({
+        message_id: pythonContext["message_id"],
+        body: "Python token=[REDACTED]",
+      }),
+    ]);
+
+    const typescriptContext = invokeJson(
+      typescript,
+      home,
+      "context",
+      "publish",
+      "--task",
+      taskId,
+      "--summary-file",
+      summaryPath,
+      "--agent",
+      typescriptAgentId,
+    );
+    expect(invokeJson<unknown[]>(python, home, "context", "show", "--task", taskId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message_id: typescriptContext["message_id"],
+          body: "TypeScript password=[REDACTED]",
+        }),
+        expect.objectContaining({message_id: pythonContext["message_id"]}),
+      ]),
+    );
+
+    const request = invokeJson(
+      typescript,
+      home,
+      "context",
+      "request",
+      `@${pythonAgentId}`,
+      "--task",
+      taskId,
+      "--reason",
+      "Review token=request-secret",
+      "--sender",
+      typescriptAgentId,
+    );
+    expect(invokeJson<unknown[]>(python, home, "inbox", "--agent", pythonAgentId)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message_id: request["message_id"],
+          message_type: "context-request",
+          body: "Context request: Review token=[REDACTED]",
+        }),
+      ]),
+    );
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(paths.board, "inbox", pythonAgentId, `${String(request["message_id"])}.json`),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({message_type: "context-request", task_id: taskId});
+  }, PROCESS_MATRIX_TIMEOUT_MS);
 });
