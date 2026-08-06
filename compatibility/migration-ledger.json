@@ -113,7 +113,12 @@
       "owners": ["packages/agent-commons/skill", "packages/agent-commons/src/cli"],
       "milestones": ["M6", "M11"],
       "evidence": ["npm files manifest", "packaged and installed Skill hash match"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "one npm-native canonical Skill plus an honest Cline bootstrap rule",
+        "Codex, Claude Code, and Cline user/project installation with legacy and competing-path detection",
+        "repository-owned exact npm tarball isolated global install with packaged Skill and Cline rule hash verification"
+      ]
     },
     {
       "source": "commons/test_runner.py",

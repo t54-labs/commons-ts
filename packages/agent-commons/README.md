@@ -3,7 +3,30 @@
 This workspace is the only publishable runtime package in Commons TypeScript.
 It owns the CLI, Relay, storage, and implemented coordination slices, and will
 also contain the completed daemon, local coordination engine, runtime adapters,
-built-in E2E runner, and canonical Skill before general availability.
+and built-in E2E runner before general availability. The package already ships
+the canonical Skill for Codex, Claude Code, and Cline.
+
+## Skill installation
+
+After installing the package, install the same canonical Skill for every
+supported runtime:
+
+```bash
+npm install --global agent-commons
+commons install-skill --target all --scope user
+commons doctor --json
+```
+
+Use `--scope project --project-dir <path>` for repository-owned instructions.
+Skill installation does not initialize the local Board or SQLite database, and
+it reports legacy or competing copies without deleting them.
+
+Contributors can verify the exact packed artifact in an isolated global prefix
+and home:
+
+```bash
+npm run test:package:skill --workspace agent-commons
+```
 
 ## Deep modules
 

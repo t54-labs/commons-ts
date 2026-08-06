@@ -34,3 +34,11 @@ export type {
   EventCursorStore,
   EventCursorStoreOptions,
 } from "./event-cursor-store.js";
+export {clineBootstrapRulePath, skillInstallationLayout} from "./skill-layout.js";
+export type {
+  SkillAlternativeKind,
+  SkillInstallationLayout,
+  SkillInstallScope,
+  SkillLayoutRoots,
+  SkillRuntime,
+} from "./skill-layout.js";

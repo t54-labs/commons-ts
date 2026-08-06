@@ -25,5 +25,6 @@ export type {
   DoctorSkillLocation,
   DoctorSkillRuntimeReport,
   DoctorSkillsReport,
+  DoctorClineRuleReport,
   DoctorUserReport,
 } from "./doctor.js";

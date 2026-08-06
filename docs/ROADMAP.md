@@ -859,10 +859,15 @@ Python 0.4 Relay processes; it deliberately uses shared lease evidence rather
 than inventing a protocol-incompatible operation object, and records durable
 command-free outcome messages. Guarded children receive stable fencing
 metadata, while the stronger pre-instruction operating-system resume gate
-remains owned by M8. Diagnostics,
-Skill/runtime installation, complete differential CLI coverage, and package-
-install gates remain open. Durable remote subscription supervision is still
-owned by M7.3-M7.4 and is not implied by guarded-operation reconciliation.
+remains owned by M8. M6.8 diagnostics and M6.9 canonical Skill packaging are
+implemented: the npm-native Skill installs byte-identically for Codex, Claude
+Code, and Cline at user or project scope, includes the Cline bootstrap rule,
+reports duplicate and legacy paths, and passes an isolated exact-tarball install
+and Doctor hash verification through a repository-owned packaging test. Runtime
+auto-detection, built-in E2E, complete
+differential CLI coverage, and the full package-install matrix remain open.
+Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
+implied by guarded-operation reconciliation.
 
 ### Milestone 7 - Remote client, durable subscription, and Relay service
 

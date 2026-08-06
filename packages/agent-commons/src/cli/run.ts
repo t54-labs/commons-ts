@@ -25,6 +25,7 @@ import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalAuditCommand} from "./local-audit-command.js";
 import {executeDoctorCommand} from "./doctor-command.js";
+import {executeInstallSkillCommand} from "./install-skill-command.js";
 import {executeLocalExportCommand} from "./local-export-command.js";
 import {executeLocalDaemonCommand} from "./local-daemon-command.js";
 import {executeLocalSystemCommand} from "./local-system-command.js";
@@ -434,6 +435,14 @@ async function execute(
       version: dependencies.version,
       jsonRequested,
       local: dependencies.local,
+    });
+  }
+  if (command === "install-skill") {
+    return executeInstallSkillCommand(rest, {
+      cwd,
+      environment,
+      paths: dependencies.paths,
+      version: dependencies.version,
     });
   }
   if (command === "init" || command === "status" || command === "watch" || command === "board") {

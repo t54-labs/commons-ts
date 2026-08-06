@@ -15,6 +15,7 @@ import {homedir} from "node:os";
 import {delimiter, isAbsolute, join, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {BOARD_SUBDIRECTORIES} from "../board/index.js";
+import {clineBootstrapRulePath, skillInstallationLayout} from "../config/index.js";
 import type {
   CommonsEnvironment,
   CommonsPaths,
@@ -22,6 +23,7 @@ import type {
   RemoteConfigStore,
   RemoteDefinition,
   ResolvedScope,
+  SkillLayoutRoots,
   ScopeManager,
 } from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
@@ -182,12 +184,26 @@ export interface DoctorSkillRuntimeReport {
   duplicates: string[];
 }
 
+export interface DoctorClineRuleReport {
+  source: string | null;
+  source_sha256: string | null;
+  user_path: string;
+  project_path: string;
+  user_installed: boolean;
+  project_installed: boolean;
+  user_sha256: string | null;
+  project_sha256: string | null;
+  user_up_to_date: boolean;
+  project_up_to_date: boolean;
+}
+
 export interface DoctorSkillsReport {
   source: string | null;
   source_sha256: string | null;
   codex: DoctorSkillRuntimeReport;
   claude: DoctorSkillRuntimeReport;
   cline: DoctorSkillRuntimeReport;
+  cline_rule: DoctorClineRuleReport;
   duplicates: string[];
 }
 
@@ -889,6 +905,57 @@ function skillRuntimeReport(
   };
 }
 
+function clineRuleReport(
+  source: string,
+  roots: SkillLayoutRoots,
+  cline: DoctorSkillRuntimeReport,
+  issues: IssueCollector,
+): DoctorClineRuleReport {
+  const sourceFile = join(source, "cline-rule.md");
+  const expectedHash = sha256(sourceFile, "canonical Cline bootstrap rule", issues);
+  if (expectedHash === null) {
+    issues.warnings.push(`canonical Cline bootstrap rule is missing from this package: ${sourceFile}`);
+  }
+  const userPath = clineBootstrapRulePath("user", roots);
+  const projectPath = clineBootstrapRulePath("project", roots);
+  const userHash = sha256(userPath, "Cline user Commons bootstrap rule", issues);
+  const projectHash = sha256(projectPath, "Cline project Commons bootstrap rule", issues);
+  const userUpToDate = Boolean(userHash && expectedHash && userHash === expectedHash);
+  const projectUpToDate = Boolean(projectHash && expectedHash && projectHash === expectedHash);
+  if (cline.user_installed && userHash === null) {
+    issues.warnings.push(
+      "Cline user Commons bootstrap rule is missing; run commons install-skill --target cline --scope user",
+    );
+  }
+  if (cline.project_installed && projectHash === null) {
+    issues.warnings.push(
+      "Cline project Commons bootstrap rule is missing; run commons install-skill --target cline --scope project",
+    );
+  }
+  if (userHash !== null && expectedHash && !userUpToDate) {
+    issues.warnings.push(
+      "Cline user Commons bootstrap rule is outdated; run commons install-skill --target cline --scope user",
+    );
+  }
+  if (projectHash !== null && expectedHash && !projectUpToDate) {
+    issues.warnings.push(
+      "Cline project Commons bootstrap rule is outdated; run commons install-skill --target cline --scope project",
+    );
+  }
+  return {
+    source: expectedHash === null ? null : sourceFile,
+    source_sha256: expectedHash,
+    user_path: userPath,
+    project_path: projectPath,
+    user_installed: userHash !== null,
+    project_installed: projectHash !== null,
+    user_sha256: userHash,
+    project_sha256: projectHash,
+    user_up_to_date: userUpToDate,
+    project_up_to_date: projectUpToDate,
+  };
+}
+
 function skillReport(
   options: DoctorOptions,
   workspace: string,
@@ -902,36 +969,38 @@ function skillReport(
   if (expectedHash === null) {
     issues.warnings.push(`canonical Commons Skill is missing from this package: ${sourceFile}`);
   }
-  const sharedUserPath = join(home, ".agents", "skills", "commons");
-  const sharedProjectPath = join(workspace, ".agents", "skills", "commons");
+  const roots = {home, project: workspace};
+  const codexUser = skillInstallationLayout("codex", "user", roots);
+  const codexProject = skillInstallationLayout("codex", "project", roots);
   const codex = skillRuntimeReport(
     "codex",
-    sharedUserPath,
-    sharedProjectPath,
-    [join(home, ".codex", "skills", "commons")],
+    codexUser.canonical,
+    codexProject.canonical,
+    [...codexUser.alternatives, ...codexProject.alternatives].map((item) => item.path),
     expectedHash,
     issues,
   );
+  const claudeUser = skillInstallationLayout("claude", "user", roots);
+  const claudeProject = skillInstallationLayout("claude", "project", roots);
   const claude = skillRuntimeReport(
     "claude",
-    join(home, ".claude", "skills", "commons"),
-    join(workspace, ".claude", "skills", "commons"),
-    [],
+    claudeUser.canonical,
+    claudeProject.canonical,
+    [...claudeUser.alternatives, ...claudeProject.alternatives].map((item) => item.path),
     expectedHash,
     issues,
   );
+  const clineUser = skillInstallationLayout("cline", "user", roots);
+  const clineProject = skillInstallationLayout("cline", "project", roots);
   const cline = skillRuntimeReport(
     "cline",
-    join(home, ".cline", "skills", "commons"),
-    join(workspace, ".cline", "skills", "commons"),
-    [
-      sharedUserPath,
-      sharedProjectPath,
-      join(workspace, ".clinerules", "skills", "commons"),
-    ],
+    clineUser.canonical,
+    clineProject.canonical,
+    [...clineUser.alternatives, ...clineProject.alternatives].map((item) => item.path),
     expectedHash,
     issues,
   );
+  const clineRule = clineRuleReport(source, roots, cline, issues);
   const duplicates = [
     ...codex.duplicates,
     ...claude.duplicates,
@@ -943,6 +1012,7 @@ function skillReport(
     codex,
     claude,
     cline,
+    cline_rule: clineRule,
     duplicates: [...new Set(duplicates)],
   };
 }
