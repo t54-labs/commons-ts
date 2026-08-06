@@ -13,7 +13,15 @@ import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {canonicalJson, prettyJson} from "../core/index.js";
 
-const BOARD_SUBDIRECTORIES = ["agents", "tasks", "plans", "messages", "inbox", "leases", "audit"];
+export const BOARD_SUBDIRECTORIES = [
+  "agents",
+  "tasks",
+  "plans",
+  "messages",
+  "inbox",
+  "leases",
+  "audit",
+] as const;
 
 export interface FilesystemBoardSnapshot {
   agents: readonly Record<string, unknown>[];

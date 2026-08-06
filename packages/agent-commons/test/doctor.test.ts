@@ -1,0 +1,659 @@
+import Database from "better-sqlite3";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import {tmpdir} from "node:os";
+import {join, resolve} from "node:path";
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {afterEach, describe, expect, it} from "vitest";
+import {runCli, type CliIo} from "../src/cli/index.js";
+import {createCommonsPaths} from "../src/config/index.js";
+import {renderDoctorReport, type DoctorReport} from "../src/diagnostics/index.js";
+import {createRelayServer, type RelayServer} from "../src/relay/index.js";
+
+const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const pythonCli = process.env["COMMONS_PYTHON_CLI"];
+const temporaryDirectories: string[] = [];
+const relayServers: RelayServer[] = [];
+
+interface Invocation {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+}
+
+function makeTemporaryDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "commons-doctor-test-"));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+function invocation(environment: Record<string, string>, cwd: string) {
+  return async (...argv: string[]): Promise<Invocation> => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: CliIo = {
+      stdout: (value) => stdout.push(value),
+      stderr: (value) => stderr.push(value),
+    };
+    const exitCode = await runCli(argv, {environment, cwd, io});
+    return {exitCode, stdout: stdout.join(""), stderr: stderr.join("")};
+  };
+}
+
+function parseReport(value: string): DoctorReport {
+  return JSON.parse(value) as DoctorReport;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  throw new TypeError("expected an object");
+}
+
+afterEach(async () => {
+  await Promise.all(relayServers.splice(0).map(async (server) => server.close()));
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
+
+describe("Commons doctor", () => {
+  it("exposes command-level help without touching state", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const invoke = invocation({COMMONS_HOME: home, PATH: ""}, root);
+
+    expect(await invoke("doctor", "--help")).toEqual({
+      exitCode: 0,
+      stdout: "usage: commons doctor [--fix] [--project-dir PROJECT_DIR]\n",
+      stderr: "",
+    });
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("sanitizes terminal control characters in human-readable output", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation({COMMONS_HOME: join(root, "commons-home"), PATH: ""}, workspace);
+    const diagnosed = await invoke("doctor", "--json");
+    const report = parseReport(diagnosed.stdout);
+    report.ok = false;
+    report.remotes.selected = "team\u001b]8;;https://example.test\u0007";
+    report.errors = ["bad\u001b[31merror"];
+
+    const rendered = renderDoctorReport(report);
+
+    expect(rendered).not.toContain("\u001b");
+    expect(rendered).not.toContain("\u0007");
+    expect(rendered).toContain("bad\\x1b[31merror");
+  });
+
+  it("inspects a fresh unknown workspace without creating Commons state", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const userHome = join(root, "user-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation({COMMONS_HOME: home, HOME: userHome, PATH: ""}, workspace);
+
+    const result = await invoke("doctor", "--project-dir", workspace, "--json");
+
+    expect(result).toMatchObject({exitCode: 0, stderr: ""});
+    const report = parseReport(result.stdout);
+    expect(report).toMatchObject({
+      ok: true,
+      mode: "filesystem-first",
+      mcp_required: false,
+      package: {
+        name: "agent-commons",
+        version: "0.5.0-alpha.0",
+        node: {supported: true},
+      },
+      scope: {mode: "unknown", needs_user_decision: true},
+      db: {
+        path: join(home, "state", "commons.db"),
+        exists: false,
+        migration_required: false,
+      },
+      board: {path: join(home, "board"), exists: false, required: false},
+      daemon: {required: false, checked: false},
+      cli: {shim_path: join(home, "bin", "commons"), shim_exists: false},
+      relay_db: {path: join(home, "relay", "relay.db"), exists: false},
+      connectivity: {attempted: false, reason: "scope_unknown"},
+      errors: [],
+      repaired: [],
+    });
+    expect(report.runtimes).toMatchObject({
+      codex: {command: "codex", available: false},
+      claude: {command: "claude", available: false},
+      cline: {command: "cline", available: false},
+    });
+    expect(report.runtime_adapters).toMatchObject({
+      codex: {configured: false, identity_hint: false},
+      claude: {configured: false},
+      cline: {configured: false},
+    });
+    expect(report.paths).toMatchObject({
+      artifacts: {path: join(home, "artifacts")},
+      runtime_tests: {path: join(home, "runtime-tests")},
+      relay: {path: join(home, "relay")},
+      logs: {path: join(home, "logs")},
+      bin: {path: join(home, "bin")},
+      relay_database: {path: join(home, "relay", "relay.db")},
+      daemon_pid: {path: join(home, "commonsd.pid")},
+    });
+    expect(existsSync(home)).toBe(false);
+    expect(existsSync(userHome)).toBe(false);
+
+    const human = await invoke("doctor", "--project-dir", workspace);
+    expect(human).toMatchObject({exitCode: 0, stderr: ""});
+    expect(human.stdout).toContain("Commons doctor: OK\n");
+    expect(human.stdout).toContain("Scope: unknown\n");
+    expect(human.stdout).toContain("Warnings:\n");
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("does not report a runtime identity hint as an installed lifecycle adapter", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {
+        COMMONS_HOME: join(root, "commons-home"),
+        COMMONS_AGENT_RUNTIME: "codex",
+        PATH: "",
+      },
+      workspace,
+    );
+
+    const result = await invoke("doctor", "--json");
+    const report = parseReport(result.stdout);
+
+    expect(report.runtime_adapters).toMatchObject({
+      codex: {
+        configured: false,
+        installed: false,
+        identity_hint: true,
+        status: "not_implemented",
+      },
+    });
+  });
+
+  it("validates scope before --fix writes or migrates state", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(join(workspace, ".commons"), {recursive: true});
+    writeFileSync(join(workspace, ".commons", "project.toml"), "not valid = [toml\n", "utf8");
+    const invoke = invocation({COMMONS_HOME: home, PATH: ""}, workspace);
+
+    const result = await invoke("doctor", "--fix", "--json");
+
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(home)).toBe(false);
+  });
+
+  it("creates and verifies local fallback state only with explicit --fix", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const userHome = join(root, "user-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation({COMMONS_HOME: home, HOME: userHome, PATH: ""}, workspace);
+    expect(
+      (
+        await invoke(
+          "scope",
+          "enroll",
+          "--workspace",
+          workspace,
+          "--mode",
+          "local",
+          "--json",
+        )
+      ).exitCode,
+    ).toBe(0);
+    expect(existsSync(join(home, "state", "commons.db"))).toBe(false);
+
+    const result = await invoke("doctor", "--fix", "--project-dir", workspace, "--json");
+
+    expect(result).toMatchObject({exitCode: 0, stderr: ""});
+    const report = parseReport(result.stdout);
+    expect(report).toMatchObject({
+      ok: true,
+      scope: {mode: "local"},
+      db: {
+        exists: true,
+        schema_version: 1,
+        supported_schema_version: 1,
+        typescript_schema_version: 1,
+        supported_typescript_schema_version: 1,
+        migration_required: false,
+        integrity_check: "ok",
+      },
+      board: {exists: true, required: true, status_file_exists: true},
+      connectivity: {attempted: false, reason: "local_scope"},
+      backups: {},
+    });
+    expect(report.repaired).toEqual([
+      "initialized local state and synchronized filesystem Board",
+      `ensured private Commons config at ${join(home, "config.toml")}`,
+    ]);
+    expect(Object.values(asRecord(asRecord(report.board)["subdirs"]))).not.toContain(false);
+    expect(statSync(join(home, "config.toml")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(home, "state", "commons.db")).mode & 0o777).toBe(0o600);
+  });
+
+  it("reports pending and unsupported migrations without mutating schema metadata", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const invoke = invocation({COMMONS_HOME: home, HOME: join(root, "user-home"), PATH: ""}, workspace);
+    expect(
+      (
+        await invoke(
+          "scope",
+          "enroll",
+          "--workspace",
+          workspace,
+          "--mode",
+          "local",
+          "--json",
+        )
+      ).exitCode,
+    ).toBe(0);
+    expect((await invoke("doctor", "--fix", "--json")).exitCode).toBe(0);
+    const databasePath = join(home, "state", "commons.db");
+    const database = new Database(databasePath);
+    database
+      .prepare("DELETE FROM schema_meta WHERE key = 'typescript_schema_version'")
+      .run();
+    database.close();
+
+    const pending = await invoke("doctor", "--json");
+    expect(pending.exitCode).toBe(0);
+    const pendingReport = parseReport(pending.stdout);
+    expect(pendingReport.ok).toBe(true);
+    expect(pendingReport.db).toMatchObject({
+      typescript_schema_version: null,
+      migration_required: true,
+    });
+    const unchanged = new Database(databasePath, {readonly: true});
+    expect(
+      unchanged
+        .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")
+        .pluck()
+        .get(),
+    ).toBeUndefined();
+    unchanged.close();
+
+    const repaired = await invoke("doctor", "--fix", "--json");
+    const repairedReport = parseReport(repaired.stdout);
+    const backupPath = asRecord(repairedReport.backups)["local_database"];
+    expect(typeof backupPath).toBe("string");
+    expect(statSync(String(backupPath)).mode & 0o777).toBe(0o600);
+    expect(repairedReport.repaired).toEqual(
+      expect.arrayContaining([expect.stringContaining("backed up local database to")]),
+    );
+    const backup = new Database(String(backupPath), {readonly: true});
+    expect(
+      backup
+        .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")
+        .pluck()
+        .get(),
+    ).toBeUndefined();
+    backup.close();
+    const migrated = new Database(databasePath, {readonly: true});
+    expect(
+      migrated
+        .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")
+        .pluck()
+        .get(),
+    ).toBe("1");
+    migrated.close();
+
+    const newer = new Database(databasePath);
+    newer
+      .prepare("UPDATE schema_meta SET value = '999' WHERE key = 'typescript_schema_version'")
+      .run();
+    newer.close();
+    const unsupported = await invoke("doctor", "--json");
+    const unsupportedReport = parseReport(unsupported.stdout);
+    expect(unsupported.exitCode).toBe(0);
+    expect(unsupportedReport.ok).toBe(false);
+    expect(unsupportedReport.db).toMatchObject({
+      typescript_schema_version: 999,
+      compatible: false,
+    });
+    expect(unsupportedReport.errors).toEqual(
+      expect.arrayContaining([
+        "TypeScript extension schema 999 is newer than supported schema 1",
+      ]),
+    );
+  });
+
+  it("reports the current Relay database shape without mutating it", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "commons-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const relay = createRelayServer({
+      paths: createCommonsPaths({COMMONS_HOME: home}),
+      token: "fixture-secret",
+    });
+    relayServers.push(relay);
+    await relay.listen({host: "127.0.0.1", port: 0});
+    await relay.close();
+    relayServers.pop();
+    const databasePath = join(home, "relay", "relay.db");
+    const before = statSync(databasePath).mtimeMs;
+    const invoke = invocation({COMMONS_HOME: home, PATH: ""}, workspace);
+
+    const result = await invoke("doctor", "--json");
+    const report = parseReport(result.stdout);
+
+    expect(report.relay_db).toMatchObject({
+      path: databasePath,
+      exists: true,
+      compatible: true,
+      migration_required: false,
+      integrity_check: "ok",
+    });
+    expect(statSync(databasePath).mtimeMs).toBe(before);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "continues structured diagnosis when an installed Skill cannot be read",
+    async () => {
+      const root = makeTemporaryDirectory();
+      const home = join(root, "commons-home");
+      const userHome = join(root, "user-home");
+      const workspace = join(root, "workspace");
+      const skill = join(userHome, ".agents", "skills", "commons", "SKILL.md");
+      mkdirSync(join(userHome, ".agents", "skills", "commons"), {recursive: true});
+      mkdirSync(workspace);
+      writeFileSync(skill, "private\n", {mode: 0o600});
+      chmodSync(skill, 0o000);
+      const invoke = invocation({COMMONS_HOME: home, HOME: userHome, PATH: ""}, workspace);
+
+      const result = await invoke("doctor", "--json");
+      chmodSync(skill, 0o600);
+
+      expect(result.exitCode).toBe(0);
+      const report = parseReport(result.stdout);
+      expect(report.ok).toBe(false);
+      expect(report.errors).toEqual(
+        expect.arrayContaining([expect.stringContaining("unable to hash codex user Commons Skill")]),
+      );
+    },
+  );
+
+  it("checks an enrolled remote through real Relay HTTP without creating local state", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "client-home");
+    const userHome = join(root, "user-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const relay = createRelayServer({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "relay-home")}),
+      token: "fixture-secret",
+    });
+    relayServers.push(relay);
+    const address = await relay.listen({host: "127.0.0.1", port: 0});
+    const environment = {
+      COMMONS_HOME: home,
+      HOME: userHome,
+      PATH: "",
+      TEAM_RELAY_TOKEN: "fixture-secret",
+      HTTP_PROXY: "not-a-url",
+      NO_PROXY: "",
+    };
+    const invoke = invocation(environment, workspace);
+    expect(
+      (
+        await invoke(
+          "remote",
+          "add",
+          "default",
+          "--url",
+          address.url,
+          "--token-env",
+          "TEAM_RELAY_TOKEN",
+          "--project",
+          "fixture",
+          "--json",
+        )
+      ).exitCode,
+    ).toBe(0);
+    expect(
+      (
+        await invoke(
+          "scope",
+          "enroll",
+          "--workspace",
+          workspace,
+          "--mode",
+          "remote",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--json",
+        )
+      ).exitCode,
+    ).toBe(0);
+
+    const result = await invoke("doctor", "--project-dir", workspace, "--json");
+
+    expect(result).toMatchObject({exitCode: 0, stderr: ""});
+    const report = parseReport(result.stdout);
+    expect(report).toMatchObject({
+      ok: true,
+      scope: {mode: "remote", remote: "default", project: "fixture"},
+      remotes: {
+        path: join(home, "remotes.json"),
+        configured: 1,
+        selected: "default",
+        selected_project: "fixture",
+        credential_available: true,
+      },
+      connectivity: {
+        attempted: true,
+        ok: true,
+        remote: "default",
+        project: "fixture",
+        service: "commons-relay",
+      },
+      db: {exists: false},
+      board: {exists: false, required: false},
+      errors: [],
+    });
+    expect(readFileSync(join(home, "remotes.json"), "utf8")).not.toContain("fixture-secret");
+    expect(existsSync(join(home, "state", "commons.db"))).toBe(false);
+    expect(existsSync(join(home, "board"))).toBe(false);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "reports a legacy Python executable shadowing the current npm CLI",
+    () => {
+      const root = makeTemporaryDirectory();
+      const home = join(root, "commons-home");
+      const userHome = join(root, "user-home");
+      const workspace = join(root, "workspace");
+      const legacyBin = join(root, "pipx", "venvs", "agent-commons", "bin");
+      const npmBin = join(root, "npm-bin");
+      mkdirSync(workspace);
+      mkdirSync(legacyBin, {recursive: true});
+      mkdirSync(npmBin);
+      const legacy = join(legacyBin, "commons");
+      writeFileSync(legacy, "#!/usr/bin/env python3\nfrom commons.cli import main\n", "utf8");
+      chmodSync(legacy, 0o755);
+      const compiledCli = join(packageRoot, "dist", "cli", "commons.js");
+      const npmCli = join(npmBin, "commons");
+      symlinkSync(compiledCli, npmCli);
+
+      const result = spawnSync(
+        process.execPath,
+        [npmCli, "doctor", "--project-dir", workspace, "--json"],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            COMMONS_HOME: home,
+            HOME: userHome,
+            PATH: `${legacyBin}:${npmBin}`,
+          },
+        },
+      );
+
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      const report = parseReport(result.stdout);
+      expect(report.cli).toMatchObject({
+        resolved_path: legacy,
+        shadowed: true,
+        legacy_python_paths: [legacy],
+      });
+      expect(asRecord(report.cli)["path_candidates"]).toHaveLength(2);
+      expect(report.warnings).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining("legacy Python Commons executable shadows the npm CLI"),
+        ]),
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed on a broadly readable remote token file",
+    async () => {
+      const root = makeTemporaryDirectory();
+      const home = join(root, "commons-home");
+      const userHome = join(root, "user-home");
+      const workspace = join(root, "workspace");
+      const tokenFile = join(root, "relay.token");
+      const urlPassword = ["relay", "password"].join("-");
+      const urlToken = ["url", "secret"].join("-");
+      const remoteUrl = new URL("http://relay-user@127.0.0.1:9/");
+      remoteUrl.password = urlPassword;
+      remoteUrl.searchParams.set(["to", "ken"].join(""), urlToken);
+      mkdirSync(workspace);
+      mkdirSync(home, {mode: 0o700});
+      writeFileSync(tokenFile, "fixture-secret\n", {mode: 0o600});
+      chmodSync(tokenFile, 0o644);
+      writeFileSync(
+        join(home, "remotes.json"),
+        `${JSON.stringify({
+          remotes: {
+            default: {
+              url: remoteUrl.toString(),
+              token_env: "MISSING_RELAY_TOKEN",
+              token_file: tokenFile,
+              project: "fixture",
+            },
+          },
+        })}\n`,
+        {mode: 0o600},
+      );
+      const invoke = invocation({COMMONS_HOME: home, HOME: userHome, PATH: ""}, workspace);
+      expect(
+        (
+          await invoke(
+            "scope",
+            "enroll",
+            "--workspace",
+            workspace,
+            "--mode",
+            "remote",
+            "--remote",
+            "default",
+            "--project",
+            "fixture",
+            "--json",
+          )
+        ).exitCode,
+      ).toBe(0);
+
+      const result = await invoke("doctor", "--project-dir", workspace, "--json");
+
+      expect(result.exitCode).toBe(0);
+      const report = parseReport(result.stdout);
+      expect(report.ok).toBe(false);
+      expect(report.connectivity).toMatchObject({attempted: false, reason: "credentials_invalid"});
+      expect(report.errors).toEqual(
+        expect.arrayContaining([expect.stringContaining("token file permissions are too broad")]),
+      );
+      expect(report.remotes).toMatchObject({credential_available: false});
+      expect(result.stdout).not.toContain("fixture-secret");
+      expect(result.stdout).not.toContain(urlPassword);
+      expect(result.stdout).not.toContain(urlToken);
+    },
+  );
+
+  it.runIf(Boolean(pythonCli))(
+    "matches shared side-effect-free fields from the frozen Python 0.4 doctor",
+    async () => {
+      const root = makeTemporaryDirectory();
+      const workspace = join(root, "workspace");
+      const pythonHome = join(root, "python-home");
+      const typescriptHome = join(root, "typescript-home");
+      mkdirSync(workspace);
+      const sharedEnvironment = {
+        ...process.env,
+        COMMONS_USER_NAME: "Fixture User",
+      };
+      const python = spawnSync(
+        pythonCli ?? "",
+        ["doctor", "--project-dir", workspace, "--json"],
+        {
+          encoding: "utf8",
+          env: {...sharedEnvironment, COMMONS_HOME: pythonHome},
+        },
+      );
+      expect(python.status, python.stderr || python.stdout).toBe(0);
+      const frozen = JSON.parse(python.stdout) as Record<string, unknown>;
+      const invoke = invocation(
+        {
+          COMMONS_HOME: typescriptHome,
+          COMMONS_USER_NAME: "Fixture User",
+          HOME: join(root, "user-home"),
+          PATH: process.env["PATH"] ?? "",
+        },
+        workspace,
+      );
+      const current = await invoke("doctor", "--project-dir", workspace, "--json");
+      expect(current.exitCode, current.stderr || current.stdout).toBe(0);
+      const rewritten = parseReport(current.stdout);
+
+      expect(rewritten).toMatchObject({
+        mode: frozen["mode"],
+        mcp_required: frozen["mcp_required"],
+        scope: {mode: asRecord(frozen["scope"])["mode"]},
+        user: {
+          configured: asRecord(frozen["user"])["configured"],
+          slug: asRecord(frozen["user"])["slug"],
+        },
+        db: {exists: asRecord(frozen["db"])["exists"]},
+        board: {
+          exists: asRecord(frozen["board"])["exists"],
+          required: asRecord(frozen["board"])["required"],
+        },
+        daemon: {required: asRecord(frozen["daemon"])["required"]},
+        counts: frozen["counts"],
+      });
+      expect(existsSync(pythonHome)).toBe(false);
+      expect(existsSync(typescriptHome)).toBe(false);
+    },
+  );
+});

@@ -100,7 +100,6 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
   const platform = options.platform ?? process.platform;
 
   function load(): RemoteConfiguration {
-    ensureBaseDirectories(options.paths);
     if (!existsSync(options.paths.remotes)) return {remotes: {}};
     let payload: unknown;
     try {

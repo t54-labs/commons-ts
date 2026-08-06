@@ -24,6 +24,7 @@ import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js"
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalAuditCommand} from "./local-audit-command.js";
+import {executeDoctorCommand} from "./doctor-command.js";
 import {executeLocalExportCommand} from "./local-export-command.js";
 import {executeLocalDaemonCommand} from "./local-daemon-command.js";
 import {executeLocalSystemCommand} from "./local-system-command.js";
@@ -421,6 +422,19 @@ async function execute(
   if (command === "version") {
     parseOptions(rest, [], commandUsage(["version"]));
     return {value: {version: dependencies.version}, exitCode: 0};
+  }
+  if (command === "doctor") {
+    return executeDoctorCommand(rest, {
+      cwd,
+      environment,
+      identity: dependencies.identity,
+      paths: dependencies.paths,
+      remotes: dependencies.remotes,
+      scope: dependencies.scope,
+      version: dependencies.version,
+      jsonRequested,
+      local: dependencies.local,
+    });
   }
   if (command === "init" || command === "status" || command === "watch" || command === "board") {
     return executeLocalSystemCommand(command, rest, {

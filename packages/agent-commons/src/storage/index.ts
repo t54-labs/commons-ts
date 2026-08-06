@@ -1,4 +1,12 @@
 export {openLocalStore} from "./local-store.js";
+export {backupSqliteDatabase} from "./sqlite-backup.js";
+export type {SqliteBackupResult} from "./sqlite-backup.js";
+export {
+  LOCAL_EXTENSION_SCHEMA_COLUMNS,
+  LOCAL_EXTENSION_SCHEMA_VERSION,
+  LOCAL_SCHEMA_COLUMNS,
+  LOCAL_SCHEMA_VERSION,
+} from "./local-schema.js";
 export {createLocalArtifactOperations} from "./local-artifacts.js";
 export type {
   CreateLocalArtifactOperationsOptions,
@@ -93,6 +101,7 @@ export type {
   LocalTaskUpdateInput,
 } from "./local-tasks.js";
 export {openRelayStore} from "./relay-store.js";
+export {RELAY_MIGRATION_MARKERS, RELAY_SCHEMA_COLUMNS} from "./relay-schema.js";
 export type {
   OpenRelayStoreOptions,
   RelayAgentPayload,

@@ -1,4 +1,4 @@
-export {createFilesystemBoard} from "./filesystem-board.js";
+export {BOARD_SUBDIRECTORIES, createFilesystemBoard} from "./filesystem-board.js";
 export type {
   FilesystemBoard,
   FilesystemBoardOptions,

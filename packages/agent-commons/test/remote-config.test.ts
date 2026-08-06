@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,6 +28,15 @@ afterEach(() => {
 });
 
 describe("remote configuration", () => {
+  it("loads an empty configuration without creating Commons state", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createRemoteConfigStore({paths, environment: {}});
+
+    expect(store.load()).toEqual({remotes: {}});
+    expect(existsSync(paths.home)).toBe(false);
+  });
+
   it("persists a remote without storing its secret", () => {
     const root = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
