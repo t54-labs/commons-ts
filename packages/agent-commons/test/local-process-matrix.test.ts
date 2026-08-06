@@ -5,7 +5,10 @@ import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
-import {createCommonsPaths} from "../src/config/index.js";
+import {createFilesystemBoard} from "../src/board/index.js";
+import {createCommonsPaths, createIdentityProfileStore} from "../src/config/index.js";
+import {createLocalCoordinator} from "../src/local/index.js";
+import {openLocalStore} from "../src/storage/index.js";
 
 interface Runtime {
   label: "python" | "typescript";
@@ -81,6 +84,81 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("reconciles Python outbox events across TypeScript restarts without duplicate Board audit", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const task = invokeJson(python, home, "task", "create", "Recover after restart");
+    const taskId = String(task["task_id"]);
+    rmSync(paths.board, {force: true, recursive: true});
+
+    const firstStore = openLocalStore({paths});
+    const firstCoordinator = createLocalCoordinator({
+      store: firstStore,
+      identity: createIdentityProfileStore({paths}),
+      board: createFilesystemBoard({paths}),
+    });
+    expect(firstCoordinator.reconcileBoard()).toMatchObject({
+      cursor: 1,
+      pending_before: 1,
+      delivered: 1,
+    });
+    firstStore.close();
+
+    invokeJson(
+      python,
+      home,
+      "task",
+      "update",
+      taskId,
+      "--status",
+      "in_progress",
+      "--summary",
+      "Python resumed after TypeScript reconciliation",
+    );
+    rmSync(join(paths.board, "status.json"), {force: true});
+    rmSync(join(paths.board, "tasks", `${taskId}.json`), {force: true});
+
+    const restartedStore = openLocalStore({paths});
+    const restartedCoordinator = createLocalCoordinator({
+      store: restartedStore,
+      identity: createIdentityProfileStore({paths}),
+      board: createFilesystemBoard({paths}),
+    });
+    expect(restartedCoordinator.reconcileBoard()).toMatchObject({
+      cursor: 2,
+      pending_before: 1,
+      delivered: 1,
+    });
+    expect(restartedCoordinator.reconcileBoard()).toMatchObject({
+      cursor: 2,
+      pending_before: 0,
+      delivered: 0,
+    });
+    restartedStore.close();
+
+    expect(
+      JSON.parse(readFileSync(join(paths.board, "tasks", `${taskId}.json`), "utf8")),
+    ).toMatchObject({
+      task_id: taskId,
+      status: "in_progress",
+      summary: "Python resumed after TypeScript reconciliation",
+    });
+    expect(readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8").trim().split("\n"))
+      .toHaveLength(2);
+    expect(invokeJson(python, home, "audit", "verify")).toEqual({
+      ok: true,
+      checked: 2,
+      errors: [],
+    });
+    const database = new Database(paths.localDatabase, {readonly: true});
+    expect(database.prepare("SELECT COUNT(*) FROM event_outbox WHERE delivered_at IS NULL").pluck().get())
+      .toBe(0);
+    database.close();
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
   it("alternates writers against one SQLite database and filesystem Board", () => {
     const home = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: home});

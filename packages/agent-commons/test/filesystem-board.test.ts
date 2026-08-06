@@ -1,4 +1,4 @@
-import {mkdtempSync, readFileSync, readdirSync, rmSync, statSync} from "node:fs";
+import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -49,5 +49,57 @@ describe("filesystem Board", () => {
     ]);
     expect(readdirSync(join(paths.board, "agents"))).toEqual(["agent_fixture.json"]);
     expect(statSync(paths.board).mode & 0o777).toBe(0o700);
+  });
+
+  it("replaces a complete Board snapshot deterministically", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const board = createFilesystemBoard({paths, processId: 88});
+    board.publishAgent({agent_id: "agent_stale", status: "offline"});
+    board.publishMessage({
+      message_id: "msg_stale",
+      recipient_agent_id: "agent_stale",
+      body: "Stale after restore",
+    });
+    board.publishAuditEvent({event_id: 999, event_type: "stale"});
+    const snapshot = {
+      agents: [{agent_id: "agent_fixture", status: "busy"}],
+      tasks: [{task_id: "task_fixture", title: "Recover the Board"}],
+      plans: [{plan_id: "plan_fixture", task_id: "task_fixture", version: 1}],
+      messages: [
+        {
+          message_id: "msg_fixture",
+          recipient_agent_id: "agent_fixture",
+          body: "Recovered after restart",
+        },
+      ],
+      leases: [{lease_id: "lease_fixture", resource_id: "env:fixture", state: "active"}],
+      auditEvents: [
+        {event_id: 1, event_type: "task.created", payload: {task_id: "task_fixture"}},
+      ],
+      status: {version: "0.5.0-alpha.0", agents: [{agent_id: "agent_fixture"}]},
+    };
+
+    board.synchronize(snapshot);
+    board.synchronize(snapshot);
+
+    expect(
+      JSON.parse(readFileSync(join(paths.board, "agents", "agent_fixture.json"), "utf8")),
+    ).toEqual({agent_id: "agent_fixture", status: "busy"});
+    expect(
+      JSON.parse(
+        readFileSync(
+          join(paths.board, "inbox", "agent_fixture", "msg_fixture.json"),
+          "utf8",
+        ),
+      ),
+    ).toMatchObject({message_id: "msg_fixture", body: "Recovered after restart"});
+    expect(readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8")).toBe(
+      '{"event_id":1,"event_type":"task.created","payload":{"task_id":"task_fixture"}}\n',
+    );
+    expect(existsSync(join(paths.board, "agents", "agent_stale.json"))).toBe(false);
+    expect(existsSync(join(paths.board, "messages", "msg_stale.json"))).toBe(false);
+    expect(existsSync(join(paths.board, "inbox", "agent_stale", "msg_stale.json"))).toBe(false);
+    expect(() => board.publishAgent({agent_id: "../escape"})).toThrow("unsafe agent_id");
   });
 });

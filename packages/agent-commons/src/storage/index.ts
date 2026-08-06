@@ -15,6 +15,12 @@ export type {
   LocalAuditVerificationError,
   LocalAuditVerificationResult,
 } from "./local-audit.js";
+export {createLocalOutboxOperations} from "./local-outbox.js";
+export type {
+  LocalBoardStateSnapshot,
+  LocalOutboxOperations,
+  LocalOutboxState,
+} from "./local-outbox.js";
 export type {
   LocalAgentRecord,
   LocalAgentMutation,

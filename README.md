@@ -26,14 +26,15 @@ The completed vertical slices currently include:
   context publish/request/show lifecycles plus artifact attach/list/show with
   redaction and path containment, resource aliases, and fenced lease acquire/
   conflict/renew/release/force-release, hash-chain audit query/verification,
-  and deterministic task/resource Markdown export through the CLI, SQLite, and
-  filesystem Board;
+  and deterministic task/resource Markdown export through the CLI, SQLite,
+  and filesystem Board, plus restart-safe outbox/cursor reconciliation and
+  local watch application APIs;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, local watch/outbox reconciliation, runtime adapters, Console,
+Remote tasks, top-level status/watch and daemon UX, runtime adapters, Console,
 packaging, operational hardening, and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)

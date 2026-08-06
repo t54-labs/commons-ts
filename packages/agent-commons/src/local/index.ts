@@ -3,6 +3,7 @@ export type {
   CreateLocalCoordinatorOptions,
   LocalAgentHeartbeatResult,
   LocalAgentUnregisterResult,
+  LocalBoardReconciliationResult,
   LocalCoordinator,
   LocalCoordinatorSystem,
   LocalLeaseAcquireResult,
@@ -13,6 +14,8 @@ export type {
   LocalMessageSendResult,
   LocalPlanPublishResult,
   LocalTaskCreateResult,
+  LocalWatchOptions,
+  LocalWatchSnapshot,
   RegisterLocalAgentInput,
   RegisterLocalAgentResult,
 } from "./coordinator.js";

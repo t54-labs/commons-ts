@@ -3,6 +3,7 @@ import {hostname as systemHostname} from "node:os";
 import {basename, dirname, resolve} from "node:path";
 import type {FilesystemBoard} from "../board/index.js";
 import type {IdentityProfileStore} from "../config/index.js";
+import {CommonsError} from "../contracts/index.js";
 import {
   canonicalLocalResourceId,
   makeCommonsId,
@@ -40,6 +41,7 @@ import type {
   LocalResourceRecord,
   LocalResourceView,
   LocalStore,
+  LocalStatus,
   LocalTaskMutation,
   LocalTaskRecord,
   LocalTaskUpdateInput,
@@ -141,6 +143,34 @@ export interface LocalMessageAckResult {
   newly_acked?: boolean;
 }
 
+export interface LocalBoardReconciliationResult {
+  ok: true;
+  board: string;
+  cursor: number;
+  pending_before: number;
+  delivered: number;
+  agents: number;
+  tasks: number;
+  plans: number;
+  messages: number;
+  leases: number;
+  audit_events: number;
+}
+
+export interface LocalWatchOptions {
+  once?: boolean;
+  intervalMs?: number;
+  reconciliationIntervalMs?: number;
+  signal?: AbortSignal;
+}
+
+export interface LocalWatchSnapshot {
+  cursor: number;
+  reason: "event" | "periodic" | "startup";
+  reconciliation: LocalBoardReconciliationResult;
+  status: LocalStatus;
+}
+
 export interface LocalCoordinator {
   registerAgent(input?: RegisterLocalAgentInput): RegisterLocalAgentResult;
   heartbeatAgent(agentId: string, status?: string): LocalAgentHeartbeatResult;
@@ -182,6 +212,8 @@ export interface LocalCoordinator {
   verifyAudit(): LocalAuditVerificationResult;
   exportTaskMarkdown(taskId: string): string;
   exportResourceMarkdown(resourceId: string): string;
+  reconcileBoard(): LocalBoardReconciliationResult;
+  watch(options?: LocalWatchOptions): AsyncIterable<LocalWatchSnapshot>;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -227,40 +259,75 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
   const system = options.system ?? defaultSystem;
   const version = options.version ?? "0.5.0-alpha.0";
 
+  function requireBoard(): FilesystemBoard {
+    if (!options.board) {
+      throw new CommonsError("filesystem Board is unavailable", {
+        code: "board_unavailable",
+        remediation: "Create the LocalCoordinator with a filesystem Board before reconciling.",
+      });
+    }
+    return options.board;
+  }
+
+  function reconcileBoardState(): {
+    result: LocalBoardReconciliationResult;
+    status: LocalStatus;
+  } {
+    const board = requireBoard();
+    const boardPath = board.path();
+    options.store.listLeases(false);
+    const {snapshot, delivered} = options.store.reconcileOutbox(version, (state) =>
+      board.synchronize(state),
+    );
+    return {
+      result: {
+        ok: true,
+        board: boardPath,
+        cursor: snapshot.cursor,
+        pending_before: snapshot.pendingCount,
+        delivered,
+        agents: snapshot.agents.length,
+        tasks: snapshot.tasks.length,
+        plans: snapshot.plans.length,
+        messages: snapshot.messages.length,
+        leases: snapshot.leases.length,
+        audit_events: snapshot.auditEvents.length,
+      },
+      status: snapshot.status,
+    };
+  }
+
+  function reconcileBoard(): LocalBoardReconciliationResult {
+    return reconcileBoardState().result;
+  }
+
+  function publishMutation(): void {
+    if (options.board) reconcileBoard();
+  }
+
   function publishAgentMutation(mutation: ReturnType<LocalStore["heartbeatAgent"]>): void {
-    if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
-    options.board.publishAgent({...mutation.agent});
-    if (mutation.task) options.board.publishTask({...mutation.task});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function publishTaskMutation(mutation: LocalTaskMutation): void {
-    if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
-    options.board.publishTask({...mutation.task});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function publishPlanMutation(mutation: LocalPlanMutation): void {
-    if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
-    options.board.publishPlan({...mutation.plan});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function publishMessageMutation(mutation: LocalMessageMutation): void {
-    if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
-    options.board.publishMessage({...mutation.message});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function publishMessageAck(mutation: LocalMessageAckMutation): void {
-    if (!options.board) return;
-    for (const audit of mutation.audits) options.board.publishAuditEvent({...audit});
-    if (mutation.message) options.board.publishMessage({...mutation.message});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function sendCoordinatedMessage(input: LocalMessageSendInput): LocalMessageSendResult {
@@ -274,9 +341,8 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
   }
 
   function publishArtifactMutation(mutation: LocalArtifactMutation): void {
-    if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void mutation;
+    publishMutation();
   }
 
   function exportTaskMarkdown(taskId: string): string {
@@ -362,10 +428,72 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     audits: readonly LocalAuditEvent[],
     leases: readonly LocalLeaseRecord[] = [],
   ): void {
-    if (!options.board) return;
-    for (const audit of audits) options.board.publishAuditEvent({...audit});
-    for (const lease of leases) options.board.publishLease({...lease});
-    options.board.publishStatus({...options.store.currentStatus(version)});
+    void audits;
+    void leases;
+    publishMutation();
+  }
+
+  function watchDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolveDelay) => {
+      const timer = setTimeout(done, milliseconds);
+      function done(): void {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", done);
+        resolveDelay();
+      }
+      signal?.addEventListener("abort", done, {once: true});
+    });
+  }
+
+  function watchInterval(value: number | undefined, fallback: number, name: string): number {
+    const interval = value ?? fallback;
+    if (!Number.isFinite(interval) || interval <= 0) {
+      throw new CommonsError(`${name} must be a positive number`, {
+        code: "invalid_watch_interval",
+        details: {[name]: interval},
+      });
+    }
+    return interval;
+  }
+
+  async function* watchLocal(
+    watchOptions: LocalWatchOptions = {},
+  ): AsyncGenerator<LocalWatchSnapshot> {
+    const intervalMs = watchInterval(watchOptions.intervalMs, 2_000, "interval_ms");
+    const reconciliationIntervalMs = watchInterval(
+      watchOptions.reconciliationIntervalMs,
+      30_000,
+      "reconciliation_interval_ms",
+    );
+    let cursor = -1;
+    let lastReconciliation = 0;
+    let first = true;
+    while (!watchOptions.signal?.aborted) {
+      const now = Date.now();
+      const outbox = options.store.outboxState();
+      const reason = first
+        ? "startup"
+        : outbox.latest_event_id !== cursor || outbox.pending_count > 0
+          ? "event"
+          : now - lastReconciliation >= reconciliationIntervalMs
+            ? "periodic"
+            : null;
+      if (reason) {
+        const reconciled = reconcileBoardState();
+        cursor = reconciled.result.cursor;
+        lastReconciliation = Date.now();
+        first = false;
+        yield {
+          cursor,
+          reason,
+          reconciliation: reconciled.result,
+          status: reconciled.status,
+        };
+        if (watchOptions.once || watchOptions.signal?.aborted) return;
+      }
+      await watchDelay(intervalMs, watchOptions.signal);
+    }
   }
 
   return {
@@ -541,6 +669,8 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     verifyAudit: () => options.store.verifyAudit(),
     exportTaskMarkdown,
     exportResourceMarkdown,
+    reconcileBoard,
+    watch: watchLocal,
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

@@ -9,6 +9,8 @@ import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../cor
 import type {CommonsIdPrefix} from "../core/index.js";
 import {createLocalAuditOperations} from "./local-audit.js";
 import type {LocalAuditOperations} from "./local-audit.js";
+import {createLocalOutboxOperations} from "./local-outbox.js";
+import type {LocalOutboxOperations} from "./local-outbox.js";
 import {createLocalArtifactOperations} from "./local-artifacts.js";
 import type {LocalArtifactOperations} from "./local-artifacts.js";
 import {createLocalMessageOperations, reconcileLocalMessageExtensions} from "./local-messages.js";
@@ -95,7 +97,7 @@ export interface LocalStatus {
   recent_events: Array<Record<string, unknown>>;
 }
 
-export interface LocalStore extends LocalArtifactOperations, LocalAuditOperations, LocalMessageOperations, LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
+export interface LocalStore extends LocalArtifactOperations, LocalAuditOperations, LocalMessageOperations, LocalOutboxOperations, LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
   readonly path: string;
   schemaVersion(): number;
   extensionSchemaVersion(): number;
@@ -477,6 +479,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     appendAudit,
   });
   const auditOperations = createLocalAuditOperations(database);
+  const outboxOperations = createLocalOutboxOperations(database);
   const taskOperations = createLocalTaskOperations({
     database,
     now: () => resourceClock().timestamp,
@@ -499,6 +502,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     ...artifactOperations,
     ...auditOperations,
     ...messageOperations,
+    ...outboxOperations,
     ...planOperations,
     ...resourceOperations,
     ...taskOperations,
