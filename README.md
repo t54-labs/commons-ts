@@ -21,17 +21,18 @@ The completed vertical slices currently include:
   Agent foundations;
 - Relay Agent identity, durable messaging, durable SSE subscriptions, and
   atomic fenced leases;
-- local task, versioned-plan, direct-message, broadcast, reply, and ACK
-  lifecycles plus resource aliases and fenced lease acquire/conflict/renew/
-  release/force-release through the CLI, SQLite, and filesystem Board;
+- local task, versioned-plan, direct-message, broadcast, reply, ACK, cursor-
+  paginated inbox, and archive lookup lifecycles plus resource aliases and
+  fenced lease acquire/conflict/renew/release/force-release through the CLI,
+  SQLite, and filesystem Board;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, local message pagination/archive/receipts, context, artifacts,
-audit/export/watch, runtime adapters, Console, packaging, operational
-hardening, and production cutover gates remain open.
+Remote tasks, local message audience/receipts, context, artifacts, audit/
+export/watch, runtime adapters, Console, packaging, operational hardening, and
+production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

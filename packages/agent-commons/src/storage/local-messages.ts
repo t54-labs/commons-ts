@@ -1,8 +1,10 @@
 import type Database from "better-sqlite3";
 import {CommonsError} from "../contracts/index.js";
-import {redactSecrets} from "../core/index.js";
+import {decodeInboxCursor, encodeInboxCursor, redactSecrets} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
 import type {LocalAuditEvent} from "./local-store.js";
+
+const LOCAL_INBOX_SERVER_LIMIT = 200;
 
 interface LocalMessageRow {
   message_id: string;
@@ -19,6 +21,33 @@ interface LocalMessageRow {
 
 export interface LocalMessageRecord extends LocalMessageRow {
   untrusted: true;
+}
+
+export interface LocalInboxMessage extends LocalMessageRecord {
+  message_sequence: number;
+}
+
+export interface LocalInboxOptions {
+  unreadOnly?: boolean;
+  limit?: number;
+  cursor?: string | null;
+  beforeMessageId?: string | null;
+}
+
+export interface LocalInboxPage {
+  requested_limit: number;
+  effective_limit: number;
+  server_limit: number;
+  returned_count: number;
+  has_more: boolean;
+  window_complete: boolean;
+  truncated: boolean;
+  next_cursor: string | null;
+}
+
+export interface LocalInboxResult {
+  messages: LocalInboxMessage[];
+  page: LocalInboxPage;
 }
 
 export interface LocalMessageSendInput {
@@ -44,6 +73,7 @@ export interface LocalMessageAckMutation {
 export interface LocalMessageOperations {
   sendMessage(input: LocalMessageSendInput): LocalMessageMutation;
   listMessages(agentId?: string | null): LocalMessageRecord[];
+  fetchInbox(agentId?: string | null, options?: LocalInboxOptions): LocalInboxResult;
   getMessage(messageId: string): LocalMessageRecord;
   ackMessage(messageId: string): LocalMessageAckMutation;
 }
@@ -68,6 +98,25 @@ function messageRecord(value: unknown): LocalMessageRecord {
 
 function messageSubject(body: string): string {
   return Array.from(body).slice(0, 80).join("");
+}
+
+function inboxLimit(value: number | undefined): number {
+  if (value === undefined) return 50;
+  if (!Number.isFinite(value)) {
+    throw new CommonsError("invalid inbox limit", {code: "invalid_limit"});
+  }
+  return Math.max(1, Math.trunc(value));
+}
+
+function localInboxCursor(cursor: string): number | readonly [string, string] {
+  const value = decodeInboxCursor(cursor);
+  if (value === null) {
+    throw new CommonsError("invalid inbox cursor", {
+      code: "invalid_cursor",
+      remediation: "Use the next_cursor returned by the previous inbox response.",
+    });
+  }
+  return value;
 }
 
 export function createLocalMessageOperations(
@@ -157,6 +206,80 @@ export function createLocalMessageOperations(
             .all(agentId)
         : options.database.prepare("SELECT * FROM messages ORDER BY created_at DESC").all();
       return rows.map(messageRecord);
+    },
+    fetchInbox: (agentId = null, inboxOptions = {}) => {
+      if (inboxOptions.cursor && inboxOptions.beforeMessageId) {
+        throw new CommonsError("cursor and before cannot be used together", {
+          code: "invalid_pagination",
+          remediation: "Use either --cursor or --before, not both.",
+        });
+      }
+      const requestedLimit = inboxLimit(inboxOptions.limit);
+      const effectiveLimit = Math.min(requestedLimit, LOCAL_INBOX_SERVER_LIMIT);
+      let query = "SELECT rowid AS message_sequence, * FROM messages WHERE 1 = 1";
+      const parameters: Array<string | number> = [];
+      if (agentId) {
+        query += " AND (recipient_agent_id = ? OR recipient_agent_id IS NULL)";
+        parameters.push(agentId);
+      }
+      if (inboxOptions.unreadOnly) query += " AND acked_at IS NULL";
+
+      let sequenceAnchor: number | null = null;
+      let legacyAnchor: readonly [string, string] | null = null;
+      if (inboxOptions.cursor) {
+        const decoded = localInboxCursor(inboxOptions.cursor);
+        if (typeof decoded === "number") sequenceAnchor = decoded;
+        else legacyAnchor = decoded;
+      } else if (inboxOptions.beforeMessageId) {
+        let anchorQuery = "SELECT rowid AS message_sequence FROM messages WHERE message_id = ?";
+        const anchorParameters: string[] = [inboxOptions.beforeMessageId];
+        if (agentId) {
+          anchorQuery += " AND (recipient_agent_id = ? OR recipient_agent_id IS NULL)";
+          anchorParameters.push(agentId);
+        }
+        const anchor = options.database.prepare(anchorQuery).get(...anchorParameters) as
+          | {message_sequence: number}
+          | undefined;
+        if (!anchor) {
+          throw new CommonsError(`unknown inbox message: ${inboxOptions.beforeMessageId}`, {
+            code: "message_not_found",
+          });
+        }
+        sequenceAnchor = Number(anchor.message_sequence);
+      }
+      if (sequenceAnchor !== null) {
+        query += " AND rowid < ?";
+        parameters.push(sequenceAnchor);
+      } else if (legacyAnchor !== null) {
+        query += " AND (created_at < ? OR (created_at = ? AND message_id < ?))";
+        parameters.push(legacyAnchor[0], legacyAnchor[0], legacyAnchor[1]);
+      }
+      query += " ORDER BY rowid DESC LIMIT ?";
+      parameters.push(effectiveLimit + 1);
+      const rows = options.database.prepare(query).all(...parameters) as Array<
+        LocalMessageRow & {message_sequence: number}
+      >;
+      const hasMore = rows.length > effectiveLimit;
+      const messages = rows.slice(0, effectiveLimit).map((row): LocalInboxMessage => {
+        const {message_sequence: messageSequence, ...message} = row;
+        return {...messageRecord(message), message_sequence: messageSequence};
+      });
+      return {
+        messages,
+        page: {
+          requested_limit: requestedLimit,
+          effective_limit: effectiveLimit,
+          server_limit: LOCAL_INBOX_SERVER_LIMIT,
+          returned_count: messages.length,
+          has_more: hasMore,
+          window_complete: !hasMore,
+          truncated: requestedLimit > LOCAL_INBOX_SERVER_LIMIT && hasMore,
+          next_cursor:
+            hasMore && messages.length > 0
+              ? encodeInboxCursor(messages.at(-1)!.message_sequence)
+              : null,
+        },
+      };
     },
     getMessage: (messageId) => {
       const message = findMessage(messageId);

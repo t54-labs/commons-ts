@@ -15,6 +15,8 @@ import type {
   LocalLeaseReleaseInput,
   LocalLeaseRenewInput,
   LocalMessageAckMutation,
+  LocalInboxOptions,
+  LocalInboxResult,
   LocalMessageMutation,
   LocalMessageRecord,
   LocalMessageSendInput,
@@ -139,6 +141,7 @@ export interface LocalCoordinator {
   diffPlans(taskId: string, fromVersion: number, toVersion: number): LocalPlanDiffResult;
   sendMessage(input: LocalMessageSendInput): LocalMessageSendResult;
   listMessages(agentId?: string | null): LocalMessageRecord[];
+  fetchInbox(agentId?: string | null, options?: LocalInboxOptions): LocalInboxResult;
   readMessage(messageId: string): LocalMessageRecord;
   replyMessage(messageId: string, body: string, senderAgentId?: string | null): LocalMessageSendResult;
   ackMessage(messageId: string): LocalMessageAckResult;
@@ -343,6 +346,8 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
       };
     },
     listMessages: (agentId = null) => options.store.listMessages(agentId),
+    fetchInbox: (agentId = null, inboxOptions = {}) =>
+      options.store.fetchInbox(agentId, inboxOptions),
     readMessage: (messageId) => options.store.getMessage(messageId),
     replyMessage: (messageId, body, senderAgentId = null) => {
       const original = options.store.getMessage(messageId);

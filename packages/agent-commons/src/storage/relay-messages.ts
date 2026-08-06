@@ -10,7 +10,7 @@ import type {
   RelayMessageReceipt,
   RelayMessageRecord,
 } from "../contracts/index.js";
-import {utcTimestamp} from "../core/index.js";
+import {decodeInboxCursor, encodeInboxCursor, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory} from "../core/index.js";
 
 const INBOX_SERVER_LIMIT = 200;
@@ -65,12 +65,6 @@ function normalizeContactCode(value: string): string {
     .join("");
 }
 
-function encodeInboxCursor(messageSequence: number): string {
-  return Buffer.from(JSON.stringify({v: 1, before_sequence: messageSequence}), "utf8").toString(
-    "base64url",
-  );
-}
-
 function invalidCursor(cause?: unknown): RelayError {
   return new RelayError("invalid inbox cursor", {
     code: "invalid_cursor",
@@ -79,31 +73,10 @@ function invalidCursor(cause?: unknown): RelayError {
   });
 }
 
-function decodeInboxCursor(cursor: string): number | readonly [string, string] {
-  let value: unknown;
-  try {
-    value = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
-  } catch (error: unknown) {
-    throw invalidCursor(error);
-  }
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    (value as {v?: unknown}).v === 1 &&
-    Number.isSafeInteger((value as {before_sequence?: unknown}).before_sequence) &&
-    Number((value as {before_sequence: number}).before_sequence) > 0
-  ) {
-    return Number((value as {before_sequence: number}).before_sequence);
-  }
-  if (
-    Array.isArray(value) &&
-    value.length === 2 &&
-    value.every((item) => typeof item === "string" && item.length > 0)
-  ) {
-    return [String(value[0]), String(value[1])] as const;
-  }
-  throw invalidCursor();
+function relayInboxCursor(cursor: string): number | readonly [string, string] {
+  const value = decodeInboxCursor(cursor);
+  if (value === null) throw invalidCursor();
+  return value;
 }
 
 function inboxLimit(value: number | undefined): number {
@@ -255,7 +228,7 @@ export function createRelayMessageOperations(
     let sequenceAnchor: number | null = null;
     let legacyAnchor: readonly [string, string] | null = null;
     if (inboxOptions.cursor) {
-      const decoded = decodeInboxCursor(inboxOptions.cursor);
+      const decoded = relayInboxCursor(inboxOptions.cursor);
       if (typeof decoded === "number") sequenceAnchor = decoded;
       else legacyAnchor = decoded;
     } else if (inboxOptions.beforeMessageId) {

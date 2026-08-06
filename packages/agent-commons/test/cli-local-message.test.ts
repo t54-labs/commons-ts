@@ -168,6 +168,64 @@ describe("local message CLI", () => {
       message_id: "msg_missing",
     });
     expect(await invokeJson("msg", "read", directId)).toMatchObject({acked_at: expect.any(String)});
+    const firstPage = await invokeJson(
+      "msg",
+      "inbox",
+      "--agent",
+      recipientId,
+      "--limit",
+      "1",
+      "--envelope",
+    );
+    expect(firstPage).toMatchObject({
+      messages: [expect.objectContaining({message_id: broadcastId})],
+      page: {
+        requested_limit: 1,
+        effective_limit: 1,
+        returned_count: 1,
+        has_more: true,
+        window_complete: false,
+        next_cursor: expect.any(String),
+      },
+    });
+    expect(
+      await invokeJson(
+        "inbox",
+        "--agent",
+        recipientId,
+        "--cursor",
+        String((firstPage["page"] as {next_cursor: string}).next_cursor),
+        "--envelope",
+      ),
+    ).toMatchObject({
+      messages: [expect.objectContaining({message_id: directId})],
+      page: {has_more: false, window_complete: true},
+    });
+    expect(
+      await invokeJson(
+        "msg",
+        "inbox",
+        "--agent",
+        recipientId,
+        "--unread-only",
+        "--envelope",
+      ),
+    ).toMatchObject({
+      messages: [expect.objectContaining({message_id: broadcastId})],
+      page: {returned_count: 1, window_complete: true},
+    });
+    const invalidCursor = await invoke(
+      "msg",
+      "inbox",
+      "--agent",
+      recipientId,
+      "--cursor",
+      "not-a-cursor",
+      "--envelope",
+      "--json",
+    );
+    expect(invalidCursor.exitCode).toBe(1);
+    expect(JSON.parse(invalidCursor.stdout)).toMatchObject({error_code: "invalid_cursor"});
     const unknownRead = await invoke("msg", "read", "msg_missing", "--json");
     expect(unknownRead.exitCode).toBe(1);
     expect(JSON.parse(unknownRead.stdout)).toMatchObject({error: "unknown message: msg_missing"});

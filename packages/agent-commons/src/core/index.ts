@@ -39,3 +39,5 @@ export {renderPlanDiff} from "./plan-diff.js";
 export type {PlanDiffVersion, RenderPlanDiffInput} from "./plan-diff.js";
 export {redactSecrets} from "./redaction.js";
 export type {RedactionResult} from "./redaction.js";
+export {decodeInboxCursor, encodeInboxCursor} from "./inbox-cursor.js";
+export type {InboxCursorValue} from "./inbox-cursor.js";

@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
-import {parseOptions} from "./argv.js";
+import {parseIntegerOption, parseOptions} from "./argv.js";
 import {
   localCommand,
   localPositional,
@@ -39,13 +39,51 @@ function messageBody(body: string | undefined, file: string | undefined): string
   throw new CommonsError("message body requires a positional body or --file");
 }
 
+function executeInbox(
+  argv: readonly string[],
+  coordinator: LocalCoordinator,
+  command: readonly string[],
+): LocalCommandResult {
+  const usage = localUsage(
+    command,
+    "[--agent AGENT] [--unread-only] [--limit LIMIT] [--cursor CURSOR] [--before MESSAGE_ID] [--envelope]",
+  );
+  const options = parseOptions(
+    argv,
+    [
+      {name: "--agent"},
+      {name: "--unread-only", flag: true},
+      {name: "--limit"},
+      {name: "--cursor"},
+      {name: "--before"},
+      {name: "--envelope", flag: true},
+    ],
+    usage,
+  );
+  const agentId = option(options, "agent") ?? null;
+  const paginated = ["unread-only", "limit", "cursor", "before", "envelope"].some(
+    (name) => option(options, name) !== undefined,
+  );
+  if (!paginated) return {value: coordinator.listMessages(agentId), exitCode: 0};
+
+  const cursor = option(options, "cursor");
+  const beforeMessageId = option(options, "before");
+  return {
+    value: coordinator.fetchInbox(agentId, {
+      unreadOnly: option(options, "unread-only") === "true",
+      limit: parseIntegerOption(option(options, "limit"), "--limit", usage, 50),
+      ...(cursor === undefined ? {} : {cursor}),
+      ...(beforeMessageId === undefined ? {} : {beforeMessageId}),
+    }),
+    exitCode: 0,
+  };
+}
+
 export function executeLocalInboxCommand(
   argv: readonly string[],
   coordinator: LocalCoordinator,
 ): LocalCommandResult {
-  const usage = localUsage(["inbox"], "[--agent AGENT]");
-  const options = parseOptions(argv, [{name: "--agent"}], usage);
-  return {value: coordinator.listMessages(option(options, "agent") ?? null), exitCode: 0};
+  return executeInbox(argv, coordinator, ["inbox"]);
 }
 
 export function executeLocalMessageCommand(
@@ -119,9 +157,7 @@ export function executeLocalMessageCommand(
   }
 
   if (selected.command === "inbox") {
-    const usage = localUsage(["msg", "inbox"], "[--agent AGENT]");
-    const options = parseOptions(selected.rest, [{name: "--agent"}], usage);
-    return {value: coordinator.listMessages(option(options, "agent") ?? null), exitCode: 0};
+    return executeInbox(selected.rest, coordinator, ["msg", "inbox"]);
   }
 
   const usage = localUsage(
