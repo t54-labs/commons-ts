@@ -7,6 +7,8 @@ import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
+import {createLocalMessageOperations} from "./local-messages.js";
+import type {LocalMessageOperations} from "./local-messages.js";
 import {createLocalPlanOperations} from "./local-plans.js";
 import type {LocalPlanOperations} from "./local-plans.js";
 import {createLocalResourceOperations} from "./local-resources.js";
@@ -82,7 +84,7 @@ export interface LocalStatus {
   recent_events: Array<Record<string, unknown>>;
 }
 
-export interface LocalStore extends LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
+export interface LocalStore extends LocalMessageOperations, LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
   readonly path: string;
   schemaVersion(): number;
   journalMode(): string;
@@ -398,7 +400,14 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     makeId,
     appendAudit,
   });
+  const messageOperations = createLocalMessageOperations({
+    database,
+    now: () => resourceClock().timestamp,
+    makeId,
+    appendAudit,
+  });
   return {
+    ...messageOperations,
     ...planOperations,
     ...resourceOperations,
     ...taskOperations,

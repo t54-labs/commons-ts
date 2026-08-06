@@ -9,6 +9,8 @@ export type {
   LocalLeaseForceReleaseResult,
   LocalLeaseReleaseResult,
   LocalLeaseRenewResult,
+  LocalMessageAckResult,
+  LocalMessageSendResult,
   LocalPlanPublishResult,
   LocalTaskCreateResult,
   RegisterLocalAgentInput,

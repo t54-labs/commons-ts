@@ -14,6 +14,10 @@ import type {
   LocalLeaseRecord,
   LocalLeaseReleaseInput,
   LocalLeaseRenewInput,
+  LocalMessageAckMutation,
+  LocalMessageMutation,
+  LocalMessageRecord,
+  LocalMessageSendInput,
   LocalPlanDiffResult,
   LocalPlanMutation,
   LocalPlanPublishInput,
@@ -109,6 +113,17 @@ export interface LocalPlanPublishResult {
   version: number;
 }
 
+export interface LocalMessageSendResult {
+  message_id: string;
+  thread_id: string;
+  redacted: boolean;
+}
+
+export interface LocalMessageAckResult {
+  ok: true;
+  message_id: string;
+}
+
 export interface LocalCoordinator {
   registerAgent(input?: RegisterLocalAgentInput): RegisterLocalAgentResult;
   heartbeatAgent(agentId: string, status?: string): LocalAgentHeartbeatResult;
@@ -122,6 +137,11 @@ export interface LocalCoordinator {
   publishPlan(input: LocalPlanPublishInput): LocalPlanPublishResult;
   showPlans(taskId: string): LocalPlanRecord[];
   diffPlans(taskId: string, fromVersion: number, toVersion: number): LocalPlanDiffResult;
+  sendMessage(input: LocalMessageSendInput): LocalMessageSendResult;
+  listMessages(agentId?: string | null): LocalMessageRecord[];
+  readMessage(messageId: string): LocalMessageRecord;
+  replyMessage(messageId: string, body: string, senderAgentId?: string | null): LocalMessageSendResult;
+  ackMessage(messageId: string): LocalMessageAckResult;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -186,6 +206,20 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     if (!options.board) return;
     options.board.publishAuditEvent({...mutation.audit});
     options.board.publishPlan({...mutation.plan});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function publishMessageMutation(mutation: LocalMessageMutation): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    options.board.publishMessage({...mutation.message});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function publishMessageAck(mutation: LocalMessageAckMutation): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    if (mutation.message) options.board.publishMessage({...mutation.message});
     options.board.publishStatus({...options.store.currentStatus(version)});
   }
 
@@ -299,6 +333,39 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     showPlans: (taskId) => options.store.showPlans(taskId),
     diffPlans: (taskId, fromVersion, toVersion) =>
       options.store.diffPlans(taskId, fromVersion, toVersion),
+    sendMessage: (input) => {
+      const mutation = options.store.sendMessage(input);
+      publishMessageMutation(mutation);
+      return {
+        message_id: mutation.message.message_id,
+        thread_id: mutation.message.thread_id,
+        redacted: mutation.redacted,
+      };
+    },
+    listMessages: (agentId = null) => options.store.listMessages(agentId),
+    readMessage: (messageId) => options.store.getMessage(messageId),
+    replyMessage: (messageId, body, senderAgentId = null) => {
+      const original = options.store.getMessage(messageId);
+      const mutation = options.store.sendMessage({
+        body,
+        senderAgentId,
+        recipientAgentId: original.sender_agent_id,
+        taskId: original.task_id,
+        threadId: original.thread_id,
+        messageType: "answer",
+      });
+      publishMessageMutation(mutation);
+      return {
+        message_id: mutation.message.message_id,
+        thread_id: mutation.message.thread_id,
+        redacted: mutation.redacted,
+      };
+    },
+    ackMessage: (messageId) => {
+      const mutation = options.store.ackMessage(messageId);
+      publishMessageAck(mutation);
+      return {ok: true, message_id: messageId};
+    },
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

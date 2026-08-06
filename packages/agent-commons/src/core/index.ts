@@ -37,3 +37,5 @@ export {
 export {posixShellJoin, posixShellQuote} from "./shell.js";
 export {renderPlanDiff} from "./plan-diff.js";
 export type {PlanDiffVersion, RenderPlanDiffInput} from "./plan-diff.js";
+export {redactSecrets} from "./redaction.js";
+export type {RedactionResult} from "./redaction.js";

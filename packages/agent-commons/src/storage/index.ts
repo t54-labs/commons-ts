@@ -9,6 +9,15 @@ export type {
   OpenLocalStoreOptions,
   PersistAgentRegistration,
 } from "./local-store.js";
+export {createLocalMessageOperations} from "./local-messages.js";
+export type {
+  CreateLocalMessageOperationsOptions,
+  LocalMessageAckMutation,
+  LocalMessageMutation,
+  LocalMessageOperations,
+  LocalMessageRecord,
+  LocalMessageSendInput,
+} from "./local-messages.js";
 export {createLocalPlanOperations} from "./local-plans.js";
 export type {
   CreateLocalPlanOperationsOptions,
