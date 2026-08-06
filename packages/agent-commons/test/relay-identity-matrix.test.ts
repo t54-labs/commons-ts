@@ -405,6 +405,85 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
         ),
       ).toMatchObject({agent_id: agentId, status: "busy", active: true});
 
+      const blocker = invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "task",
+        "create",
+        `Prepare ${clientLabel}-${relayLabel}`,
+      ) as Record<string, unknown>;
+      const task = invoke(
+        client,
+        home,
+        token,
+        "remote",
+        "task",
+        "create",
+        `Ship ${clientLabel}-${relayLabel}`,
+        "--owner",
+        agentId,
+        "--status",
+        "in_progress",
+        "--progress",
+        "20",
+        "--blocked-by",
+        String(blocker["task_id"]),
+      ) as Record<string, unknown>;
+      expect(task).toMatchObject({
+        project_id: "matrix",
+        owner_agent_id: agentId,
+        status: "in_progress",
+        progress_percent: 20,
+        blocked_by: [blocker["task_id"]],
+        version: 1,
+      });
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "task",
+          "update",
+          String(task["task_id"]),
+          "--status",
+          "ready_for_review",
+          "--progress",
+          "80",
+          "--expected-version",
+          "1",
+        ),
+      ).toMatchObject({status: "ready_for_review", progress_percent: 80, version: 2});
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "task",
+          "list",
+          "--status",
+          "ready_for_review",
+          "--owner",
+          agentId,
+          "--limit",
+          "10",
+        ),
+      ).toEqual([expect.objectContaining({task_id: task["task_id"]})]);
+      expect(
+        invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "task",
+          "show",
+          String(task["task_id"]),
+        ),
+      ).toMatchObject({task_id: task["task_id"], blocked_by: [blocker["task_id"]]});
+
       {
         const resourceId = `git-branch:matrix/${clientLabel}-${relayLabel}`;
         const lease = invoke(

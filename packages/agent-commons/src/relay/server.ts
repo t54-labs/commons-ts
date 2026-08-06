@@ -463,6 +463,35 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     },
   );
 
+  app.get(
+    "/v1/tasks",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      return store.listTasks(projectId, {
+        ...(query["status"] ? {status: String(query["status"])} : {}),
+        ...(query["owner_agent_id"]
+          ? {ownerAgentId: String(query["owner_agent_id"])}
+          : {}),
+        limit: integerQuery(query, "limit", 100, 1, 500),
+      });
+    },
+  );
+
+  app.get(
+    "/v1/tasks/:taskId",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const params = request.params as {taskId: string};
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      return store.getTask(projectId, params.taskId);
+    },
+  );
+
   app.post(
     "/v1/agents/register",
     {schema: {body: RelayObjectBodySchema}},
@@ -493,6 +522,30 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as Record<string, unknown>)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
       return store.sendMessage(body);
+    },
+  );
+
+  app.post(
+    "/v1/tasks",
+    {schema: {body: RelayObjectBodySchema}},
+    async (request, reply) => {
+      requireAuth(request);
+      const body = {...(request.body as Record<string, unknown>)};
+      body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
+      void reply.code(201);
+      return store.createTask(body);
+    },
+  );
+
+  app.patch(
+    "/v1/tasks/:taskId",
+    {schema: {body: RelayObjectBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as Record<string, unknown>)};
+      const params = request.params as {taskId: string};
+      body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.updateTask(params.taskId, body);
     },
   );
 

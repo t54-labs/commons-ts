@@ -27,3 +27,11 @@ export type {
 } from "./leases.js";
 export {RelayEventSchema, RelayEventValidator} from "./events.js";
 export type {RelayEvent} from "./events.js";
+export {RELAY_TASK_STATUSES} from "./tasks.js";
+export type {
+  RelayTaskListOptions,
+  RelayTaskOwner,
+  RelayTaskPayload,
+  RelayTaskRecord,
+  RelayTaskStatus,
+} from "./tasks.js";

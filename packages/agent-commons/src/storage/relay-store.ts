@@ -18,6 +18,9 @@ import type {
   RelayMessageArchive,
   RelayMessagePayload,
   RelayMessageRecord,
+  RelayTaskListOptions,
+  RelayTaskPayload,
+  RelayTaskRecord,
 } from "../contracts/index.js";
 import {
   canonicalJson,
@@ -32,6 +35,8 @@ import {
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
 import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
+import {relayPresence} from "./relay-presence.js";
+import {createRelayTaskOperations} from "./relay-tasks.js";
 import {RELAY_SCHEMA} from "./relay-schema.js";
 
 export interface OpenRelayStoreOptions {
@@ -109,6 +114,10 @@ export interface RelayStore {
     projectId?: string | null,
     fencingEpoch?: unknown,
   ): RelayLeaseRelease;
+  createTask(payload: RelayTaskPayload): RelayTaskRecord;
+  updateTask(taskId: string, payload: RelayTaskPayload): RelayTaskRecord;
+  listTasks(projectId: string, options?: RelayTaskListOptions): RelayTaskRecord[];
+  getTask(projectId: string, taskId: string): RelayTaskRecord;
   eventsAfter(projectId: string, afterEventId: number, limit?: number): RelayEvent[];
   status(projectId: string): RelayStatus;
   close(): void;
@@ -269,22 +278,9 @@ function parseAuditPayload(value: string): Record<string, unknown> {
 }
 
 function agentWithPresence(agent: RelayAgentRecord, now: DateFactory): RelayAgentPresence {
-  const heartbeat = Date.parse(agent.heartbeat_at);
-  const ageSeconds = Number.isFinite(heartbeat)
-    ? Math.max(0, Math.floor((now().getTime() - heartbeat) / 1_000))
-    : 1_000_000_000;
-  const presence =
-    agent.status === "offline" || ageSeconds > 30 * 60
-      ? "offline"
-      : agent.status === "idle" || ageSeconds > 2 * 60
-        ? "idle"
-        : "online";
   return {
     ...agent,
-    presence,
-    active: presence !== "offline",
-    last_seen_at: agent.heartbeat_at,
-    last_seen_seconds: ageSeconds,
+    ...relayPresence(agent.status, agent.heartbeat_at, now),
   };
 }
 
@@ -850,6 +846,13 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         resourceId,
       ),
   });
+  const tasks = createRelayTaskOperations({
+    database,
+    now,
+    makeId,
+    appendAudit: (eventType, payload, createdAt, projectId, actorAgentId) =>
+      appendRelayAudit(database, eventType, payload, createdAt, projectId, actorAgentId),
+  });
 
   return {
     path,
@@ -872,6 +875,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       ).map((agent) => agentWithPresence(agent, now)),
     ...messages,
     ...leases,
+    ...tasks,
     eventsAfter: (projectId, afterEventId, limit = 100) => {
       const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
       const rows = database

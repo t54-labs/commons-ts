@@ -7,6 +7,7 @@ import type {
 } from "../config/index.js";
 import {
   RELAY_LEASE_MODES,
+  RELAY_TASK_STATUSES,
   RemoteClientError,
   RemotePolicyDenied,
 } from "../contracts/index.js";
@@ -21,6 +22,9 @@ import type {
   RelayMessageAck,
   RelayMessageArchive,
   RelayMessageRecord,
+  RelayTaskListOptions,
+  RelayTaskPayload,
+  RelayTaskRecord,
 } from "../contracts/index.js";
 import {
   canonicalJson,
@@ -141,6 +145,14 @@ export interface RelayClient {
     fencingEpoch: number,
     project?: string,
   ): Promise<RelayLeaseRelease>;
+  createTask(payload: RelayTaskPayload, project?: string): Promise<RelayTaskRecord>;
+  updateTask(
+    taskId: string,
+    payload: RelayTaskPayload,
+    project?: string,
+  ): Promise<RelayTaskRecord>;
+  listTasks(options?: RelayTaskListOptions, project?: string): Promise<RelayTaskRecord[]>;
+  getTask(taskId: string, project?: string): Promise<RelayTaskRecord>;
   streamEvents(options?: RelayEventStreamOptions): AsyncGenerator<RelayEvent>;
   close(): Promise<void>;
 }
@@ -191,6 +203,70 @@ function invalidLeaseResponse(message: string): RemoteClientError {
     code: "relay_invalid_response",
     remediation: "Check that the remote runs a compatible Commons Relay.",
   });
+}
+
+function invalidTaskResponse(message: string): RemoteClientError {
+  return new RemoteClientError(message, {
+    code: "relay_invalid_response",
+    remediation: "Check that the remote runs a compatible Commons Relay.",
+  });
+}
+
+function relayTaskRecord(
+  value: unknown,
+  context: string,
+  expected: {projectId?: string; taskId?: string} = {},
+): RelayTaskRecord {
+  if (!isRecord(value)) throw invalidTaskResponse(`${context} must be an object`);
+  const owner = value["owner"];
+  const nullableStrings = [
+    "summary",
+    "owner_agent_id",
+    "current_step",
+    "next_step",
+    "blocked_reason",
+    "completed_at",
+  ];
+  if (
+    typeof value["task_id"] !== "string" ||
+    typeof value["project_id"] !== "string" ||
+    typeof value["title"] !== "string" ||
+    !RELAY_TASK_STATUSES.includes(value["status"] as (typeof RELAY_TASK_STATUSES)[number]) ||
+    !Number.isSafeInteger(value["version"]) ||
+    Number(value["version"]) < 1 ||
+    typeof value["created_at"] !== "string" ||
+    typeof value["updated_at"] !== "string" ||
+    nullableStrings.some(
+      (field) => value[field] !== null && typeof value[field] !== "string",
+    ) ||
+    (value["progress_percent"] !== null &&
+      (!Number.isSafeInteger(value["progress_percent"]) ||
+        Number(value["progress_percent"]) < 0 ||
+        Number(value["progress_percent"]) > 100)) ||
+    !Array.isArray(value["blocked_by"]) ||
+    value["blocked_by"].some((item) => typeof item !== "string") ||
+    (owner !== null &&
+      (!isRecord(owner) ||
+        typeof owner["agent_id"] !== "string" ||
+        (owner["handle"] !== null && typeof owner["handle"] !== "string") ||
+        (owner["contact_code"] !== null && typeof owner["contact_code"] !== "string") ||
+        typeof owner["runtime"] !== "string" ||
+        typeof owner["status"] !== "string" ||
+        typeof owner["heartbeat_at"] !== "string" ||
+        !new Set(["idle", "offline", "online"]).has(String(owner["presence"])) ||
+        typeof owner["active"] !== "boolean" ||
+        typeof owner["last_seen_at"] !== "string" ||
+        !Number.isSafeInteger(owner["last_seen_seconds"])))
+  ) {
+    throw invalidTaskResponse(`${context} has invalid task fields`);
+  }
+  if (
+    (expected.projectId !== undefined && value["project_id"] !== expected.projectId) ||
+    (expected.taskId !== undefined && value["task_id"] !== expected.taskId)
+  ) {
+    throw invalidTaskResponse(`${context} does not match the request context`);
+  }
+  return value as unknown as RelayTaskRecord;
 }
 
 interface ExpectedLeaseContext {
@@ -1082,6 +1158,78 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     return response as unknown as RelayLeaseRelease;
   }
 
+  async function createTask(
+    payload: RelayTaskPayload,
+    project?: string,
+  ): Promise<RelayTaskRecord> {
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "POST",
+      path: "/v1/tasks",
+      project: resolvedProject,
+      payload: {...payload},
+      retry: false,
+    });
+    return relayTaskRecord(response, "relay task creation response", {
+      projectId: resolvedProject,
+    });
+  }
+
+  async function updateTask(
+    taskId: string,
+    payload: RelayTaskPayload,
+    project?: string,
+  ): Promise<RelayTaskRecord> {
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "PATCH",
+      path: `/v1/tasks/${encodeURIComponent(taskId)}`,
+      project: resolvedProject,
+      payload: {...payload},
+      retry: false,
+    });
+    return relayTaskRecord(response, "relay task update response", {
+      projectId: resolvedProject,
+      taskId,
+    });
+  }
+
+  async function listTasks(
+    taskOptions: RelayTaskListOptions = {},
+    project?: string,
+  ): Promise<RelayTaskRecord[]> {
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "GET",
+      path: "/v1/tasks",
+      project: resolvedProject,
+      query: {
+        status: taskOptions.status,
+        owner_agent_id: taskOptions.ownerAgentId,
+        limit: taskOptions.limit ?? 100,
+      },
+    });
+    if (!Array.isArray(response)) {
+      throw invalidTaskResponse("relay task list response must be an array");
+    }
+    return response.map((item) =>
+      relayTaskRecord(item, "relay task list item", {projectId: resolvedProject}),
+    );
+  }
+
+  async function getTask(taskId: string, project?: string): Promise<RelayTaskRecord> {
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "GET",
+      path: `/v1/tasks/${encodeURIComponent(taskId)}`,
+      project: resolvedProject,
+    });
+    return relayTaskRecord(response, "relay task response", {
+      projectId: resolvedProject,
+      taskId,
+    });
+  }
+
   async function* streamEvents(
     streamOptions: RelayEventStreamOptions = {},
   ): AsyncGenerator<RelayEvent> {
@@ -1234,6 +1382,10 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     listLeases,
     renewLease,
     releaseLease,
+    createTask,
+    updateTask,
+    listTasks,
+    getTask,
     streamEvents,
     close: async () => {
       if (closed) return;

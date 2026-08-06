@@ -116,6 +116,18 @@ export type {
   RelayLeaseClockSnapshot,
   RelayLeaseOperations,
 } from "./relay-leases.js";
+export {createRelayTaskOperations} from "./relay-tasks.js";
+export type {
+  CreateRelayTaskOperationsOptions,
+  RelayTaskOperations,
+} from "./relay-tasks.js";
+export type {
+  RelayTaskListOptions,
+  RelayTaskOwner,
+  RelayTaskPayload,
+  RelayTaskRecord,
+  RelayTaskStatus,
+} from "../contracts/tasks.js";
 export type {
   RelayInboxMessage,
   RelayInboxOptions,
