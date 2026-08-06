@@ -21,15 +21,15 @@ The completed vertical slices currently include:
   Agent foundations;
 - Relay Agent identity, durable messaging, durable SSE subscriptions, and
   atomic fenced leases;
-- local task lifecycle, resource aliases, and fenced lease acquire/conflict/
-  renew/release/force-release behavior through the CLI, SQLite, and filesystem
-  Board;
+- local task and versioned-plan lifecycle, resource aliases, and fenced lease
+  acquire/conflict/renew/release/force-release behavior through the CLI,
+  SQLite, and filesystem Board;
 - remote CLI commands for configuration/status, Agents, messages/inbox, and
   lease acquire/list/renew/release; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, local plans/messages/context/artifacts/audit/export/watch, runtime
+Remote tasks, local messages/context/artifacts/audit/export/watch, runtime
 adapters, Console, packaging, operational hardening, and production cutover
 gates remain open.
 

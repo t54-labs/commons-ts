@@ -14,6 +14,10 @@ import type {
   LocalLeaseRecord,
   LocalLeaseReleaseInput,
   LocalLeaseRenewInput,
+  LocalPlanDiffResult,
+  LocalPlanMutation,
+  LocalPlanPublishInput,
+  LocalPlanRecord,
   LocalResourceAliasRecord,
   LocalResourceRecord,
   LocalResourceView,
@@ -99,6 +103,12 @@ export interface LocalTaskCreateResult {
   status: "created";
 }
 
+export interface LocalPlanPublishResult {
+  plan_id: string;
+  task_id: string;
+  version: number;
+}
+
 export interface LocalCoordinator {
   registerAgent(input?: RegisterLocalAgentInput): RegisterLocalAgentResult;
   heartbeatAgent(agentId: string, status?: string): LocalAgentHeartbeatResult;
@@ -109,6 +119,9 @@ export interface LocalCoordinator {
   updateTask(taskId: string, input?: LocalTaskUpdateInput): LocalTaskRecord;
   listTasks(): LocalTaskRecord[];
   showTask(taskId: string): LocalTaskRecord;
+  publishPlan(input: LocalPlanPublishInput): LocalPlanPublishResult;
+  showPlans(taskId: string): LocalPlanRecord[];
+  diffPlans(taskId: string, fromVersion: number, toVersion: number): LocalPlanDiffResult;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -166,6 +179,13 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     if (!options.board) return;
     options.board.publishAuditEvent({...mutation.audit});
     options.board.publishTask({...mutation.task});
+    options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function publishPlanMutation(mutation: LocalPlanMutation): void {
+    if (!options.board) return;
+    options.board.publishAuditEvent({...mutation.audit});
+    options.board.publishPlan({...mutation.plan});
     options.board.publishStatus({...options.store.currentStatus(version)});
   }
 
@@ -267,6 +287,18 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     },
     listTasks: () => options.store.listTasks(),
     showTask: (taskId) => options.store.getTask(taskId),
+    publishPlan: (input) => {
+      const mutation = options.store.publishPlan(input);
+      publishPlanMutation(mutation);
+      return {
+        plan_id: mutation.plan.plan_id,
+        task_id: mutation.plan.task_id,
+        version: mutation.plan.version,
+      };
+    },
+    showPlans: (taskId) => options.store.showPlans(taskId),
+    diffPlans: (taskId, fromVersion, toVersion) =>
+      options.store.diffPlans(taskId, fromVersion, toVersion),
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

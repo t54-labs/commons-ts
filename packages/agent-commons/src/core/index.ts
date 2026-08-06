@@ -35,3 +35,5 @@ export {
   relayLeaseTtlSeconds,
 } from "./lease.js";
 export {posixShellJoin, posixShellQuote} from "./shell.js";
+export {renderPlanDiff} from "./plan-diff.js";
+export type {PlanDiffVersion, RenderPlanDiffInput} from "./plan-diff.js";

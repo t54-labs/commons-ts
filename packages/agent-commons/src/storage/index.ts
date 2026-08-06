@@ -9,6 +9,15 @@ export type {
   OpenLocalStoreOptions,
   PersistAgentRegistration,
 } from "./local-store.js";
+export {createLocalPlanOperations} from "./local-plans.js";
+export type {
+  CreateLocalPlanOperationsOptions,
+  LocalPlanDiffResult,
+  LocalPlanMutation,
+  LocalPlanOperations,
+  LocalPlanPublishInput,
+  LocalPlanRecord,
+} from "./local-plans.js";
 export {createLocalResourceOperations} from "./local-resources.js";
 export type {
   CreateLocalResourceOperationsOptions,

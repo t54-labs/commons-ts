@@ -7,6 +7,8 @@ import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
+import {createLocalPlanOperations} from "./local-plans.js";
+import type {LocalPlanOperations} from "./local-plans.js";
 import {createLocalResourceOperations} from "./local-resources.js";
 import type {LocalResourceOperations} from "./local-resources.js";
 import {LOCAL_SCHEMA, LOCAL_SCHEMA_COLUMNS, LOCAL_SCHEMA_VERSION} from "./local-schema.js";
@@ -80,7 +82,7 @@ export interface LocalStatus {
   recent_events: Array<Record<string, unknown>>;
 }
 
-export interface LocalStore extends LocalResourceOperations, LocalTaskOperations {
+export interface LocalStore extends LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
   readonly path: string;
   schemaVersion(): number;
   journalMode(): string;
@@ -361,51 +363,43 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       };
     },
   );
-  const resourceOperations = createLocalResourceOperations({
-    database,
-    clock: resourceClock,
-    makeId,
-    appendAudit: (
+  const appendAudit = (
+    eventType: string,
+    payload: Record<string, unknown>,
+    createdAt: string,
+    actorAgentId: string | null,
+    taskId: string | null = null,
+    resourceId: string | null = null,
+  ): LocalAuditEvent =>
+    appendAuditEvent(
+      database,
       eventType,
       payload,
       createdAt,
       actorAgentId,
-      taskId = null,
-      resourceId = null,
-    ) =>
-      appendAuditEvent(
-        database,
-        eventType,
-        payload,
-        createdAt,
-        actorAgentId,
-        taskId,
-        resourceId,
-      ),
+      taskId,
+      resourceId,
+    );
+  const resourceOperations = createLocalResourceOperations({
+    database,
+    clock: resourceClock,
+    makeId,
+    appendAudit,
   });
   const taskOperations = createLocalTaskOperations({
     database,
     now: () => resourceClock().timestamp,
     makeId,
-    appendAudit: (
-      eventType,
-      payload,
-      createdAt,
-      actorAgentId,
-      taskId = null,
-      resourceId = null,
-    ) =>
-      appendAuditEvent(
-        database,
-        eventType,
-        payload,
-        createdAt,
-        actorAgentId,
-        taskId,
-        resourceId,
-      ),
+    appendAudit,
+  });
+  const planOperations = createLocalPlanOperations({
+    database,
+    now: () => resourceClock().timestamp,
+    makeId,
+    appendAudit,
   });
   return {
+    ...planOperations,
     ...resourceOperations,
     ...taskOperations,
     path: options.paths.localDatabase,
