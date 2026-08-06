@@ -10,6 +10,7 @@ import {
   canonicalResourceId,
   isFencedLeaseMode,
   leaseModesConflict,
+  posixShellJoin,
   relayLeaseMode,
   relayLeaseTtlSeconds,
 } from "../core/index.js";
@@ -23,7 +24,7 @@ export interface RelayLeaseOperations {
     leaseId: string,
     holderAgentId?: string | null,
     projectId?: string | null,
-    fencingEpoch?: number | null,
+    fencingEpoch?: unknown,
   ): RelayLeaseRelease;
 }
 
@@ -69,16 +70,13 @@ function required(payload: RelayLeasePayload, key: string): string {
   if (value === null || value === undefined || value === "") {
     throw new RelayError(`missing required field: ${key}`);
   }
-  return String(value);
-}
-
-function posixShellQuote(value: string): string {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
-}
-
-function posixShellJoin(parts: readonly string[]): string {
-  return parts.map(posixShellQuote).join(" ");
+  if (typeof value !== "string") {
+    throw new RelayError(`invalid field type: ${key}`, {
+      code: "invalid_field_type",
+      details: {field: key, expected: "string"},
+    });
+  }
+  return value;
 }
 
 function matchesFencingEpoch(value: unknown, expected: number): boolean {
@@ -166,6 +164,13 @@ export function createRelayLeaseOperations(
     const mode = relayLeaseMode(payload["mode"]);
     const ttlSeconds = relayLeaseTtlSeconds(payload);
     const holder = required(payload, "holder_agent_id");
+    const reason = payload["reason"];
+    if (reason !== null && reason !== undefined && typeof reason !== "string") {
+      throw new RelayError("invalid field type: reason", {
+        code: "invalid_field_type",
+        details: {field: "reason", expected: "string or null"},
+      });
+    }
     const registered = database
       .prepare("SELECT 1 FROM agents WHERE project_id = ? AND agent_id = ?")
       .get(projectId, holder);
@@ -303,7 +308,7 @@ export function createRelayLeaseOperations(
         resource.canonical_id,
         mode,
         holder,
-        payload["reason"] == null ? null : String(payload["reason"]),
+        reason ?? null,
         fencingEpoch,
         clock.timestamp,
         clock.seconds + ttlSeconds,
@@ -417,7 +422,7 @@ export function createRelayLeaseOperations(
       leaseId: string,
       holderAgentId?: string | null,
       projectId?: string | null,
-      fencingEpoch?: number | null,
+      fencingEpoch?: unknown,
     ): RelayLeaseRelease => {
       const lease = database
         .prepare("SELECT * FROM leases WHERE lease_id = ?")

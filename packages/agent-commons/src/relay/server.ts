@@ -5,10 +5,17 @@ import Fastify from "fastify";
 import type {FastifyError, FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import type {CommonsPaths} from "../config/index.js";
 import {RelayError} from "../contracts/index.js";
+import type {RelayLeasePayload} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import {openRelayStore} from "../storage/index.js";
 import type {RelayAgentPayload, RelayStore} from "../storage/index.js";
-import {RelayObjectBodySchema, RelayProjectQuerySchema} from "./contracts.js";
+import {
+  RelayLeaseAcquireBodySchema,
+  RelayLeaseReleaseBodySchema,
+  RelayLeaseRenewBodySchema,
+  RelayObjectBodySchema,
+  RelayProjectQuerySchema,
+} from "./contracts.js";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
 const MAX_QUERY_LIMIT = 10_000;
@@ -208,7 +215,10 @@ function configureErrors(app: FastifyInstance): void {
       return;
     }
     if (error.validation) {
-      const relayError = new RelayError("json body must be an object");
+      const relayError = new RelayError("request does not match the Relay contract", {
+        code: "relay_validation_error",
+        remediation: "Check required fields, field types, and unsupported properties.",
+      });
       void reply.code(400).send(errorPayload(relayError));
       return;
     }
@@ -247,6 +257,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     bodyLimit: MAX_REQUEST_BODY_BYTES,
     requestTimeout: 15_000,
     connectionTimeout: 15_000,
+    ajv: {customOptions: {coerceTypes: false}},
   });
   let closed = false;
   const eventStreams = new Set<AbortController>();
@@ -360,6 +371,18 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
   );
 
   app.get(
+    "/v1/leases",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      const activeOnly = queryValue(query, "active", "false").toLowerCase() === "true";
+      return store.listLeases(projectId, activeOnly);
+    },
+  );
+
+  app.get(
     "/v1/messages/:messageId",
     {schema: {querystring: RelayProjectQuerySchema}},
     async (request) => {
@@ -401,6 +424,46 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as Record<string, unknown>)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
       return store.sendMessage(body);
+    },
+  );
+
+  app.post(
+    "/v1/leases/acquire",
+    {schema: {body: RelayLeaseAcquireBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
+      body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.acquireLease(body);
+    },
+  );
+
+  app.post(
+    "/v1/leases/:leaseId/renew",
+    {schema: {body: RelayLeaseRenewBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
+      const params = request.params as {leaseId: string};
+      body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.renewLease(params.leaseId, body);
+    },
+  );
+
+  app.post(
+    "/v1/leases/:leaseId/release",
+    {schema: {body: RelayLeaseReleaseBodySchema}},
+    async (request) => {
+      requireAuth(request);
+      const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
+      const params = request.params as {leaseId: string};
+      const projectId = reconcileProjectContext(body["project_id"], projectHeader(request));
+      return store.releaseLease(
+        params.leaseId,
+        typeof body["holder_agent_id"] === "string" ? body["holder_agent_id"] : null,
+        projectId,
+        body["fencing_epoch"],
+      );
     },
   );
 

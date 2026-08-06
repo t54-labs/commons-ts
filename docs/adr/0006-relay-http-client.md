@@ -74,10 +74,18 @@ The initial identity client proves through real loopback sockets:
   retry, bounded early-EOF backoff, and single-subscriber ownership;
 - Relay restart with durable replay against the same SQLite database;
 - TypeScript event subscription against both the TypeScript Relay and a real
-  frozen Python 0.4.0 Relay process.
+  frozen Python 0.4.0 Relay process;
+- authenticated lease acquire, list, conflict, renew, and idempotent release
+  over real loopback HTTP with strict Project and fencing context;
+- fail-closed validation of malformed lease responses and shell-safe conflict
+  guidance rewritten with the actual remote and Project; and
+- the TypeScript Relay client completing the fenced lease lifecycle against a
+  real frozen Python 0.4.0 Relay process.
 
-The tests live in
-`packages/agent-commons/test/remote-client.test.ts`.
+The tests live in `packages/agent-commons/test/remote-client.test.ts`,
+`packages/agent-commons/test/remote-lease-client.test.ts`,
+`packages/agent-commons/test/relay-lease-http.test.ts`, and
+`packages/agent-commons/test/relay-identity-matrix.test.ts`.
 
 ## Remaining acceptance gates
 
@@ -87,8 +95,7 @@ The tests live in
   recovery after process restart and machine sleep/wake.
 - Prove proxy authentication, TLS errors, cancellation, malformed UTF-8,
   chunked oversized responses, and graceful shutdown with live requests.
-- Extend the process matrix as lease, task, Console, and audit endpoint families
-  land.
+- Extend the process matrix as task, Console, and audit endpoint families land.
 - Evaluate WebSocket only behind the same durable cursor contract.
 
 ## Alternatives considered

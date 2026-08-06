@@ -42,7 +42,10 @@ Primary references:
    transport reconciliation plus one semantic storage operation.
 8. Test release behavior over a real loopback TCP socket. Fastify injection is
    useful for narrow unit feedback but cannot satisfy an end-to-end gate.
-9. Do not expose Fastify plugins or types through the public npm interface.
+9. Disable Ajv type coercion. Wire values retain their JSON types, endpoint
+   schemas reject malformed fields, and explicit domain parsers own every
+   accepted string-to-number conversion.
+10. Do not expose Fastify plugins or types through the public npm interface.
 
 ## Evidence
 
@@ -52,6 +55,8 @@ real `127.0.0.1` socket:
 - unauthenticated health and authenticated Relay routes;
 - Agent registration, listing, heartbeat, and status against real SQLite;
 - body/header Project reconciliation and mismatch rejection;
+- endpoint-specific lease validation that rejects object-shaped identifiers,
+  unsupported fields, and non-decimal fencing strings without mutating them;
 - a stable 413 envelope at the 1 MiB body limit;
 - cache prevention and MIME-sniffing response headers;
 - authenticated not-found behavior and graceful server close.

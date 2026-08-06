@@ -107,7 +107,7 @@ export interface RelayStore {
     leaseId: string,
     holderAgentId?: string | null,
     projectId?: string | null,
-    fencingEpoch?: number | null,
+    fencingEpoch?: unknown,
   ): RelayLeaseRelease;
   eventsAfter(projectId: string, afterEventId: number, limit?: number): RelayEvent[];
   status(projectId: string): RelayStatus;

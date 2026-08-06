@@ -5,15 +5,29 @@ import type {
   RemoteConfigStore,
   RemoteDefinition,
 } from "../config/index.js";
-import {RemoteClientError, RemotePolicyDenied} from "../contracts/index.js";
+import {
+  RELAY_LEASE_MODES,
+  RemoteClientError,
+  RemotePolicyDenied,
+} from "../contracts/index.js";
 import type {
   RelayEvent,
   RelayInboxMessage,
+  RelayLeasePayload,
+  RelayLeaseRecord,
+  RelayLeaseRelease,
+  RelayLeaseRenewal,
+  RelayLeaseState,
   RelayMessageAck,
   RelayMessageArchive,
   RelayMessageRecord,
 } from "../contracts/index.js";
-import {canonicalJson} from "../core/index.js";
+import {
+  canonicalJson,
+  canonicalResourceId,
+  posixShellJoin,
+  relayLeaseTtlSeconds,
+} from "../core/index.js";
 import {parseRelayEventStream} from "./sse.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -112,6 +126,21 @@ export interface RelayClient {
   inbox(agentId: string, options?: RemoteInboxOptions, project?: string): Promise<RemoteInboxResult>;
   getMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageArchive>;
   ackMessage(messageId: string, agentId: string, project?: string): Promise<RelayMessageAck>;
+  acquireLease(payload: RelayLeasePayload, project?: string): Promise<RelayLeaseRecord>;
+  listLeases(activeOnly?: boolean, project?: string): Promise<RelayLeaseRecord[]>;
+  renewLease(
+    leaseId: string,
+    holderAgentId: string,
+    fencingEpoch: number,
+    ttl: string | number,
+    project?: string,
+  ): Promise<RelayLeaseRenewal>;
+  releaseLease(
+    leaseId: string,
+    holderAgentId: string,
+    fencingEpoch: number,
+    project?: string,
+  ): Promise<RelayLeaseRelease>;
   streamEvents(options?: RelayEventStreamOptions): AsyncGenerator<RelayEvent>;
   close(): Promise<void>;
 }
@@ -148,6 +177,127 @@ function normalizedDetails(value: unknown): Record<string, unknown> {
 
 function messageFrom(value: unknown, fallback: string): string {
   return typeof value === "string" && value.length > 0 ? value : fallback;
+}
+
+const RELAY_LEASE_STATES = new Set<RelayLeaseState>([
+  "active",
+  "expired",
+  "released",
+  "force_released",
+]);
+
+function invalidLeaseResponse(message: string): RemoteClientError {
+  return new RemoteClientError(message, {
+    code: "relay_invalid_response",
+    remediation: "Check that the remote runs a compatible Commons Relay.",
+  });
+}
+
+interface ExpectedLeaseContext {
+  projectId?: string;
+  leaseId?: string;
+  holderAgentId?: string;
+  resourceId?: string;
+  canonicalResourceId?: string;
+  mode?: string;
+  fencingEpoch?: number;
+}
+
+function relayLeaseRecord(
+  value: unknown,
+  context: string,
+  expected: ExpectedLeaseContext = {},
+): RelayLeaseRecord {
+  if (!isRecord(value)) throw invalidLeaseResponse(`${context} must be an object`);
+  const mode = value["mode"];
+  const state = value["state"];
+  const holderAgentId = value["holder_agent_id"];
+  const reason = value["reason"];
+  const releasedAt = value["released_at"];
+  if (
+    typeof value["lease_id"] !== "string" ||
+    typeof value["project_id"] !== "string" ||
+    typeof value["resource_id"] !== "string" ||
+    typeof value["canonical_resource_id"] !== "string" ||
+    !RELAY_LEASE_MODES.includes(mode as (typeof RELAY_LEASE_MODES)[number]) ||
+    !RELAY_LEASE_STATES.has(state as RelayLeaseState) ||
+    (holderAgentId !== null && typeof holderAgentId !== "string") ||
+    (reason !== null && typeof reason !== "string") ||
+    !Number.isSafeInteger(value["fencing_epoch"]) ||
+    typeof value["acquired_at"] !== "string" ||
+    typeof value["expires_at"] !== "number" ||
+    !Number.isFinite(value["expires_at"]) ||
+    (releasedAt !== null && typeof releasedAt !== "string")
+  ) {
+    throw invalidLeaseResponse(`${context} has invalid lease fields`);
+  }
+  if (
+    (expected.projectId !== undefined && value["project_id"] !== expected.projectId) ||
+    (expected.leaseId !== undefined && value["lease_id"] !== expected.leaseId) ||
+    (expected.holderAgentId !== undefined &&
+      value["holder_agent_id"] !== expected.holderAgentId) ||
+    (expected.resourceId !== undefined && value["resource_id"] !== expected.resourceId) ||
+    (expected.canonicalResourceId !== undefined &&
+      value["canonical_resource_id"] !== expected.canonicalResourceId) ||
+    (expected.mode !== undefined && value["mode"] !== expected.mode) ||
+    (expected.fencingEpoch !== undefined &&
+      value["fencing_epoch"] !== expected.fencingEpoch)
+  ) {
+    throw invalidLeaseResponse(`${context} does not match the request context`);
+  }
+  return value as unknown as RelayLeaseRecord;
+}
+
+function requiredLeaseString(value: unknown, field: string): string {
+  if (typeof value === "string" && value.length > 0) return value;
+  throw new RemoteClientError(`lease ${field} must be a non-empty string`, {
+    code: "relay_payload_invalid",
+    details: {field},
+  });
+}
+
+function leaseFencingEpoch(value: number): number {
+  if (Number.isSafeInteger(value)) return value;
+  throw new RemoteClientError("lease fencing_epoch must be a safe integer", {
+    code: "relay_payload_invalid",
+    details: {field: "fencing_epoch"},
+  });
+}
+
+function requestedLeaseMode(value: unknown): string {
+  const mode = value === null || value === undefined ? "write" : value;
+  if (
+    typeof mode === "string" &&
+    RELAY_LEASE_MODES.includes(mode as (typeof RELAY_LEASE_MODES)[number])
+  ) {
+    return mode;
+  }
+  throw new RemoteClientError("lease mode is invalid", {
+    code: "relay_payload_invalid",
+    details: {field: "mode"},
+  });
+}
+
+function requestedCanonicalResourceId(resourceId: string): string {
+  try {
+    return canonicalResourceId(resourceId);
+  } catch (error: unknown) {
+    throw new RemoteClientError("lease resource_id is invalid", {
+      code: "relay_payload_invalid",
+      details: {field: "resource_id"},
+      cause: error,
+    });
+  }
+}
+
+function renewalTtlArgument(payload: RelayLeasePayload): string {
+  if (payload["ttl"] !== null && payload["ttl"] !== undefined && payload["ttl"] !== "") {
+    return String(payload["ttl"]);
+  }
+  if (payload["ttl_seconds"] !== null && payload["ttl_seconds"] !== undefined) {
+    return `${relayLeaseTtlSeconds(payload)}s`;
+  }
+  return "30m";
 }
 
 function errorFromResponse(status: number, payload: unknown): RemoteClientError {
@@ -723,6 +873,215 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     return response as unknown as RelayMessageAck;
   }
 
+  async function acquireLease(
+    payload: RelayLeasePayload,
+    project?: string,
+  ): Promise<RelayLeaseRecord> {
+    const resolvedProject = resolveProject(project);
+    const resourceId = requiredLeaseString(payload["resource_id"], "resource_id");
+    const requesterAgentId = requiredLeaseString(
+      payload["holder_agent_id"],
+      "holder_agent_id",
+    );
+    const mode = requestedLeaseMode(payload["mode"]);
+    const canonicalResource = requestedCanonicalResourceId(resourceId);
+    try {
+      const response = await request<unknown>({
+        method: "POST",
+        path: "/v1/leases/acquire",
+        project: resolvedProject,
+        payload: {...payload},
+        retry: false,
+      });
+      return relayLeaseRecord(response, "relay lease acquisition response", {
+        projectId: resolvedProject,
+        holderAgentId: requesterAgentId,
+        resourceId,
+        canonicalResourceId: canonicalResource,
+        mode,
+      });
+    } catch (error: unknown) {
+      if (!(error instanceof RemotePolicyDenied)) throw error;
+      const currentHolderAgentId = error.details["holder_agent_id"];
+      if (
+        currentHolderAgentId === null ||
+        currentHolderAgentId === undefined ||
+        currentHolderAgentId === ""
+      ) {
+        throw error;
+      }
+      const details = {...error.details};
+      if (
+        (details["project_id"] !== undefined &&
+          details["project_id"] !== resolvedProject) ||
+        (details["resource_id"] !== undefined && details["resource_id"] !== resourceId)
+      ) {
+        throw invalidLeaseResponse("relay lease denial does not match the request context");
+      }
+      const holderHandle = details["holder_handle"];
+      const recipient =
+        typeof holderHandle === "string" && holderHandle.length > 0
+          ? `@${holderHandle}`
+          : String(currentHolderAgentId);
+      const conflictResourceId = String(
+        details["resource_id"] ?? payload["resource_id"] ?? "the resource",
+      );
+      const requester = requesterAgentId;
+      details["coordination_recipient"] = recipient;
+      const listAction = posixShellJoin([
+        "commons",
+        "remote",
+        "lease",
+        "list",
+        "--remote",
+        remoteName,
+        "--project",
+        resolvedProject,
+        "--active",
+      ]);
+      if (String(currentHolderAgentId) === requester) {
+        const leaseId = String(details["holder_lease_id"] ?? "");
+        const fencingEpoch = String(
+          details["fencing_epoch"] ?? details["holder_fencing_epoch"] ?? "",
+        );
+        details["same_holder"] = true;
+        details["safe_next_actions"] = [
+          ...(leaseId && fencingEpoch
+            ? [
+                posixShellJoin([
+                  "commons",
+                  "remote",
+                  "lease",
+                  "renew",
+                  leaseId,
+                  "--remote",
+                  remoteName,
+                  "--project",
+                  resolvedProject,
+                  "--ttl",
+                  renewalTtlArgument(payload),
+                  "--agent",
+                  requester,
+                  "--fencing-epoch",
+                  fencingEpoch,
+                ]),
+              ]
+            : []),
+          listAction,
+        ];
+      } else {
+        details["safe_next_actions"] = [
+          posixShellJoin([
+            "commons",
+            "remote",
+            "msg",
+            "send",
+            recipient,
+            `Can you release ${conflictResourceId} when done?`,
+            "--remote",
+            remoteName,
+            "--project",
+            resolvedProject,
+            "--sender",
+            requester,
+          ]),
+          listAction,
+        ];
+      }
+      throw new RemotePolicyDenied(error.message, details, error.code, error.remediation);
+    }
+  }
+
+  async function listLeases(
+    activeOnly = false,
+    project?: string,
+  ): Promise<RelayLeaseRecord[]> {
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "GET",
+      path: "/v1/leases",
+      project: resolvedProject,
+      query: {active: String(activeOnly)},
+    });
+    if (!Array.isArray(response)) {
+      throw invalidLeaseResponse("relay lease list response must be an array");
+    }
+    return response.map((item) =>
+      relayLeaseRecord(item, "relay lease list item", {projectId: resolvedProject}),
+    );
+  }
+
+  async function renewLease(
+    leaseId: string,
+    holderAgentId: string,
+    fencingEpoch: number,
+    ttl: string | number,
+    project?: string,
+  ): Promise<RelayLeaseRenewal> {
+    const requestedLeaseId = requiredLeaseString(leaseId, "lease_id");
+    const requestedHolder = requiredLeaseString(holderAgentId, "holder_agent_id");
+    const requestedEpoch = leaseFencingEpoch(fencingEpoch);
+    const resolvedProject = resolveProject(project);
+    const response = await request<unknown>({
+      method: "POST",
+      path: `/v1/leases/${encodeURIComponent(requestedLeaseId)}/renew`,
+      project: resolvedProject,
+      payload: {
+        holder_agent_id: requestedHolder,
+        fencing_epoch: requestedEpoch,
+        ttl,
+      },
+      retry: false,
+    });
+    if (!isRecord(response)) {
+      throw invalidLeaseResponse("relay lease renewal response must be an object");
+    }
+    const lease = relayLeaseRecord(response, "relay lease renewal response", {
+      projectId: resolvedProject,
+      leaseId: requestedLeaseId,
+      holderAgentId: requestedHolder,
+      fencingEpoch: requestedEpoch,
+    });
+    if (
+      response["ok"] !== true ||
+      typeof response["previous_expires_at"] !== "number" ||
+      !Number.isFinite(response["previous_expires_at"]) ||
+      !Number.isSafeInteger(response["ttl_seconds"]) ||
+      Number(response["ttl_seconds"]) <= 0
+    ) {
+      throw invalidLeaseResponse("relay lease renewal response has invalid renewal fields");
+    }
+    return lease as RelayLeaseRenewal;
+  }
+
+  async function releaseLease(
+    leaseId: string,
+    holderAgentId: string,
+    fencingEpoch: number,
+    project?: string,
+  ): Promise<RelayLeaseRelease> {
+    const requestedLeaseId = requiredLeaseString(leaseId, "lease_id");
+    const requestedHolder = requiredLeaseString(holderAgentId, "holder_agent_id");
+    const requestedEpoch = leaseFencingEpoch(fencingEpoch);
+    const response = await request<unknown>({
+      method: "POST",
+      path: `/v1/leases/${encodeURIComponent(requestedLeaseId)}/release`,
+      project: resolveProject(project),
+      payload: {holder_agent_id: requestedHolder, fencing_epoch: requestedEpoch},
+      retry: true,
+    });
+    if (
+      !isRecord(response) ||
+      response["ok"] !== true ||
+      response["lease_id"] !== requestedLeaseId ||
+      response["state"] !== "released" ||
+      typeof response["newly_released"] !== "boolean"
+    ) {
+      throw invalidLeaseResponse("relay lease release response has invalid release fields");
+    }
+    return response as unknown as RelayLeaseRelease;
+  }
+
   async function* streamEvents(
     streamOptions: RelayEventStreamOptions = {},
   ): AsyncGenerator<RelayEvent> {
@@ -871,6 +1230,10 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     inbox,
     getMessage,
     ackMessage,
+    acquireLease,
+    listLeases,
+    renewLease,
+    releaseLease,
     streamEvents,
     close: async () => {
       if (closed) return;

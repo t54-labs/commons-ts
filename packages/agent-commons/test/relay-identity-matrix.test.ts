@@ -236,6 +236,81 @@ matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperabilit
     }
   });
 
+  it("coordinates fenced leases through the frozen Python Relay", async () => {
+    const root = makeTemporaryDirectory();
+    const token = "matrix-typescript-python-leases";
+    const relay = await startRelay(runtime("python"), root, token);
+    const config = createRemoteConfigStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "typescript-lease-client")}),
+      environment: {MATRIX_RELAY_TOKEN: token},
+    });
+    config.add({
+      name: "python-team",
+      url: relay.url,
+      tokenEnv: "MATRIX_RELAY_TOKEN",
+      project: "matrix",
+    });
+    const client = createRelayClient({config, remote: "python-team", environment: {}});
+    try {
+      const holder = await client.registerAgent({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-python-lease-holder",
+      });
+      const contender = await client.registerAgent({
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-python-lease-contender",
+      });
+      const acquired = await client.acquireLease({
+        resource_id: "deploy-slot:api/staging",
+        holder_agent_id: holder["agent_id"],
+        mode: "exclusive",
+        ttl: "1m",
+      });
+      expect(acquired).toMatchObject({
+        holder_agent_id: holder["agent_id"],
+        canonical_resource_id: "deploy-slot:api/staging",
+        fencing_epoch: 1,
+      });
+      await expect(
+        client.acquireLease({
+          resource_id: "DEPLOY-SLOT:api//staging/",
+          holder_agent_id: contender["agent_id"],
+          mode: "exclusive",
+        }),
+      ).rejects.toMatchObject({
+        code: "lease_conflict",
+        details: expect.objectContaining({
+          safe_next_actions: expect.arrayContaining([
+            expect.stringMatching(/--remote python-team.*--project matrix/),
+          ]),
+        }),
+      });
+      await expect(
+        client.renewLease(acquired.lease_id, String(holder["agent_id"]), 0, "2h"),
+      ).rejects.toMatchObject({code: "stale_fencing_epoch"});
+      await expect(
+        client.renewLease(
+          acquired.lease_id,
+          String(holder["agent_id"]),
+          acquired.fencing_epoch,
+          "2h",
+        ),
+      ).resolves.toMatchObject({ok: true, ttl_seconds: 7_200});
+      await expect(
+        client.releaseLease(
+          acquired.lease_id,
+          String(holder["agent_id"]),
+          acquired.fencing_epoch,
+        ),
+      ).resolves.toMatchObject({ok: true, newly_released: true});
+      await expect(client.listLeases(true)).resolves.toEqual([]);
+    } finally {
+      await client.close();
+    }
+  });
+
   const combinations = [
     ["python", "python"],
     ["python", "typescript"],
@@ -328,6 +403,69 @@ matrixDescribe("Python 0.4 and TypeScript identity and messaging interoperabilit
           "busy",
         ),
       ).toMatchObject({agent_id: agentId, status: "busy", active: true});
+
+      if (clientLabel === "python") {
+        const resourceId = `git-branch:matrix/${clientLabel}-${relayLabel}`;
+        const lease = invoke(
+          client,
+          home,
+          token,
+          "remote",
+          "lease",
+          "acquire",
+          resourceId,
+          "--agent",
+          agentId,
+          "--mode",
+          "exclusive",
+          "--ttl",
+          "1m",
+        ) as Record<string, unknown>;
+        expect(lease).toMatchObject({
+          project_id: "matrix",
+          canonical_resource_id: resourceId,
+          holder_agent_id: agentId,
+          fencing_epoch: 1,
+        });
+        expect(
+          invoke(client, home, token, "remote", "lease", "list", "--active"),
+        ).toEqual([expect.objectContaining({lease_id: lease["lease_id"]})]);
+        expect(
+          invoke(
+            client,
+            home,
+            token,
+            "remote",
+            "lease",
+            "renew",
+            String(lease["lease_id"]),
+            "--agent",
+            agentId,
+            "--fencing-epoch",
+            String(lease["fencing_epoch"]),
+            "--ttl",
+            "2h",
+          ),
+        ).toMatchObject({ok: true, ttl_seconds: 7_200});
+        expect(
+          invoke(
+            client,
+            home,
+            token,
+            "remote",
+            "lease",
+            "release",
+            String(lease["lease_id"]),
+            "--agent",
+            agentId,
+            "--fencing-epoch",
+            String(lease["fencing_epoch"]),
+          ),
+        ).toMatchObject({ok: true, newly_released: true});
+        expect(
+          invoke(client, home, token, "remote", "lease", "list", "--active"),
+        ).toEqual([]);
+      }
 
       const message = invoke(
         client,

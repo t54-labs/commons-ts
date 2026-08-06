@@ -34,3 +34,4 @@ export {
   relayLeaseMode,
   relayLeaseTtlSeconds,
 } from "./lease.js";
+export {posixShellJoin, posixShellQuote} from "./shell.js";

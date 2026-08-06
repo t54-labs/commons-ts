@@ -458,6 +458,28 @@ describe("Relay leases", () => {
     expect(() =>
       store.acquireLease({
         project_id: "validation",
+        resource_id: {namespace: "path", target: "valid"},
+        holder_agent_id: "known",
+      }),
+    ).toThrowError(expect.objectContaining({code: "invalid_field_type"}));
+    expect(() =>
+      store.acquireLease({
+        project_id: "validation",
+        resource_id: "path:valid",
+        holder_agent_id: 42,
+      }),
+    ).toThrowError(expect.objectContaining({code: "invalid_field_type"}));
+    expect(() =>
+      store.acquireLease({
+        project_id: "validation",
+        resource_id: "path:valid",
+        holder_agent_id: "known",
+        reason: {operation: "deploy"},
+      }),
+    ).toThrowError(expect.objectContaining({code: "invalid_field_type"}));
+    expect(() =>
+      store.acquireLease({
+        project_id: "validation",
         resource_id: "missing-namespace",
         holder_agent_id: "known",
       }),
