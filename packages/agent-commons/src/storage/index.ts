@@ -8,6 +8,13 @@ export type {
   LocalArtifactOperations,
   LocalArtifactRecord,
 } from "./local-artifacts.js";
+export {createLocalAuditOperations} from "./local-audit.js";
+export type {
+  LocalAuditOperations,
+  LocalAuditRecord,
+  LocalAuditVerificationError,
+  LocalAuditVerificationResult,
+} from "./local-audit.js";
 export type {
   LocalAgentRecord,
   LocalAgentMutation,

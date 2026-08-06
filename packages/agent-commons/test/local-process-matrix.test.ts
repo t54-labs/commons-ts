@@ -890,4 +890,88 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       .map((line) => (JSON.parse(line) as {event_type: string}).event_type);
     expect(auditTypes).toContain("artifact.attached");
   }, PROCESS_MATRIX_TIMEOUT_MS);
+
+  it("matches Python audit views and Markdown exports byte for byte", () => {
+    const home = makeTemporaryDirectory();
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const agent = invokeJson(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "codex",
+      "--name",
+      "audit-export",
+    );
+    const agentId = String(agent["agent_id"]);
+    const task = invokeJson(
+      python,
+      home,
+      "task",
+      "create",
+      "Cross-runtime audit report",
+      "--owner",
+      agentId,
+    );
+    const taskId = String(task["task_id"]);
+    invokeJson(
+      python,
+      home,
+      "plan",
+      "publish",
+      "--task",
+      taskId,
+      "--summary",
+      "Verify identical exports",
+      "--agent",
+      agentId,
+    );
+    invokeJson(
+      typescript,
+      home,
+      "msg",
+      "broadcast",
+      "Evidence is ready",
+      "--sender",
+      agentId,
+      "--task",
+      taskId,
+    );
+    invokeJson(
+      python,
+      home,
+      "lease",
+      "acquire",
+      "env:audit/staging",
+      "--mode",
+      "exclusive",
+      "--agent",
+      agentId,
+    );
+
+    expect(invokeJson(typescript, home, "audit", "recent", "--limit", "20")).toEqual(
+      invokeJson(python, home, "audit", "recent", "--limit", "20"),
+    );
+    expect(invokeJson(typescript, home, "audit", "task", taskId, "--limit", "20")).toEqual(
+      invokeJson(python, home, "audit", "task", taskId, "--limit", "20"),
+    );
+    expect(
+      invokeJson(typescript, home, "audit", "resource", "env:audit/staging", "--limit", "20"),
+    ).toEqual(
+      invokeJson(python, home, "audit", "resource", "env:audit/staging", "--limit", "20"),
+    );
+    expect(invokeJson(typescript, home, "audit", "verify")).toEqual(
+      invokeJson(python, home, "audit", "verify"),
+    );
+    expect(invokeJson<string>(typescript, home, "export", "task", taskId)).toBe(
+      invokeJson<string>(python, home, "export", "task", taskId),
+    );
+    expect(
+      invokeJson<string>(typescript, home, "export", "resource", "env:audit/staging"),
+    ).toBe(invokeJson<string>(python, home, "export", "resource", "env:audit/staging"));
+  }, PROCESS_MATRIX_TIMEOUT_MS);
 });

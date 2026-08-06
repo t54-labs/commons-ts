@@ -3,7 +3,12 @@ import {hostname as systemHostname} from "node:os";
 import {basename, dirname, resolve} from "node:path";
 import type {FilesystemBoard} from "../board/index.js";
 import type {IdentityProfileStore} from "../config/index.js";
-import {makeCommonsId, qualifyName, utcTimestamp} from "../core/index.js";
+import {
+  canonicalLocalResourceId,
+  makeCommonsId,
+  qualifyName,
+  utcTimestamp,
+} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
 import type {
   LocalArtifactAttachInput,
@@ -11,6 +16,8 @@ import type {
   LocalArtifactMutation,
   LocalArtifactRecord,
   LocalAgentRecord,
+  LocalAuditRecord,
+  LocalAuditVerificationResult,
   LocalAuditEvent,
   LocalLeaseAcquireInput,
   LocalLeaseConflictView,
@@ -169,6 +176,12 @@ export interface LocalCoordinator {
   attachArtifact(input: LocalArtifactAttachInput): LocalArtifactAttachResult;
   listArtifacts(taskId?: string | null): LocalArtifactRecord[];
   showArtifact(artifactId: string): LocalArtifactRecord;
+  auditRecent(limit?: number): LocalAuditRecord[];
+  auditTask(taskId: string, limit?: number): LocalAuditRecord[];
+  auditResource(resourceId: string, limit?: number): LocalAuditRecord[];
+  verifyAudit(): LocalAuditVerificationResult;
+  exportTaskMarkdown(taskId: string): string;
+  exportResourceMarkdown(resourceId: string): string;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -264,6 +277,85 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     if (!options.board) return;
     options.board.publishAuditEvent({...mutation.audit});
     options.board.publishStatus({...options.store.currentStatus(version)});
+  }
+
+  function exportTaskMarkdown(taskId: string): string {
+    const task = options.store.getTask(taskId);
+    const plans = options.store.showPlans(taskId);
+    const messages = options.store
+      .listMessages()
+      .filter((message) => message.task_id === taskId);
+    const artifacts = options.store.listArtifacts(taskId);
+    const events = options.store.auditTask(taskId, 200);
+    const lines = [
+      `# Commons Task Report: ${taskId}`,
+      "",
+      `- Title: ${task.title}`,
+      `- Status: ${task.status}`,
+      `- Owner: ${task.owner_agent_id ?? ""}`,
+      `- Created: ${task.created_at}`,
+      `- Updated: ${task.updated_at}`,
+      "",
+      "## Plans",
+    ];
+    if (plans.length > 0) {
+      for (const plan of plans) {
+        lines.push("", `### Version ${plan.version}`, "", plan.summary ?? "");
+        if (plan.body) lines.push("", plan.body);
+      }
+    } else {
+      lines.push("", "No plans.");
+    }
+    lines.push("", "## Messages");
+    if (messages.length > 0) {
+      for (const message of messages) {
+        lines.push(
+          "",
+          `- \`${message.message_id}\` ${message.sender_agent_id ?? "unknown"} -> ${message.recipient_agent_id ?? "broadcast"}: ${message.body}`,
+        );
+      }
+    } else {
+      lines.push("", "No messages.");
+    }
+    lines.push("", "## Artifacts");
+    if (artifacts.length > 0) {
+      for (const artifact of artifacts) {
+        lines.push(
+          "",
+          `- \`${artifact.artifact_id}\` ${artifact.artifact_type} ${artifact.stored_path ?? ""}`,
+        );
+      }
+    } else {
+      lines.push("", "No artifacts.");
+    }
+    lines.push("", "## Audit");
+    for (const event of events.toReversed()) {
+      lines.push(`- ${event.event_id} ${event.event_type} ${event.created_at}`);
+    }
+    return `${lines.join("\n").trimEnd()}\n`;
+  }
+
+  function exportResourceMarkdown(resourceId: string): string {
+    const canonical = canonicalLocalResourceId(resourceId);
+    const leases = options.store
+      .listLeases(false)
+      .filter((lease) => canonicalLocalResourceId(lease.resource_id) === canonical);
+    const events = options.store.auditResource(resourceId, 200);
+    const lines = [`# Commons Resource Report: ${resourceId}`, "", "## Leases"];
+    if (leases.length > 0) {
+      for (const lease of leases) {
+        lines.push(
+          `- \`${lease.lease_id}\` ${lease.mode} ${lease.state} holder=${lease.holder_agent_id ?? ""} epoch=${lease.fencing_epoch}`,
+        );
+      }
+    } else {
+      lines.push("No leases.");
+    }
+    lines.push("", "## Audit");
+    for (const event of events.toReversed()) {
+      lines.push(`- ${event.event_id} ${event.event_type} ${event.created_at}`);
+    }
+    return `${lines.join("\n").trimEnd()}\n`;
   }
 
   function publishCoordination(
@@ -442,6 +534,13 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     },
     listArtifacts: (taskId = null) => options.store.listArtifacts(taskId),
     showArtifact: (artifactId) => options.store.getArtifact(artifactId),
+    auditRecent: (limit = 50) => options.store.auditRecent(limit),
+    auditTask: (taskId, limit = 100) => options.store.auditTask(taskId, limit),
+    auditResource: (resourceId, limit = 100) =>
+      options.store.auditResource(resourceId, limit),
+    verifyAudit: () => options.store.verifyAudit(),
+    exportTaskMarkdown,
+    exportResourceMarkdown,
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);
       publishCoordination(mutation.audits);

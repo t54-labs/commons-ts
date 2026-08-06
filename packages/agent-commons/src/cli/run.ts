@@ -22,6 +22,8 @@ import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
+import {executeLocalAuditCommand} from "./local-audit-command.js";
+import {executeLocalExportCommand} from "./local-export-command.js";
 import {executeLocalLeaseCommand} from "./local-lease-command.js";
 import {executeLocalInboxCommand, executeLocalMessageCommand} from "./local-message-command.js";
 import {executeLocalContextCommand} from "./local-context-command.js";
@@ -342,6 +344,8 @@ async function execute(
   if (
     command === "inbox" ||
     command === "artifact" ||
+    command === "audit" ||
+    command === "export" ||
     command === "context" ||
     command === "lease" ||
     command === "msg" ||
@@ -353,6 +357,8 @@ async function execute(
     try {
       if (command === "inbox") return executeLocalInboxCommand(rest, session.coordinator);
       if (command === "artifact") return executeLocalArtifactCommand(rest, session.coordinator, cwd);
+      if (command === "audit") return executeLocalAuditCommand(rest, session.coordinator);
+      if (command === "export") return executeLocalExportCommand(rest, session.coordinator);
       if (command === "context") return executeLocalContextCommand(rest, session.coordinator);
       if (command === "lease") return executeLocalLeaseCommand(rest, session.coordinator);
       if (command === "msg") return executeLocalMessageCommand(rest, session.coordinator);
