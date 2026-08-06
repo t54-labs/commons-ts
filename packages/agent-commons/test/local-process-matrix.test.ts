@@ -127,6 +127,71 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     );
     expect(invokeJson<unknown[]>(typescript, home, "agent", "list")).toHaveLength(2);
 
+    const task = invokeJson(
+      python,
+      home,
+      "task",
+      "create",
+      "Run the compatibility migration",
+      "--owner",
+      pythonAgentId,
+    );
+    const taskId = String(task["task_id"]);
+    expect(invokeJson(typescript, home, "task", "show", taskId)).toMatchObject({
+      task_id: taskId,
+      status: "created",
+      owner_agent_id: pythonAgentId,
+    });
+    expect(
+      invokeJson(typescript, home, "task", "claim", taskId, "--summary", "TypeScript claimed it."),
+    ).toMatchObject({status: "claimed", summary: "TypeScript claimed it."});
+    expect(
+      invokeJson(
+        python,
+        home,
+        "task",
+        "block",
+        taskId,
+        "--reason",
+        "The shared staging slot is busy.",
+      ),
+    ).toMatchObject({status: "blocked", summary: "The shared staging slot is busy."});
+    expect(
+      invokeJson(
+        typescript,
+        home,
+        "task",
+        "update",
+        taskId,
+        "--status",
+        "awaiting_external_approval",
+        "--summary",
+        "Owner transferred across runtimes.",
+        "--owner",
+        typescriptAgentId,
+      ),
+    ).toMatchObject({
+      status: "awaiting_external_approval",
+      owner_agent_id: typescriptAgentId,
+    });
+    expect(
+      invokeJson(python, home, "task", "complete", taskId, "--summary", "Python completed it."),
+    ).toMatchObject({
+      status: "completed",
+      owner_agent_id: typescriptAgentId,
+      summary: "Python completed it.",
+    });
+    expect(
+      invokeJson(typescript, home, "task", "cancel", taskId, "--reason", "Fixture cleanup."),
+    ).toMatchObject({
+      status: "cancelled",
+      owner_agent_id: typescriptAgentId,
+      summary: "Fixture cleanup.",
+    });
+    expect(invokeJson<unknown[]>(python, home, "task", "list")).toEqual([
+      expect.objectContaining({task_id: taskId, status: "cancelled"}),
+    ]);
+
     expect(
       invokeJson(python, home, "resource", "alias", "add", "staging", "env:matrix/staging"),
     ).toEqual({alias: "staging", canonical_id: "env:matrix/staging"});
@@ -295,6 +360,14 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     ).toMatchObject({state: "force_released", fencing_epoch: 2});
     expect(JSON.parse(readFileSync(join(paths.board, "status.json"), "utf8"))).toMatchObject({
       active_leases: [],
+      tasks: [expect.objectContaining({task_id: taskId, status: "cancelled"})],
+    });
+    expect(
+      JSON.parse(readFileSync(join(paths.board, "tasks", `${taskId}.json`), "utf8")),
+    ).toMatchObject({
+      task_id: taskId,
+      status: "cancelled",
+      owner_agent_id: typescriptAgentId,
     });
     const auditTypes = readFileSync(join(paths.board, "audit", "events.jsonl"), "utf8")
       .trim()
@@ -303,6 +376,8 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     expect(auditTypes).toEqual(
       expect.arrayContaining([
         "resource.alias_added",
+        "task.created",
+        "task.updated",
         "lease.granted",
         "lease.denied",
         "lease.renewed",
@@ -313,6 +388,15 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
 
     const database = new Database(paths.localDatabase, {readonly: true});
     expect(database.prepare("SELECT COUNT(*) AS count FROM agents").get()).toEqual({count: 2});
+    expect(
+      database
+        .prepare("SELECT status, owner_agent_id, summary FROM tasks WHERE task_id = ?")
+        .get(taskId),
+    ).toEqual({
+      status: "cancelled",
+      owner_agent_id: typescriptAgentId,
+      summary: "Fixture cleanup.",
+    });
     expect(
       database
         .prepare("SELECT alias, canonical_id FROM resource_aliases ORDER BY alias")
