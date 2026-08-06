@@ -1,0 +1,47 @@
+# CLI command manifest
+
+The npm package carries a machine-readable snapshot of the frozen Python 0.4
+`argparse` tree at `dist/cli/command-manifest.json`. Its source file is
+`packages/agent-commons/src/cli/command-manifest.json`.
+
+The snapshot is fixed to:
+
+- distribution `agent-commons==0.4.0`;
+- source commit `88fafd0063ecfb66eb8230ffeafa5cbefa2df353`;
+- `commons/cli.py` SHA-256
+  `a42972e16da1713fc0169655a572220734982efb8e2dda2273df8113e4605057`;
+- parser entry point `commons.cli.build_parser`.
+
+It contains 95 canonical leaf commands. Every row records the command path,
+aliases, positional and optional arguments, parser action, required state,
+`nargs`, default, choices, converter type, and parser-level defaults. The
+`remote msg get` row records the Python `read` alias.
+
+Intentional TypeScript additions are separate from the frozen rows and require
+an ADR. They include Relay Console-token configuration from ADR 0006, durable
+local inbox/archive/receipt arguments from ADR 0008, Cline/all Skill targets
+from ADR 0016, adapter-provided runtime identity from ADR 0018, and opt-in E2E
+`--isolated`/`--strict` flags from ADR 0019. Keeping extensions separate
+prevents a new feature from silently rewriting the compatibility baseline.
+
+`cli-command-manifest.test.ts` verifies row uniqueness, top-level ordering,
+alias capture, argument invariants, and the exact extension list. The exact npm
+tarball test verifies that the manifest is present after an isolated global
+install. M6.12 differential tests consume these rows; they do not reconstruct
+the command inventory from implementation code.
+
+During the Python compatibility window, reproduce the baseline from an exact
+checkout or archive of the recorded source commit:
+
+```bash
+COMMONS_PYTHON_SOURCE=/path/to/agent-commons-0.4.0 \
+  npm run test:compat:cli-manifest --workspace agent-commons
+```
+
+`COMMONS_PYTHON_BIN` may select the matching interpreter. The verifier imports
+the external `commons.cli.build_parser`, captures all rows, and requires an
+exact structural match with the packaged JSON. It never writes into the Python
+source tree.
+
+No production module loads Python code. Python remains an external oracle only
+during the migration support window.

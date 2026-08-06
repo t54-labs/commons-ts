@@ -123,6 +123,9 @@ try {
   assert.equal(manifest.name, "agent-commons");
   assert.ok(manifest.files.some((file) => file.path === "skill/SKILL.md"));
   assert.ok(manifest.files.some((file) => file.path === "skill/cline-rule.md"));
+  assert.ok(
+    manifest.files.some((file) => file.path === "dist/cli/command-manifest.json"),
+  );
   const tarball = join(packDirectory, manifest.filename);
 
   runNpm([
@@ -143,6 +146,11 @@ try {
   ];
   const installedPackage = installedPackageCandidates.find((path) => existsSync(path));
   assert.ok(installedPackage, "the isolated global install did not contain agent-commons");
+  const installedCommandManifest = JSON.parse(
+    readFileSync(join(installedPackage, "dist", "cli", "command-manifest.json"), "utf8"),
+  );
+  assert.equal(installedCommandManifest.rows.length, 95);
+  assert.equal(installedCommandManifest.extensions.length, 10);
 
   const environment = isolatedEnvironment();
   environment.HOME = userHome;

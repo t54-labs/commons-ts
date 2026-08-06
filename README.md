@@ -59,6 +59,7 @@ and production cutover gates remain open.
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
 - [Local application test boundary](docs/testing/local-application.md)
 - [Built-in E2E and runtime smoke boundary](docs/testing/built-in-e2e.md)
+- [CLI command manifest](docs/testing/cli-command-manifest.md)
 
 ## Non-negotiable outcomes
 
