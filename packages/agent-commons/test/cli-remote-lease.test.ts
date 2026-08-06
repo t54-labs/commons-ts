@@ -140,7 +140,7 @@ describe("remote lease CLI over real Relay HTTP", () => {
       holderId,
       "--json",
     );
-    expect(sameHolder.exitCode).toBe(1);
+    expect(sameHolder.exitCode).toBe(2);
     expect(sameHolder.stderr).toBe("");
     expect(JSON.parse(sameHolder.stdout)).toMatchObject({
       error_code: "lease_already_held",
@@ -165,7 +165,7 @@ describe("remote lease CLI over real Relay HTTP", () => {
       String(contender["agent_id"]),
       "--json",
     );
-    expect(conflict.exitCode).toBe(1);
+    expect(conflict.exitCode).toBe(2);
     expect(conflict.stderr).toBe("");
     expect(JSON.parse(conflict.stdout)).toMatchObject({
       error_code: "lease_conflict",

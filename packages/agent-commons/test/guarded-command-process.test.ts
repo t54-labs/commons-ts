@@ -230,7 +230,6 @@ describe("guarded command process contract", () => {
   it.each([
     {mode: "unknown", errorCode: "scope_unknown"},
     {mode: "disabled", errorCode: "scope_disabled"},
-    {mode: "remote", errorCode: "remote_guarded_execution_unavailable"},
   ])("refuses $mode scope instead of silently using local coordination", ({mode, errorCode}) => {
     const home = makeTemporaryDirectory();
     if (mode !== "unknown") {
@@ -242,7 +241,6 @@ describe("guarded command process contract", () => {
         home,
         "--mode",
         mode,
-        ...(mode === "remote" ? ["--remote", "fixture", "--project", "fixture"] : []),
       );
     }
     const marker = join(home, "must-not-run");
@@ -262,6 +260,55 @@ describe("guarded command process contract", () => {
 
     expect(result.exitCode).toBe(1);
     expect(JSON.parse(result.stdout)).toMatchObject({error_code: errorCode});
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("requires explicit Agent attribution before any Relay request or child launch", () => {
+    const home = makeTemporaryDirectory();
+    invokeJson(
+      home,
+      "remote",
+      "add",
+      "fixture",
+      "--url",
+      "http://127.0.0.1:1",
+      "--token-env",
+      "GUARDED_TEST_TOKEN",
+      "--project",
+      "fixture",
+    );
+    invokeJson(
+      home,
+      "scope",
+      "enroll",
+      "--workspace",
+      home,
+      "--mode",
+      "remote",
+      "--remote",
+      "fixture",
+      "--project",
+      "fixture",
+    );
+    const marker = join(home, "remote-must-not-run");
+
+    const result = invoke(
+      home,
+      "run",
+      "--resource",
+      "server:fixture/remote",
+      "--json",
+      "--",
+      process.execPath,
+      "-e",
+      "require('node:fs').writeFileSync(process.argv[1], 'ran')",
+      marker,
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      error_code: "remote_guarded_agent_required",
+    });
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -407,18 +454,28 @@ describe("guarded command process contract", () => {
       "--",
       process.execPath,
       "-e",
-      "process.stdout.write('deployed')",
+      "process.stdout.write(JSON.stringify({lease:process.env.COMMONS_LEASE_ID,resource:process.env.COMMONS_RESOURCE_ID,mode:process.env.COMMONS_LEASE_MODE,epoch:process.env.COMMONS_FENCING_EPOCH}))",
     );
 
     expect(result.exitCode).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
+    const payload = JSON.parse(result.stdout) as {
+      exit_code: number;
+      stdout: string;
+      lease: {lease_id: string; fencing_epoch: number; resource_id: string; mode: string};
+    };
+    expect(payload).toMatchObject({
       exit_code: 0,
-      stdout: "deployed",
       stderr: "",
       lease: {
         resource_id: "deploy-slot:fixture/staging",
         mode: "exclusive",
       },
+    });
+    expect(JSON.parse(payload.stdout)).toEqual({
+      lease: payload.lease.lease_id,
+      resource: "deploy-slot:fixture/staging",
+      mode: "exclusive",
+      epoch: String(payload.lease.fencing_epoch),
     });
     expect(invokeJson<Array<Record<string, unknown>>>(home, "lease", "list")).toEqual([
       expect.objectContaining({

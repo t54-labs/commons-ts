@@ -849,14 +849,20 @@ replace the Python CLI for opt-in users without changing their state.
 portion of M6.2 and the local daemon-lifecycle portion of M6.5 are implemented,
 including continuous watch, background readiness, stale-PID and process-
 identity safety, graceful signals, and bidirectional Python/TypeScript daemon
-supervision tests. M6.6 and the local backend of M6.7 are implemented with
+supervision tests. M6.6 and M6.7 are implemented across explicit local and
+remote scopes with
 exact argv execution, operation audit, automatic fenced-lease renewal,
 bounded ownership-revocation detection, process-group termination escalation,
-explicit local-scope fail-closed gating, specialized wrappers, and mixed
-Python/TypeScript state tests. Scope-aware Relay-backed wrappers,
-diagnostics, Skill/runtime installation, complete differential CLI coverage,
-and package-install gates remain open. Durable remote subscription supervision
-is still owned by M7.3-M7.4 and is not implied by the local daemon.
+fail-closed scope gating, specialized wrappers, and mixed Python/TypeScript
+state tests. The Relay adapter is proven against real TypeScript and frozen
+Python 0.4 Relay processes; it deliberately uses shared lease evidence rather
+than inventing a protocol-incompatible operation object, and records durable
+command-free outcome messages. Guarded children receive stable fencing
+metadata, while the stronger pre-instruction operating-system resume gate
+remains owned by M8. Diagnostics,
+Skill/runtime installation, complete differential CLI coverage, and package-
+install gates remain open. Durable remote subscription supervision is still
+owned by M7.3-M7.4 and is not implied by guarded-operation reconciliation.
 
 ### Milestone 7 - Remote client, durable subscription, and Relay service
 

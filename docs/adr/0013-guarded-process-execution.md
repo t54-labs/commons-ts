@@ -48,10 +48,9 @@ running, so a long command can outlive its protection.
 10. Keep Python-compatible `operations` rows and audit event names. The richer
     local renewal payload is additive and matches the Relay renewal evidence:
     resource, fencing epoch, previous expiry, new expiry, and TTL.
-11. Resolve workspace scope before any guarded side effect. This slice accepts
-    only explicit local enrollment. Unknown, disabled, and remote enrollment
-    fail before local state or the child is created; Relay execution remains a
-    separate backend milestone.
+11. Resolve workspace scope before any guarded side effect. Unknown and
+    disabled enrollment fail before local state or the child is created. Local
+    and Relay coordination use the adapters defined by ADR 0014.
 
 ## Wrapper policy table
 
@@ -73,7 +72,7 @@ running, so a long command can outlive its protection.
 | Child exits non-zero | Failed operation; release; propagate the child code |
 | SIGINT or SIGTERM | Forward to the child group, then escalate if necessary; record its resulting code; release |
 | Lease is revoked, renewal is rejected, or expiry is observed after resume | Terminate child group; failed operation; do not fabricate release; CLI exit 1 |
-| Scope is unknown, disabled, or remote | Fail before child launch; never fall back silently to local coordination |
+| Scope is unknown or disabled | Fail before child launch; never fall back silently to local coordination |
 | Wrapper is killed with SIGKILL | Durable running evidence and TTL remain; no false completion is written |
 
 ## Compatibility and boundary
@@ -83,10 +82,10 @@ running, so a long command can outlive its protection.
 - Ordinary commands that finish before half their TTL do not gain extra
   renewal events. Long TypeScript commands add safe renewal evidence that
   Python can read and verify.
-- This slice implements the existing local wrapper backend. It does not claim
-  that a remote-enrolled workspace is protected by the team Relay. A separate
-  scope-aware backend must acquire, renew, and release Relay leases through the
-  durable remote client and pass real Relay E2E tests before that claim is made.
+- The local adapter preserves Python-compatible operation rows. ADR 0014 adds
+  the scope-aware Relay adapter and durable outcome messages without claiming
+  a remote operation object that the mixed Python 0.4 protocol does not
+  provide.
 - No package is published and no Relay or external environment is changed by
   this decision.
 
@@ -102,3 +101,5 @@ running, so a long command can outlive its protection.
   ignored-signal process-group escalation.
 - Scope gating, idempotent release, and structured secret redaction.
 - Bidirectional Python 0.4/TypeScript operation, lease, and audit matrix.
+- Real TypeScript CLI execution against TypeScript and Python 0.4 Relay
+  processes through the scope-aware adapter.

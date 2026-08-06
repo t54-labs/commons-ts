@@ -1,6 +1,7 @@
 import {readFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {createFilesystemBoard} from "../board/index.js";
+import {createRelayClient} from "../client/index.js";
 import {
   createIdentityProfileStore,
   createCommonsPaths,
@@ -14,7 +15,7 @@ import type {
   RemoteConfigStore,
   ScopeManager,
 } from "../config/index.js";
-import {CommonsError, PolicyDenied} from "../contracts/index.js";
+import {CommonsError, PolicyDenied, RemotePolicyDenied} from "../contracts/index.js";
 import {createLocalCoordinator} from "../local/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {openLocalStore} from "../storage/index.js";
@@ -41,6 +42,10 @@ import {
   executeOperationalWrapperCommand,
 } from "./guarded-command.js";
 import type {GuardedCommandDependencies} from "./guarded-command.js";
+import {
+  createLocalGuardedCoordination,
+  createRelayGuardedCoordination,
+} from "./guarded-coordination.js";
 
 export interface CliIo {
   stdout(value: string): void;
@@ -110,7 +115,7 @@ function createDependencies(options: RunCliOptions): CliDependencies {
   };
 }
 
-function localGuardedDependencies(
+function guardedDependencies(
   dependencies: CliDependencies,
   environment: CommonsEnvironment,
   cwd: string,
@@ -119,7 +124,7 @@ function localGuardedDependencies(
   return {
     environment,
     cwd,
-    local: () => {
+    coordination: async () => {
       const scope = dependencies.scope.resolve(cwd);
       if (scope.mode === "unknown") {
         throw new CommonsError("Commons scope is unknown for guarded execution", {
@@ -137,14 +142,41 @@ function localGuardedDependencies(
         });
       }
       if (scope.mode === "remote") {
-        throw new CommonsError("Relay-backed guarded execution is not available yet", {
-          code: "remote_guarded_execution_unavailable",
-          details: {workspace: scope.workspace, remote: scope.remote, project: scope.project},
-          remediation:
-            "Acquire and release the Relay lease explicitly, or use a local-enrolled workspace until the Relay wrapper backend lands.",
+        if (!scope.remote || !scope.project) {
+          throw new CommonsError("remote scope is missing Relay or project configuration", {
+            code: "remote_scope_incomplete",
+            details: {workspace: scope.workspace, remote: scope.remote, project: scope.project},
+            remediation: "Re-enroll this workspace with both --remote and --project.",
+          });
+        }
+        const client = createRelayClient({
+          config: dependencies.remotes,
+          remote: scope.remote,
+          project: scope.project,
+          environment,
+          userAgent: `Commons/${dependencies.version}`,
         });
+        const monitorClient = createRelayClient({
+          config: dependencies.remotes,
+          remote: scope.remote,
+          project: scope.project,
+          environment,
+          timeoutMs: 1_000,
+          retryDelaysMs: [],
+          userAgent: `Commons/${dependencies.version} guarded-monitor`,
+        });
+        try {
+          return createRelayGuardedCoordination(
+            client,
+            monitorClient,
+            client.resolveProject(scope.project),
+          );
+        } catch (error: unknown) {
+          await Promise.all([client.close(), monitorClient.close()]);
+          throw error;
+        }
       }
-      return dependencies.local();
+      return createLocalGuardedCoordination(dependencies.local());
     },
     ...(signal === undefined ? {} : {signal}),
   };
@@ -409,26 +441,26 @@ async function execute(
   if (command === "run") {
     return executeGuardedRunCommand(
       rest,
-      localGuardedDependencies(dependencies, environment, cwd, signal),
+      guardedDependencies(dependencies, environment, cwd, signal),
     );
   }
   if (command === "deploy") {
     return executeDeployCommand(
       rest,
-      localGuardedDependencies(dependencies, environment, cwd, signal),
+      guardedDependencies(dependencies, environment, cwd, signal),
     );
   }
   if (command === "db" || command === "git" || command === "server") {
     return executeOperationalWrapperCommand(
       command,
       rest,
-      localGuardedDependencies(dependencies, environment, cwd, signal),
+      guardedDependencies(dependencies, environment, cwd, signal),
     );
   }
   if (command === "browser") {
     return executeBrowserCommand(
       rest,
-      localGuardedDependencies(dependencies, environment, cwd, signal),
+      guardedDependencies(dependencies, environment, cwd, signal),
     );
   }
   if (command === "user") return executeUser(rest, dependencies);
@@ -515,7 +547,7 @@ export async function runCli(
       io.stderr(`${error.usage}\ncommons: error: ${error.message}\n`);
       return 2;
     }
-    if (error instanceof PolicyDenied) {
+    if (error instanceof PolicyDenied || error instanceof RemotePolicyDenied) {
       io.stdout(jsonRequested ? serializeJson(commonsErrorPayload(error)) : humanize(commonsErrorPayload(error)));
       return 2;
     }

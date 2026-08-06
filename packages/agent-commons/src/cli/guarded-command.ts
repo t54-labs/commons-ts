@@ -1,16 +1,19 @@
 import {spawn} from "node:child_process";
 import {constants as osConstants} from "node:os";
 import type {CommonsEnvironment} from "../config/index.js";
-import {CommonsError} from "../contracts/index.js";
+import {CommonsError, PolicyDenied, RemotePolicyDenied} from "../contracts/index.js";
 import {parseTtlSeconds} from "../core/index.js";
-import type {LocalCoordinator} from "../local/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
+import type {
+  GuardedCoordinationSession,
+  GuardedLeaseGrant,
+} from "./guarded-coordination.js";
 import type {LocalCommandResult} from "./local-command-support.js";
 
 export interface GuardedCommandDependencies {
   environment: CommonsEnvironment;
   cwd: string;
-  local(): {coordinator: LocalCoordinator; close(): void};
+  coordination(): GuardedCoordinationSession | Promise<GuardedCoordinationSession>;
   signal?: AbortSignal;
   ownershipCheckIntervalMs?: number;
   terminationGraceMs?: number;
@@ -137,14 +140,25 @@ async function runChild(
   command: readonly string[],
   dependencies: GuardedCommandDependencies,
   lifecycle: GuardedSignalLifecycle,
+  lease: GuardedLeaseGrant,
 ): Promise<ChildOutcome> {
   const executable = command[0];
   if (!executable) throw new CommonsError("missing command after --");
   return new Promise<ChildOutcome>((resolvePromise, reject) => {
+    const childEnvironment: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...dependencies.environment,
+      COMMONS_LEASE_ID: lease.lease_id,
+      COMMONS_RESOURCE_ID: lease.resource_id,
+      COMMONS_LEASE_MODE: lease.mode,
+      COMMONS_FENCING_EPOCH: String(lease.fencing_epoch),
+      ...(lease.project_id === undefined ? {} : {COMMONS_PROJECT_ID: lease.project_id}),
+    };
+    if (lease.project_id === undefined) delete childEnvironment["COMMONS_PROJECT_ID"];
     const child = spawn(executable, command.slice(1), {
       cwd: dependencies.cwd,
       detached: process.platform !== "win32",
-      env: {...process.env, ...dependencies.environment},
+      env: childEnvironment,
       shell: false,
       stdio: ["inherit", "pipe", "pipe"],
     });
@@ -214,6 +228,44 @@ async function runChild(
   });
 }
 
+interface GuardedMaintenance {
+  stop(): Promise<void>;
+}
+
+function startGuardedMaintenance(
+  intervalMs: number,
+  task: () => Promise<void>,
+  onError: (error: unknown) => void,
+): GuardedMaintenance {
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let inFlight: Promise<void> | undefined;
+  const schedule = (): void => {
+    if (stopped) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      inFlight = task()
+        .catch((error: unknown) => {
+          stopped = true;
+          onError(error);
+        })
+        .finally(() => {
+          inFlight = undefined;
+          schedule();
+        });
+    }, intervalMs);
+    timer.unref();
+  };
+  schedule();
+  return {
+    stop: async () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+      await inFlight;
+    },
+  };
+}
+
 async function executeGuardedCommand(
   argv: readonly string[],
   dependencies: GuardedCommandDependencies,
@@ -236,16 +288,14 @@ async function executeGuardedCommand(
   const ttl = parsed.options["ttl"] ?? policy.ttl;
   const reason = parsed.options["reason"] ?? policy.reason;
   const actorAgentId = parsed.options["agent"] ?? null;
-  let session: ReturnType<GuardedCommandDependencies["local"]> | undefined;
-  let lease:
-    | ReturnType<LocalCoordinator["acquireLease"]>
-    | undefined;
-  let operationId: string | undefined;
+  let session: GuardedCoordinationSession | undefined;
+  let lease: GuardedLeaseGrant | undefined;
+  let operationId: string | null = null;
   let leaseOwned = false;
   try {
-    const activeSession = dependencies.local();
+    const activeSession = await dependencies.coordination();
     session = activeSession;
-    lease = activeSession.coordinator.acquireLease({
+    lease = await activeSession.acquireLease({
       resourceId,
       mode,
       ttl,
@@ -253,13 +303,11 @@ async function executeGuardedCommand(
       holderAgentId: actorAgentId,
     });
     leaseOwned = true;
-    operationId = activeSession.coordinator.startOperation({
-      leaseId: lease.lease_id,
-      resourceId: lease.resource_id,
-      mode: lease.mode,
-      command,
-      actorAgentId,
-    }).operation_id;
+    if (lifecycle.signal.aborted) {
+      throw new CommonsError("guarded command cancelled before launch", {
+        code: "guarded_command_cancelled",
+      });
+    }
     const renewalController = new AbortController();
     const childLifecycle: GuardedSignalLifecycle = {
       signal: AbortSignal.any([lifecycle.signal, renewalController.signal]),
@@ -271,7 +319,10 @@ async function executeGuardedCommand(
     const ttlMilliseconds = parseTtlSeconds(ttl) * 1_000;
     const renewalIntervalMs = Math.max(250, Math.floor(ttlMilliseconds / 2));
     const ownershipCheckIntervalMs = dependencies.ownershipCheckIntervalMs
-      ?? Math.min(1_000, Math.max(250, Math.floor(ttlMilliseconds / 4)));
+      ?? Math.min(
+        activeSession.maxOwnershipCheckIntervalMs,
+        Math.max(250, Math.floor(ttlMilliseconds / 4)),
+      );
     let renewalError: unknown;
     const loseLease = (error: unknown): void => {
       if (renewalError !== undefined) return;
@@ -279,11 +330,9 @@ async function executeGuardedCommand(
       leaseOwned = false;
       renewalController.abort();
     };
-    const assertLeaseOwnership = (): void => {
+    const assertLeaseOwnership = async (): Promise<void> => {
       if (lease === undefined) return;
-      const persisted = activeSession.coordinator
-        .listLeases(false)
-        .find((candidate) => candidate.lease_id === lease?.lease_id);
+      const persisted = await activeSession.inspectLease(lease.lease_id);
       const expectedHolder = actorAgentId ?? null;
       if (
         persisted === undefined
@@ -301,47 +350,49 @@ async function executeGuardedCommand(
         });
       }
       if (persisted.expires_at * 1_000 <= Date.now()) {
-        const renewed = activeSession.coordinator.renewLease(lease.lease_id, {
-          ttl,
-          holderAgentId: actorAgentId,
-          fencingEpoch: lease.fencing_epoch,
-        });
-        lease = {...lease, expires_at: renewed.expires_at};
+        const expiresAt = await activeSession.renewLease(lease, ttl);
+        lease = {...lease, expires_at: expiresAt};
       }
     };
-    const renewalTimer = setInterval(() => {
-      if (lease === undefined || renewalError !== undefined) return;
-      try {
-        const renewed = activeSession.coordinator.renewLease(lease.lease_id, {
-          ttl,
-          holderAgentId: actorAgentId,
-          fencingEpoch: lease.fencing_epoch,
-        });
-        lease = {...lease, expires_at: renewed.expires_at};
-      } catch (error: unknown) {
-        loseLease(error);
-      }
-    }, renewalIntervalMs);
-    renewalTimer.unref();
-    const ownershipTimer = setInterval(() => {
-      if (renewalError !== undefined) return;
-      try {
-        assertLeaseOwnership();
-      } catch (error: unknown) {
-        loseLease(error);
-      }
-    }, ownershipCheckIntervalMs);
-    ownershipTimer.unref();
+    try {
+      await assertLeaseOwnership();
+    } catch (error: unknown) {
+      loseLease(error);
+      throw error;
+    }
+    operationId = await activeSession.startOperation({
+      leaseId: lease.lease_id,
+      resourceId: lease.resource_id,
+      mode: lease.mode,
+      ttl,
+      reason,
+      holderAgentId: actorAgentId,
+      command,
+    });
+    const renewalMaintenance = startGuardedMaintenance(
+      renewalIntervalMs,
+      async () => {
+        if (lease === undefined || renewalError !== undefined) return;
+        const expiresAt = await activeSession.renewLease(lease, ttl);
+        lease = {...lease, expires_at: expiresAt};
+      },
+      loseLease,
+    );
+    const ownershipMaintenance = startGuardedMaintenance(
+      ownershipCheckIntervalMs,
+      assertLeaseOwnership,
+      loseLease,
+    );
     let outcome: ChildOutcome;
     try {
-      outcome = await runChild(command, dependencies, childLifecycle);
+      outcome = await runChild(command, dependencies, childLifecycle, lease);
     } catch (error: unknown) {
       const errorType = typeof (error as NodeJS.ErrnoException).code === "string"
         ? (error as NodeJS.ErrnoException).code
         : error instanceof Error
           ? error.name
           : undefined;
-      activeSession.coordinator.finishOperation(operationId, {
+      await activeSession.finishOperation(operationId, {
         state: "failed",
         exitCode: 127,
         actorAgentId,
@@ -350,22 +401,24 @@ async function executeGuardedCommand(
       const message = error instanceof Error ? error.message : String(error);
       throw new CommonsError(`unable to start wrapped command: ${message}`, {cause: error});
     } finally {
-      clearInterval(renewalTimer);
-      clearInterval(ownershipTimer);
+      await Promise.all([renewalMaintenance.stop(), ownershipMaintenance.stop()]);
     }
     if (renewalError === undefined) {
       try {
-        assertLeaseOwnership();
+        await assertLeaseOwnership();
       } catch (error: unknown) {
         loseLease(error);
       }
     }
     if (renewalError !== undefined) {
-      activeSession.coordinator.finishOperation(operationId, {
+      await activeSession.finishOperation(operationId, {
         state: "failed",
         exitCode: outcome.exitCode,
         actorAgentId,
       });
+      if (renewalError instanceof PolicyDenied || renewalError instanceof RemotePolicyDenied) {
+        throw renewalError;
+      }
       const message = renewalError instanceof Error ? renewalError.message : String(renewalError);
       throw new CommonsError(`guarded lease renewal failed: ${message}`, {
         code: "guarded_lease_renewal_failed",
@@ -373,14 +426,14 @@ async function executeGuardedCommand(
         details: {lease_id: lease.lease_id, fencing_epoch: lease.fencing_epoch},
       });
     }
-    activeSession.coordinator.finishOperation(operationId, {
+    await activeSession.finishOperation(operationId, {
       state: outcome.exitCode === 0 ? "completed" : "failed",
       exitCode: outcome.exitCode,
       actorAgentId,
     });
     return {
       value: {
-        operation_id: operationId,
+        ...(operationId === null ? {} : {operation_id: operationId}),
         lease,
         exit_code: outcome.exitCode,
         stdout: outcome.stdout,
@@ -391,14 +444,11 @@ async function executeGuardedCommand(
   } finally {
     try {
       if (session !== undefined && lease !== undefined && leaseOwned) {
-        session.coordinator.releaseLease(lease.lease_id, {
-          holderAgentId: actorAgentId,
-          fencingEpoch: lease.fencing_epoch,
-        });
+        await session.releaseLease(lease);
       }
     } finally {
       try {
-        session?.close();
+        await session?.close();
       } finally {
         lifecycle.cleanup();
       }
@@ -500,10 +550,10 @@ export async function executeOperationalWrapperCommand(
   return executeGuardedCommand(argv.slice(1), dependencies, configuration.policy);
 }
 
-export function executeBrowserCommand(
+export async function executeBrowserCommand(
   argv: readonly string[],
   dependencies: GuardedCommandDependencies,
-): LocalCommandResult {
+): Promise<LocalCommandResult> {
   const commandUsage = "usage: commons browser {claim} ...";
   if (argv[0] !== "claim") {
     const actual = argv[0] === undefined
@@ -522,10 +572,10 @@ export function executeBrowserCommand(
     [{name: "--mode"}, {name: "--ttl"}, {name: "--reason"}, {name: "--agent"}],
     usage,
   );
-  const session = dependencies.local();
+  const session = await dependencies.coordination();
   try {
     return {
-      value: session.coordinator.acquireLease({
+      value: await session.acquireLease({
         resourceId: `browser-profile:${profile}`,
         mode: options["mode"] ?? "exclusive",
         ttl: options["ttl"] ?? "20m",
@@ -535,6 +585,6 @@ export function executeBrowserCommand(
       exitCode: 0,
     };
   } finally {
-    session.close();
+    await session.close();
   }
 }
