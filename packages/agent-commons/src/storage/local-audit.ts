@@ -46,6 +46,40 @@ function auditRecord(value: unknown): LocalAuditRecord {
   return {...(value as LocalAuditRecord)};
 }
 
+function resourceAuditQuery(
+  database: Database.Database,
+  resourceId: string,
+  limit: number,
+): LocalAuditRecord[] {
+  const normalized = canonicalLocalResourceId(resourceId);
+  const alias = database
+    .prepare("SELECT canonical_id FROM resource_aliases WHERE alias = ?")
+    .get(normalized) as {canonical_id: string} | undefined;
+  const canonical = alias?.canonical_id ?? normalized;
+  const aliases = database
+    .prepare("SELECT alias FROM resource_aliases WHERE canonical_id = ? ORDER BY alias")
+    .pluck()
+    .all(canonical) as string[];
+  const names = [...new Set([canonical, normalized, ...aliases])];
+  const resourcePlaceholders = names.map(() => "?").join(", ");
+  const payloadPredicates = names.map(() => "payload LIKE ?").join(" OR ");
+  return (
+    database
+      .prepare(
+        `SELECT * FROM audit_events
+         WHERE lower(resource_id) IN (${resourcePlaceholders})
+            OR ${payloadPredicates}
+         ORDER BY event_id DESC
+         LIMIT ?`,
+      )
+      .all(
+        ...names,
+        ...names.map((name) => `%${name}%`),
+        auditLimit(limit),
+      ) as LocalAuditRecord[]
+  ).map(auditRecord);
+}
+
 export function createLocalAuditOperations(database: Database.Database): LocalAuditOperations {
   return {
     auditRecent: (limit = 50) =>
@@ -63,20 +97,7 @@ export function createLocalAuditOperations(database: Database.Database): LocalAu
           .all(taskId, auditLimit(limit)) as LocalAuditRecord[]
       ).map(auditRecord),
     auditResource: (resourceId, limit = 100) =>
-      (
-        database
-          .prepare(
-            `SELECT * FROM audit_events
-             WHERE lower(resource_id) = ? OR payload LIKE ?
-             ORDER BY event_id DESC
-             LIMIT ?`,
-          )
-          .all(
-            canonicalLocalResourceId(resourceId),
-            `%${resourceId}%`,
-            auditLimit(limit),
-          ) as LocalAuditRecord[]
-      ).map(auditRecord),
+      resourceAuditQuery(database, resourceId, limit),
     verifyAudit: () => {
       const rows = database
         .prepare("SELECT * FROM audit_events ORDER BY event_id")

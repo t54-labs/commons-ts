@@ -33,7 +33,7 @@ describe("local audit storage", () => {
     const task = store.createTask({title: "Verify the audit chain"});
     store.addResourceAlias("staging", "env:audit/staging");
     const lease = store.acquireLease({
-      resourceId: "env:audit/staging",
+      resourceId: "staging",
       mode: "exclusive",
       holderAgentId: "agent_audit",
     });
@@ -49,6 +49,12 @@ describe("local audit storage", () => {
       expect.objectContaining({event_type: "task.created"}),
     ]);
     expect(store.auditResource("ENV:AUDIT/STAGING", 10)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({event_type: "lease.granted"}),
+        expect.objectContaining({event_type: "resource.alias_added"}),
+      ]),
+    );
+    expect(store.auditResource("staging", 10)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({event_type: "lease.granted"}),
         expect.objectContaining({event_type: "resource.alias_added"}),
