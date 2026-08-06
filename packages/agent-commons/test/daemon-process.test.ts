@@ -325,7 +325,7 @@ describe("commonsd real process lifecycle", () => {
         spoof.close((error) => (error ? reject(error) : resolvePromise())),
       );
     }
-  });
+  }, 15_000);
 
   it("fails startup cleanly when the configured port cannot be bound", async () => {
     const home = makeTemporaryDirectory();

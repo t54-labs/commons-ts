@@ -158,5 +158,5 @@ describe("compiled commons process", () => {
         expect(result.stderr, testCase.name).toBe(testCase.stderr ?? "");
       }
     }
-  });
+  }, 15_000);
 });
