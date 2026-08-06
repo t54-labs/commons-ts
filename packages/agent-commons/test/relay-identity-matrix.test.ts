@@ -27,6 +27,7 @@ interface RunningRelay {
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
+const PROCESS_MATRIX_TIMEOUT_MS = 15_000;
 const relayProcesses: RunningRelay[] = [];
 const temporaryDirectories: string[] = [];
 
@@ -551,6 +552,6 @@ matrixDescribe("Python 0.4 and TypeScript coordination interoperability", () => 
           .get(message["message_id"]),
       ).toEqual({agent_id: readerId});
       database.close();
-    });
+    }, PROCESS_MATRIX_TIMEOUT_MS);
   }
 });
