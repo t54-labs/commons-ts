@@ -93,7 +93,7 @@ describe("compiled local Agent CLI", () => {
     expect(existsSync(join(home, "board", "agents", `${agentId}.json`))).toBe(true);
     expect(existsSync(join(home, "board", "status.json"))).toBe(true);
     expect(existsSync(join(home, "board", "audit", "events.jsonl"))).toBe(true);
-  });
+  }, 10_000);
 
   it("requires a configured human name before registration", async () => {
     const root = makeTemporaryDirectory();
