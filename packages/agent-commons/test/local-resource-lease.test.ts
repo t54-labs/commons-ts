@@ -217,6 +217,12 @@ describe("local resource and lease storage", () => {
     expect(released.audits).toEqual([
       expect.objectContaining({event_type: "lease.released", actor_agent_id: "agent_a"}),
     ]);
+    const releasedAgain = store.releaseLease(granted.lease.lease_id, {
+      holderAgentId: "agent_a",
+      fencingEpoch: granted.lease.fencing_epoch,
+    });
+    expect(releasedAgain.lease).toEqual(released.lease);
+    expect(releasedAgain.audits).toEqual([]);
 
     const successor = store.acquireLease({
       resourceId: "DB:fixture/staging",
@@ -237,6 +243,12 @@ describe("local resource and lease storage", () => {
         payload: {lease_id: successor.lease.lease_id, reason: "holder process crashed"},
       }),
     ]);
+    expect(() =>
+      store.releaseLease(successor.lease.lease_id, {
+        holderAgentId: "agent_b",
+        fencingEpoch: successor.lease.fencing_epoch,
+      }),
+    ).toThrowError(expect.objectContaining({code: "inactive_lease"}));
     expect(store.listLeases(true)).toEqual([]);
     expect(store.listLeases()).toHaveLength(2);
     store.close();

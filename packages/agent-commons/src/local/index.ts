@@ -12,6 +12,7 @@ export type {
   LocalLeaseRenewResult,
   LocalMessageAckResult,
   LocalMessageSendResult,
+  LocalOperationStartResult,
   LocalPlanPublishResult,
   LocalTaskCreateResult,
   LocalWatchOptions,

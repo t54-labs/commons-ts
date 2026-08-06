@@ -33,6 +33,9 @@ import type {
   LocalMessageMutation,
   LocalMessageRecord,
   LocalMessageSendInput,
+  LocalOperationFinishInput,
+  LocalOperationRecord,
+  LocalOperationStartInput,
   LocalPlanDiffResult,
   LocalPlanMutation,
   LocalPlanPublishInput,
@@ -115,6 +118,10 @@ export interface LocalLeaseReleaseResult {
 
 export interface LocalLeaseForceReleaseResult extends LocalLeaseReleaseResult {
   reason: string;
+}
+
+export interface LocalOperationStartResult {
+  operation_id: string;
 }
 
 export interface LocalTaskCreateResult {
@@ -226,6 +233,8 @@ export interface LocalCoordinator {
     leaseId: string,
     input: LocalLeaseForceReleaseInput,
   ): LocalLeaseForceReleaseResult;
+  startOperation(input: LocalOperationStartInput): LocalOperationStartResult;
+  finishOperation(operationId: string, input: LocalOperationFinishInput): LocalOperationRecord;
   status(): LocalStatus;
 }
 
@@ -713,6 +722,16 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
       const mutation = options.store.forceReleaseLease(leaseId, input);
       publishCoordination(mutation.audits, [mutation.lease]);
       return {ok: true, lease_id: leaseId, reason: input.reason};
+    },
+    startOperation: (input) => {
+      const mutation = options.store.startOperation(input);
+      publishCoordination([mutation.audit]);
+      return {operation_id: mutation.operation.operation_id};
+    },
+    finishOperation: (operationId, input) => {
+      const mutation = options.store.finishOperation(operationId, input);
+      publishCoordination([mutation.audit]);
+      return mutation.operation;
     },
     status: () => options.store.currentStatus(version),
   };

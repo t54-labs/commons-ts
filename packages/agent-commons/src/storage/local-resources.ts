@@ -537,12 +537,20 @@ export function createLocalResourceOperations(
           changedLeases: expiry.leases,
         };
       }
+      const previousExpiresAt = currentLease.expires_at;
       const expiresAt = clock.seconds + ttlSeconds;
       database.prepare("UPDATE leases SET expires_at = ? WHERE lease_id = ?").run(expiresAt, leaseId);
       audits.push(
         options.appendAudit(
           "lease.renewed",
-          {lease_id: leaseId, expires_at: expiresAt},
+          {
+            lease_id: leaseId,
+            resource_id: currentLease.resource_id,
+            fencing_epoch: currentLease.fencing_epoch,
+            previous_expires_at: previousExpiresAt,
+            expires_at: expiresAt,
+            ttl_seconds: ttlSeconds,
+          },
           clock.timestamp,
           holderAgentId,
           null,
@@ -572,12 +580,28 @@ export function createLocalResourceOperations(
         throw new PolicyDenied("lease holder mismatch", {lease_id: leaseId});
       }
       assertFencingEpoch(input.fencingEpoch, lease.fencing_epoch, leaseId);
+      if (lease.state === "released") {
+        return {lease: record(lease), audits: []};
+      }
+      if (lease.state !== "active") {
+        throw new PolicyDenied(
+          "cannot release inactive lease",
+          {lease_id: leaseId, state: lease.state},
+          "inactive_lease",
+        );
+      }
       const clock = options.clock();
-      database
+      const result = database
         .prepare(
           "UPDATE leases SET state = 'released', released_at = ? WHERE lease_id = ? AND state = 'active'",
         )
         .run(clock.timestamp, leaseId);
+      if (result.changes !== 1) {
+        throw new CommonsError(`lease state changed while releasing: ${leaseId}`, {
+          code: "lease_release_race",
+          details: {lease_id: leaseId},
+        });
+      }
       const audit = options.appendAudit(
         "lease.released",
         {lease_id: leaseId, resource_id: lease.resource_id},

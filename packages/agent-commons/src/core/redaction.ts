@@ -20,5 +20,12 @@ export function redactSecrets(value: string): RedactionResult {
     redacted = true;
     return "[REDACTED]";
   });
+  result = result.replace(
+    /([a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:)([^\s/@]+)(@)/giu,
+    (_match, prefix: string, _credential: string, suffix: string) => {
+      redacted = true;
+      return `${prefix}[REDACTED]${suffix}`;
+    },
+  );
   return {value: result, redacted};
 }

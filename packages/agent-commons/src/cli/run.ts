@@ -34,6 +34,13 @@ import {executeLocalResourceCommand} from "./local-resource-command.js";
 import {executeLocalTaskCommand} from "./local-task-command.js";
 import {executeRelayCommand} from "./relay-command.js";
 import {executeRemoteCommand} from "./remote-command.js";
+import {
+  executeDeployCommand,
+  executeBrowserCommand,
+  executeGuardedRunCommand,
+  executeOperationalWrapperCommand,
+} from "./guarded-command.js";
+import type {GuardedCommandDependencies} from "./guarded-command.js";
 
 export interface CliIo {
   stdout(value: string): void;
@@ -100,6 +107,46 @@ function createDependencies(options: RunCliOptions): CliDependencies {
         close: () => store.close(),
       };
     },
+  };
+}
+
+function localGuardedDependencies(
+  dependencies: CliDependencies,
+  environment: CommonsEnvironment,
+  cwd: string,
+  signal?: AbortSignal,
+): GuardedCommandDependencies {
+  return {
+    environment,
+    cwd,
+    local: () => {
+      const scope = dependencies.scope.resolve(cwd);
+      if (scope.mode === "unknown") {
+        throw new CommonsError("Commons scope is unknown for guarded execution", {
+          code: "scope_unknown",
+          details: {workspace: scope.workspace},
+          remediation:
+            "Enroll this workspace as local, remote, or disabled before running guarded commands.",
+        });
+      }
+      if (scope.mode === "disabled") {
+        throw new CommonsError("Commons is disabled for this workspace", {
+          code: "scope_disabled",
+          details: {workspace: scope.workspace},
+          remediation: "Change the workspace enrollment before using Commons guarded commands.",
+        });
+      }
+      if (scope.mode === "remote") {
+        throw new CommonsError("Relay-backed guarded execution is not available yet", {
+          code: "remote_guarded_execution_unavailable",
+          details: {workspace: scope.workspace, remote: scope.remote, project: scope.project},
+          remediation:
+            "Acquire and release the Relay lease explicitly, or use a local-enrolled workspace until the Relay wrapper backend lands.",
+        });
+      }
+      return dependencies.local();
+    },
+    ...(signal === undefined ? {} : {signal}),
   };
 }
 
@@ -358,6 +405,31 @@ async function execute(
       paths: dependencies.paths,
       local: dependencies.local,
     });
+  }
+  if (command === "run") {
+    return executeGuardedRunCommand(
+      rest,
+      localGuardedDependencies(dependencies, environment, cwd, signal),
+    );
+  }
+  if (command === "deploy") {
+    return executeDeployCommand(
+      rest,
+      localGuardedDependencies(dependencies, environment, cwd, signal),
+    );
+  }
+  if (command === "db" || command === "git" || command === "server") {
+    return executeOperationalWrapperCommand(
+      command,
+      rest,
+      localGuardedDependencies(dependencies, environment, cwd, signal),
+    );
+  }
+  if (command === "browser") {
+    return executeBrowserCommand(
+      rest,
+      localGuardedDependencies(dependencies, environment, cwd, signal),
+    );
   }
   if (command === "user") return executeUser(rest, dependencies);
   if (command === "scope") return executeScope(rest, dependencies, cwd);

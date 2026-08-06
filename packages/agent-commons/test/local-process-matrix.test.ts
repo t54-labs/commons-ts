@@ -43,9 +43,13 @@ function runtime(label: Runtime["label"]): Runtime {
 }
 
 function invoke(runtimeValue: Runtime, home: string, ...argv: string[]): Invocation {
+  const separatorIndex = argv.indexOf("--");
+  const normalizedArgv = separatorIndex === -1
+    ? [...argv, "--json"]
+    : [...argv.slice(0, separatorIndex), "--json", ...argv.slice(separatorIndex)];
   const result = spawnSync(
     runtimeValue.command,
-    [...runtimeValue.prefix, ...argv, "--json"],
+    [...runtimeValue.prefix, ...normalizedArgv],
     {
       cwd: home,
       encoding: "utf8",
@@ -84,6 +88,80 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("shares guarded operation and released lease state in both directions", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    invokeJson(typescript, home, "scope", "enroll", "--workspace", home, "--mode", "local");
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const agent = invokeJson<{agent_id: string}>(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "claude-code",
+      "--name",
+      "mixed-wrapper",
+    );
+
+    const typescriptRun = invoke(
+      typescript,
+      home,
+      "run",
+      "--resource",
+      "server:fixture/mixed-wrapper",
+      "--agent",
+      agent.agent_id,
+      "--",
+      process.execPath,
+      "-e",
+      "process.stdout.write('typescript-child')",
+    );
+    expect(typescriptRun.exitCode).toBe(0);
+    expect(JSON.parse(typescriptRun.stdout)).toMatchObject({
+      exit_code: 0,
+      stdout: "typescript-child",
+    });
+    expect(invokeJson(python, home, "lease", "list", "--active")).toEqual([]);
+    expect(invokeJson(python, home, "audit", "verify")).toMatchObject({ok: true});
+
+    const pythonRun = invoke(
+      python,
+      home,
+      "run",
+      "--resource",
+      "db:fixture/mixed-wrapper",
+      "--mode",
+      "maintenance",
+      "--agent",
+      agent.agent_id,
+      "--",
+      process.execPath,
+      "-e",
+      "process.stderr.write('python-child');process.exit(9)",
+    );
+    expect(pythonRun.exitCode).toBe(9);
+    expect(JSON.parse(pythonRun.stdout)).toMatchObject({
+      exit_code: 9,
+      stderr: "python-child",
+    });
+    expect(invokeJson(typescript, home, "lease", "list", "--active")).toEqual([]);
+    expect(invokeJson(typescript, home, "audit", "verify")).toMatchObject({ok: true});
+
+    const database = new Database(paths.localDatabase, {readonly: true});
+    expect(
+      database
+        .prepare("SELECT state, exit_code FROM operations ORDER BY started_at, rowid")
+        .all(),
+    ).toEqual([
+      {state: "completed", exit_code: 0},
+      {state: "failed", exit_code: 9},
+    ]);
+    database.close();
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
   it("matches bootstrap, status, watch-once, and Board process behavior", () => {
     const home = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: home});

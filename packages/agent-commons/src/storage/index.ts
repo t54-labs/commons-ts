@@ -21,6 +21,15 @@ export type {
   LocalOutboxOperations,
   LocalOutboxState,
 } from "./local-outbox.js";
+export {createLocalOperationOperations} from "./local-operations.js";
+export type {
+  CreateLocalOperationOperationsOptions,
+  LocalOperationFinishInput,
+  LocalOperationMutation,
+  LocalOperationOperations,
+  LocalOperationRecord,
+  LocalOperationStartInput,
+} from "./local-operations.js";
 export type {
   LocalAgentRecord,
   LocalAgentMutation,

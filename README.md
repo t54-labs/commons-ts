@@ -36,12 +36,18 @@ The completed vertical slices currently include:
   path/sync, and `commonsd` foreground/background lifecycle commands, with
   stale-PID, signal, occupied-port, and Python/TypeScript process-interoperability
   coverage; and
+- explicit local-scope guarded `run`, deploy, database, Git, browser-profile,
+  and server wrappers with fenced lease acquisition, automatic renewal,
+  bounded revocation detection, process-group termination escalation,
+  redacted operation audit, denial-before-launch, and deterministic cleanup;
+  unknown, disabled, and remote scopes fail closed rather than silently using
+  local coordination; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
   state and every implemented client/Relay pairing.
 
-Remote tasks, durable remote reconnect supervision, guarded wrappers, runtime
-adapters, Console, packaging, operational hardening, and production cutover
-gates remain open.
+Remote tasks, durable remote reconnect supervision, scope-aware Relay-backed
+wrappers, runtime adapters, Console, packaging, operational hardening, and
+production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
