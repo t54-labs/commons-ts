@@ -97,6 +97,83 @@ function contentLength(request: FastifyRequest): number | null {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
+function requestBodyTooLargeError(request: FastifyRequest): RelayError {
+  const length = contentLength(request);
+  return new RelayError("request body exceeds the Relay limit", {
+    code: "request_body_too_large",
+    statusCode: 413,
+    details: {
+      max_bytes: MAX_REQUEST_BODY_BYTES,
+      ...(length === null ? {} : {content_length: length}),
+    },
+    remediation: "Send a smaller coordination payload or store large evidence outside Commons.",
+  });
+}
+
+function configureJsonBodyParser(app: FastifyInstance): void {
+  const parseJson = app.getDefaultJsonParser("error", "error");
+  app.removeContentTypeParser("application/json");
+  // Drain oversized bodies without retaining them so clients can receive the structured 413.
+  app.addContentTypeParser("application/json", (request, payload, done) => {
+    const declaredLength = contentLength(request);
+    let oversized = declaredLength !== null && declaredLength > MAX_REQUEST_BODY_BYTES;
+    let receivedBytes = 0;
+    let chunks: Buffer[] = [];
+    let settled = false;
+
+    function cleanup(): void {
+      payload.off("aborted", onAborted);
+      payload.off("data", onData);
+      payload.off("end", onEnd);
+      payload.off("error", onError);
+    }
+
+    function finish(error?: Error): void {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) {
+        done(error);
+        return;
+      }
+      if (oversized) {
+        done(requestBodyTooLargeError(request));
+        return;
+      }
+      parseJson(request, Buffer.concat(chunks).toString("utf8"), done);
+    }
+
+    function onAborted(): void {
+      finish(new Error("request body stream aborted"));
+    }
+
+    function onData(chunk: Buffer | string): void {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      receivedBytes += buffer.byteLength;
+      if (oversized || receivedBytes > MAX_REQUEST_BODY_BYTES) {
+        oversized = true;
+        chunks = [];
+        return;
+      }
+      chunks.push(buffer);
+    }
+
+    function onEnd(): void {
+      finish();
+    }
+
+    function onError(error: Error): void {
+      finish(error);
+    }
+
+    payload.on("aborted", onAborted);
+    payload.on("data", onData);
+    payload.on("end", onEnd);
+    payload.on("error", onError);
+    payload.resume();
+  });
+}
+
 function queryValue(
   query: Record<string, unknown>,
   key: string,
@@ -196,16 +273,7 @@ function configureErrors(app: FastifyInstance): void {
       return;
     }
     if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
-      const length = contentLength(request);
-      const relayError = new RelayError("request body exceeds the Relay limit", {
-        code: "request_body_too_large",
-        statusCode: 413,
-        details: {
-          max_bytes: MAX_REQUEST_BODY_BYTES,
-          ...(length === null ? {} : {content_length: length}),
-        },
-        remediation: "Send a smaller coordination payload or store large evidence outside Commons.",
-      });
+      const relayError = requestBodyTooLargeError(request);
       void reply.code(413).send(errorPayload(relayError));
       return;
     }
@@ -275,6 +343,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     void reply.header("Cache-Control", "no-store");
     void reply.header("X-Content-Type-Options", "nosniff");
   });
+  configureJsonBodyParser(app);
   configureErrors(app);
 
   app.get("/health", async () => ({ok: true, service: "commons-relay"}));

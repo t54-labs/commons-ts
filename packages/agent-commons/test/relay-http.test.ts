@@ -109,17 +109,21 @@ describe("Relay HTTP server over real loopback TCP", () => {
     expect(mismatch.status).toBe(400);
     expect(await json(mismatch)).toMatchObject({error_code: "project_context_mismatch"});
 
-    const oversized = await fetch(`${address.url}/v1/agents/register`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({padding: "x".repeat(1_048_577)}),
-    });
-    expect(oversized.status).toBe(413);
-    expect(await json(oversized)).toMatchObject({
-      error_code: "request_body_too_large",
-      error_source: "commons-relay",
-      details: {max_bytes: 1_048_576},
-    });
+    const oversizedBody = JSON.stringify({padding: "x".repeat(1_048_563)});
+    expect(Buffer.byteLength(oversizedBody)).toBe(1_048_577);
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const oversized = await fetch(`${address.url}/v1/agents/register`, {
+        method: "POST",
+        headers,
+        body: oversizedBody,
+      });
+      expect(oversized.status).toBe(413);
+      expect(await json(oversized)).toMatchObject({
+        error_code: "request_body_too_large",
+        error_source: "commons-relay",
+        details: {max_bytes: 1_048_576},
+      });
+    }
 
     const notFound = await fetch(`${address.url}/v1/not-real`, {headers});
     expect(notFound.status).toBe(404);
