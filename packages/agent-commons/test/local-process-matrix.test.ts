@@ -594,4 +594,115 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
     ]);
     database.close();
   }, PROCESS_MATRIX_TIMEOUT_MS);
+
+  it("keeps additive audience and receipt state across Python initialization and writes", () => {
+    const home = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+
+    invokeJson(python, home, "user", "set", "--name", "Sergio");
+    const sender = invokeJson(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "claude-code",
+      "--name",
+      "receipt-sender",
+    );
+    const reader = invokeJson(
+      python,
+      home,
+      "agent",
+      "register",
+      "--runtime",
+      "codex",
+      "--name",
+      "receipt-reader",
+    );
+    const senderId = String(sender["agent_id"]);
+    const readerId = String(reader["agent_id"]);
+
+    const typescriptBroadcast = invokeJson(
+      typescript,
+      home,
+      "msg",
+      "broadcast",
+      "TypeScript active audience",
+      "--sender",
+      senderId,
+    );
+    const typescriptBroadcastId = String(typescriptBroadcast["message_id"]);
+    const pythonView = invokeJson(python, home, "msg", "read", typescriptBroadcastId);
+    expect(pythonView).toMatchObject({
+      message_id: typescriptBroadcastId,
+      recipient_agent_id: null,
+      body: "TypeScript active audience",
+    });
+    expect(pythonView).not.toHaveProperty("audience_policy");
+
+    const pythonDirect = invokeJson(
+      python,
+      home,
+      "msg",
+      "send",
+      readerId,
+      "Python direct after migration",
+      "--sender",
+      senderId,
+    );
+    const pythonBroadcast = invokeJson(
+      python,
+      home,
+      "msg",
+      "broadcast",
+      "Python broadcast after migration",
+      "--sender",
+      senderId,
+    );
+    const pythonDirectId = String(pythonDirect["message_id"]);
+    const pythonBroadcastId = String(pythonBroadcast["message_id"]);
+
+    invokeJson(python, home, "msg", "ack", typescriptBroadcastId);
+    invokeJson(python, home, "msg", "ack", pythonDirectId);
+    invokeJson(python, home, "msg", "ack", pythonBroadcastId);
+    for (const messageId of [typescriptBroadcastId, pythonDirectId, pythonBroadcastId]) {
+      expect(invokeJson(typescript, home, "msg", "get", messageId)).toMatchObject({
+        message_id: messageId,
+        receipt_summary: {
+          eligible_agent_count: 1,
+          acked_count: 1,
+          all_acked: true,
+        },
+      });
+    }
+    expect(
+      invokeJson(typescript, home, "msg", "inbox", "--agent", readerId, "--unread-only", "--envelope"),
+    ).toMatchObject({messages: [], page: {window_complete: true}});
+
+    const database = new Database(paths.localDatabase, {readonly: true});
+    expect(database.prepare("SELECT value FROM schema_meta WHERE key = ?").pluck().get("schema_version"))
+      .toBe("1");
+    expect(
+      database
+        .prepare("SELECT value FROM schema_meta WHERE key = ?")
+        .pluck()
+        .get("typescript_schema_version"),
+    ).toBe("1");
+    expect(
+      database
+        .prepare("SELECT COUNT(*) FROM message_audience WHERE agent_id = ?")
+        .pluck()
+        .get(readerId),
+    ).toBe(3);
+    expect(
+      database
+        .prepare("SELECT COUNT(*) FROM message_receipts WHERE agent_id = ?")
+        .pluck()
+        .get(readerId),
+    ).toBe(3);
+    database.close();
+  }, PROCESS_MATRIX_TIMEOUT_MS);
 });

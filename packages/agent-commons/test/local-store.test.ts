@@ -7,6 +7,10 @@ import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js"
 import {openLocalStore} from "../src/storage/index.js";
 
 const fixturePath = new URL("../../../compatibility/fixtures/sqlite/current-local.sql", import.meta.url);
+const localMessageSeedPath = new URL(
+  "../../../compatibility/fixtures/sqlite/legacy-local-message-extension-seed.sql",
+  import.meta.url,
+);
 const temporaryDirectories: string[] = [];
 
 function makeTemporaryHome(): string {
@@ -89,6 +93,13 @@ function foreignKeyShape(database: Database.Database): Record<string, string[]> 
   );
 }
 
+function selectedShape(
+  shape: Record<string, string[]>,
+  tables: readonly string[],
+): Record<string, string[]> {
+  return Object.fromEntries(tables.map((table) => [table, shape[table] ?? []]));
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -110,9 +121,28 @@ describe("local SQLite store", () => {
     expect(store.busyTimeoutMilliseconds()).toBe(5_000);
     expect(store.integrityCheck()).toBe("ok");
     const created = new Database(paths.localDatabase, {readonly: true});
-    expect(tableShape(created)).toEqual(tableShape(oracle));
-    expect(indexShape(created)).toEqual(indexShape(oracle));
-    expect(foreignKeyShape(created)).toEqual(foreignKeyShape(oracle));
+    const oracleTables = Object.keys(tableShape(oracle));
+    expect(selectedShape(tableShape(created), oracleTables)).toEqual(tableShape(oracle));
+    expect(selectedShape(indexShape(created), oracleTables)).toEqual(indexShape(oracle));
+    expect(selectedShape(foreignKeyShape(created), oracleTables)).toEqual(foreignKeyShape(oracle));
+    expect(Object.keys(tableShape(created))).toEqual(
+      expect.arrayContaining(["message_policies", "message_audience", "message_receipts"]),
+    );
+    expect(
+      created
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+        .pluck()
+        .all(),
+    ).toEqual(["commons_ts_message_ack", "commons_ts_message_insert"]);
+    expect(
+      created.prepare("SELECT value FROM schema_meta WHERE key = ?").pluck().get("schema_version"),
+    ).toBe("1");
+    expect(
+      created
+        .prepare("SELECT value FROM schema_meta WHERE key = ?")
+        .pluck()
+        .get("typescript_schema_version"),
+    ).toBe("1");
     expect(statSync(paths.localDatabase).mode & 0o777).toBe(0o600);
 
     created.close();
@@ -147,6 +177,85 @@ describe("local SQLite store", () => {
     verification.close();
   });
 
+  it("backfills legacy message policy, audience, and global receipts idempotently", () => {
+    const home = makeTemporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.localDatabase);
+    setup.exec(readFileSync(fixturePath, "utf8"));
+    setup.exec(readFileSync(localMessageSeedPath, "utf8"));
+    setup.close();
+
+    const first = openLocalStore({paths});
+    first.close();
+    const damaged = new Database(paths.localDatabase);
+    damaged.exec("DROP TRIGGER commons_ts_message_ack; DROP TRIGGER commons_ts_message_insert;");
+    damaged.close();
+    const second = openLocalStore({paths});
+    second.close();
+
+    const verification = new Database(paths.localDatabase);
+    expect(
+      verification
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+        .pluck()
+        .all(),
+    ).toEqual(["commons_ts_message_ack", "commons_ts_message_insert"]);
+    expect(
+      verification
+        .prepare("SELECT message_id, audience_policy FROM message_policies ORDER BY message_id")
+        .all(),
+    ).toEqual([
+      {message_id: "msg_broadcast", audience_policy: "legacy_registered_at_send"},
+      {message_id: "msg_direct", audience_policy: "direct_recipient"},
+    ]);
+    expect(
+      verification
+        .prepare("SELECT message_id, agent_id FROM message_audience ORDER BY message_id, agent_id")
+        .all(),
+    ).toEqual([
+      {message_id: "msg_broadcast", agent_id: "reader"},
+      {message_id: "msg_direct", agent_id: "reader"},
+    ]);
+    expect(
+      verification
+        .prepare("SELECT message_id, agent_id, acked_at FROM message_receipts ORDER BY message_id")
+        .all(),
+    ).toEqual([
+      {
+        message_id: "msg_broadcast",
+        agent_id: "reader",
+        acked_at: "2026-08-05T00:01:40Z",
+      },
+      {
+        message_id: "msg_direct",
+        agent_id: "reader",
+        acked_at: "2026-08-05T00:01:30Z",
+      },
+    ]);
+
+    verification
+      .prepare(
+        `INSERT INTO messages(
+           message_id, thread_id, sender_agent_id, recipient_agent_id, body, created_at
+         ) VALUES('msg_python_after', 'thread_legacy', 'sender', 'reader', 'after', '2026-08-05T00:03:00Z')`,
+      )
+      .run();
+    expect(
+      verification
+        .prepare("SELECT audience_policy FROM message_policies WHERE message_id = ?")
+        .pluck()
+        .get("msg_python_after"),
+    ).toBe("direct_recipient");
+    expect(
+      verification
+        .prepare("SELECT agent_id FROM message_audience WHERE message_id = ?")
+        .pluck()
+        .get("msg_python_after"),
+    ).toBe("reader");
+    verification.close();
+  });
+
   it("backs up to a separately reopenable database", async () => {
     const home = makeTemporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});
@@ -161,6 +270,20 @@ describe("local SQLite store", () => {
     expect(backup.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").pluck().get()).toBe(
       "1",
     );
+    expect(
+      backup
+        .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")
+        .pluck()
+        .get(),
+    ).toBe("1");
+    expect(
+      backup
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('message_policies', 'message_audience', 'message_receipts') ORDER BY name",
+        )
+        .pluck()
+        .all(),
+    ).toEqual(["message_audience", "message_policies", "message_receipts"]);
     backup.close();
   });
 
@@ -179,5 +302,32 @@ describe("local SQLite store", () => {
         message: "Commons database schema 999 is newer than supported schema 1",
       }),
     );
+  });
+
+  it("refuses a newer TypeScript extension without changing the Python schema version", () => {
+    const home = makeTemporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.localDatabase);
+    setup.exec(readFileSync(fixturePath, "utf8"));
+    setup
+      .prepare("INSERT INTO schema_meta(key, value) VALUES('schema_version', '1')")
+      .run();
+    setup
+      .prepare("INSERT INTO schema_meta(key, value) VALUES('typescript_schema_version', '999')")
+      .run();
+    setup.close();
+
+    expect(() => openLocalStore({paths})).toThrowError(
+      expect.objectContaining({
+        code: "unsupported_typescript_schema_version",
+        message: "TypeScript extension schema 999 is newer than supported schema 1",
+      }),
+    );
+    const verification = new Database(paths.localDatabase, {readonly: true});
+    expect(
+      verification.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").pluck().get(),
+    ).toBe("1");
+    verification.close();
   });
 });

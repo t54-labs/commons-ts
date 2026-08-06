@@ -15,6 +15,7 @@ import type {
   LocalLeaseReleaseInput,
   LocalLeaseRenewInput,
   LocalMessageAckMutation,
+  LocalMessageArchive,
   LocalInboxOptions,
   LocalInboxResult,
   LocalMessageMutation,
@@ -124,6 +125,9 @@ export interface LocalMessageSendResult {
 export interface LocalMessageAckResult {
   ok: true;
   message_id: string;
+  agent_id?: string;
+  acked_at?: string;
+  newly_acked?: boolean;
 }
 
 export interface LocalCoordinator {
@@ -143,8 +147,9 @@ export interface LocalCoordinator {
   listMessages(agentId?: string | null): LocalMessageRecord[];
   fetchInbox(agentId?: string | null, options?: LocalInboxOptions): LocalInboxResult;
   readMessage(messageId: string): LocalMessageRecord;
+  readMessageArchive(messageId: string): LocalMessageArchive;
   replyMessage(messageId: string, body: string, senderAgentId?: string | null): LocalMessageSendResult;
-  ackMessage(messageId: string): LocalMessageAckResult;
+  ackMessage(messageId: string, agentId?: string | null): LocalMessageAckResult;
   addResourceAlias(alias: string, canonicalResource: string): LocalResourceAliasRecord;
   listResources(): LocalResourceRecord[];
   showResource(resourceId: string): LocalResourceView;
@@ -221,7 +226,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
 
   function publishMessageAck(mutation: LocalMessageAckMutation): void {
     if (!options.board) return;
-    options.board.publishAuditEvent({...mutation.audit});
+    for (const audit of mutation.audits) options.board.publishAuditEvent({...audit});
     if (mutation.message) options.board.publishMessage({...mutation.message});
     options.board.publishStatus({...options.store.currentStatus(version)});
   }
@@ -349,6 +354,7 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
     fetchInbox: (agentId = null, inboxOptions = {}) =>
       options.store.fetchInbox(agentId, inboxOptions),
     readMessage: (messageId) => options.store.getMessage(messageId),
+    readMessageArchive: (messageId) => options.store.getMessageArchive(messageId),
     replyMessage: (messageId, body, senderAgentId = null) => {
       const original = options.store.getMessage(messageId);
       const mutation = options.store.sendMessage({
@@ -366,10 +372,18 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
         redacted: mutation.redacted,
       };
     },
-    ackMessage: (messageId) => {
-      const mutation = options.store.ackMessage(messageId);
+    ackMessage: (messageId, agentId = null) => {
+      const mutation = options.store.ackMessage(messageId, agentId);
       publishMessageAck(mutation);
-      return {ok: true, message_id: messageId};
+      return agentId && mutation.receipt
+        ? {
+            ok: true,
+            message_id: messageId,
+            agent_id: agentId,
+            acked_at: mutation.receipt.acked_at,
+            newly_acked: mutation.newly_acked,
+          }
+        : {ok: true, message_id: messageId};
     },
     addResourceAlias: (alias, canonicalResource) => {
       const mutation = options.store.addResourceAlias(alias, canonicalResource);

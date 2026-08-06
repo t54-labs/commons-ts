@@ -12,13 +12,16 @@ export type {
 export {createLocalMessageOperations} from "./local-messages.js";
 export type {
   CreateLocalMessageOperationsOptions,
+  LocalAudiencePolicy,
   LocalInboxMessage,
   LocalInboxOptions,
   LocalInboxPage,
   LocalInboxResult,
   LocalMessageAckMutation,
+  LocalMessageArchive,
   LocalMessageMutation,
   LocalMessageOperations,
+  LocalMessageReceipt,
   LocalMessageRecord,
   LocalMessageSendInput,
 } from "./local-messages.js";

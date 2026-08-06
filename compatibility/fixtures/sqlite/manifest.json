@@ -8,6 +8,11 @@
       "expected": "opens_without_migration"
     },
     {
+      "name": "legacy-local-message-extension",
+      "scripts": ["current-local.sql", "legacy-local-message-extension-seed.sql"],
+      "expected": "adds_python_safe_audience_receipts_and_triggers_idempotently"
+    },
+    {
       "name": "current-relay",
       "scripts": ["current-relay.sql"],
       "expected": "opens_idempotently"

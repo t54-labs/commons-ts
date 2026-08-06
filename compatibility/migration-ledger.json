@@ -43,7 +43,12 @@
       "owners": ["packages/agent-commons/src/storage"],
       "milestones": ["M4"],
       "evidence": ["Python-created DB compatibility", "schema fingerprint", "transaction and close tests"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "exact Python base-schema fingerprint with additive extension migration tests",
+        "WAL, foreign-key, busy-timeout, private-permission, backup, integrity, and idempotent close tests",
+        "real Python 0.4 initialization and alternating-write compatibility matrix"
+      ]
     },
     {
       "source": "commons/http_server.py",

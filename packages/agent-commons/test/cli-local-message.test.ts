@@ -226,6 +226,37 @@ describe("local message CLI", () => {
     );
     expect(invalidCursor.exitCode).toBe(1);
     expect(JSON.parse(invalidCursor.stdout)).toMatchObject({error_code: "invalid_cursor"});
+    expect(await invokeJson("msg", "get", broadcastId)).toMatchObject({
+      message_id: broadcastId,
+      audience_policy: "active_agents_at_send",
+      receipts: [],
+      receipt_summary: {
+        eligible_agent_count: 1,
+        acked_count: 0,
+        all_acked: false,
+      },
+    });
+    const acknowledged = await invokeJson(
+      "msg",
+      "ack",
+      broadcastId,
+      "--agent",
+      recipientId,
+    );
+    expect(acknowledged).toMatchObject({
+      ok: true,
+      message_id: broadcastId,
+      agent_id: recipientId,
+      acked_at: expect.any(String),
+      newly_acked: true,
+    });
+    expect(
+      await invokeJson("msg", "ack", broadcastId, "--agent", recipientId),
+    ).toMatchObject({newly_acked: false, acked_at: acknowledged["acked_at"]});
+    expect(await invokeJson("msg", "get", broadcastId)).toMatchObject({
+      receipts: [{agent_id: recipientId, acked_at: acknowledged["acked_at"]}],
+      receipt_summary: {eligible_agent_count: 1, acked_count: 1, all_acked: true},
+    });
     const unknownRead = await invoke("msg", "read", "msg_missing", "--json");
     expect(unknownRead.exitCode).toBe(1);
     expect(JSON.parse(unknownRead.stdout)).toMatchObject({error: "unknown message: msg_missing"});
@@ -235,23 +266,20 @@ describe("local message CLI", () => {
     ).toMatchObject({message_id: directId, acked_at: expect.any(String)});
     expect(
       JSON.parse(readFileSync(join(home, "board", "inbox", "broadcast", `${broadcastId}.json`), "utf8")),
-    ).toMatchObject({message_id: broadcastId, recipient_agent_id: null});
+    ).toMatchObject({message_id: broadcastId, recipient_agent_id: null, acked_at: expect.any(String)});
     expect(
       JSON.parse(readFileSync(join(home, "board", "inbox", senderId, `${replyId}.json`), "utf8")),
     ).toMatchObject({message_id: replyId, thread_id: direct["thread_id"]});
     const status = JSON.parse(readFileSync(join(home, "board", "status.json"), "utf8")) as {
       unread_messages: Array<{message_id: string}>;
     };
-    expect(status.unread_messages.map((message) => message.message_id)).toEqual(
-      expect.arrayContaining([broadcastId, replyId]),
-    );
-    expect(status.unread_messages.map((message) => message.message_id)).not.toContain(directId);
+    expect(status.unread_messages.map((message) => message.message_id)).toEqual([replyId]);
     const auditTypes = readFileSync(join(home, "board", "audit", "events.jsonl"), "utf8")
       .trim()
       .split("\n")
       .map((line) => (JSON.parse(line) as {event_type: string}).event_type);
     expect(auditTypes.filter((eventType) => eventType === "message.sent")).toHaveLength(3);
-    expect(auditTypes.filter((eventType) => eventType === "message.acked")).toHaveLength(2);
+    expect(auditTypes.filter((eventType) => eventType === "message.acked")).toHaveLength(3);
 
     const database = new Database(join(home, "state", "commons.db"), {readonly: true});
     expect(database.prepare("SELECT COUNT(*) AS count FROM message_threads").get()).toEqual({count: 2});
@@ -260,6 +288,16 @@ describe("local message CLI", () => {
         .prepare("SELECT thread_id, task_id, message_type FROM messages WHERE message_id = ?")
         .get(replyId),
     ).toEqual({thread_id: direct["thread_id"], task_id: taskId, message_type: "answer"});
+    expect(
+      database
+        .prepare("SELECT message_id, agent_id FROM message_receipts ORDER BY message_id, agent_id")
+        .all(),
+    ).toEqual(
+      expect.arrayContaining([
+        {message_id: broadcastId, agent_id: recipientId},
+        {message_id: directId, agent_id: recipientId},
+      ]),
+    );
     database.close();
   });
 });

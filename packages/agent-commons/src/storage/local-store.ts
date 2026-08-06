@@ -7,13 +7,20 @@ import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
-import {createLocalMessageOperations} from "./local-messages.js";
+import {createLocalMessageOperations, reconcileLocalMessageExtensions} from "./local-messages.js";
 import type {LocalMessageOperations} from "./local-messages.js";
 import {createLocalPlanOperations} from "./local-plans.js";
 import type {LocalPlanOperations} from "./local-plans.js";
 import {createLocalResourceOperations} from "./local-resources.js";
 import type {LocalResourceOperations} from "./local-resources.js";
-import {LOCAL_SCHEMA, LOCAL_SCHEMA_COLUMNS, LOCAL_SCHEMA_VERSION} from "./local-schema.js";
+import {
+  LOCAL_EXTENSION_MIGRATIONS,
+  LOCAL_EXTENSION_SCHEMA_COLUMNS,
+  LOCAL_EXTENSION_SCHEMA_VERSION,
+  LOCAL_SCHEMA,
+  LOCAL_SCHEMA_COLUMNS,
+  LOCAL_SCHEMA_VERSION,
+} from "./local-schema.js";
 import {createLocalTaskOperations} from "./local-tasks.js";
 import type {LocalTaskOperations} from "./local-tasks.js";
 
@@ -87,6 +94,7 @@ export interface LocalStatus {
 export interface LocalStore extends LocalMessageOperations, LocalPlanOperations, LocalResourceOperations, LocalTaskOperations {
   readonly path: string;
   schemaVersion(): number;
+  extensionSchemaVersion(): number;
   journalMode(): string;
   foreignKeysEnabled(): boolean;
   busyTimeoutMilliseconds(): number;
@@ -152,8 +160,28 @@ function readSchemaVersion(database: Database.Database): number | null {
   return version;
 }
 
-function verifySchema(database: Database.Database): void {
-  for (const [table, expectedColumns] of Object.entries(LOCAL_SCHEMA_COLUMNS)) {
+function readExtensionSchemaVersion(database: Database.Database): number | null {
+  if (!tableExists(database, "schema_meta")) return null;
+  const row = database
+    .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")
+    .get() as SchemaVersionRow | undefined;
+  if (!row) return null;
+  const version = Number(row.value);
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new CommonsError(`invalid TypeScript extension schema version: ${row.value}`, {
+      code: "invalid_typescript_schema_version",
+      details: {value: row.value},
+      remediation: "Restore a verified backup or repair schema_meta before retrying.",
+    });
+  }
+  return version;
+}
+
+function verifyTableColumns(
+  database: Database.Database,
+  schema: Readonly<Record<string, readonly string[]>>,
+): void {
+  for (const [table, expectedColumns] of Object.entries(schema)) {
     if (!tableExists(database, table)) {
       throw new CommonsError(`Commons database is missing required table: ${table}`, {
         code: "incompatible_database_schema",
@@ -172,6 +200,35 @@ function verifySchema(database: Database.Database): void {
         details: {table, expected_columns: expectedColumns, actual_columns: actualColumns},
         remediation: "Restore a verified Python 0.4.x backup before retrying the TypeScript CLI.",
       });
+    }
+  }
+}
+
+function verifySchema(database: Database.Database): void {
+  verifyTableColumns(database, LOCAL_SCHEMA_COLUMNS);
+  verifyTableColumns(database, LOCAL_EXTENSION_SCHEMA_COLUMNS);
+}
+
+function applyExtensionMigrations(
+  database: Database.Database,
+  existingVersion: number | null,
+): void {
+  let version = existingVersion ?? 0;
+  for (const migration of LOCAL_EXTENSION_MIGRATIONS) {
+    database.exec(migration.sql);
+    if (migration.version > version) {
+      if (migration.version !== version + 1) {
+        throw new CommonsError("TypeScript extension migration ledger is not contiguous", {
+          code: "invalid_migration_ledger",
+          details: {current_version: version, next_version: migration.version},
+        });
+      }
+      database
+        .prepare(
+          "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('typescript_schema_version', ?)",
+        )
+        .run(String(migration.version));
+      version = migration.version;
     }
   }
 }
@@ -224,12 +281,30 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
   const database = new Database(options.paths.localDatabase, {timeout: 30_000});
   try {
     const existingVersion = readSchemaVersion(database);
+    const existingExtensionVersion = readExtensionSchemaVersion(database);
     if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
       throw new CommonsError(
         `Commons database schema ${existingVersion} is newer than supported schema ${LOCAL_SCHEMA_VERSION}`,
         {
           code: "unsupported_schema_version",
           details: {database: options.paths.localDatabase, supported: LOCAL_SCHEMA_VERSION, actual: existingVersion},
+          remediation: "Upgrade agent-commons before opening this database.",
+        },
+      );
+    }
+    if (
+      existingExtensionVersion !== null &&
+      existingExtensionVersion > LOCAL_EXTENSION_SCHEMA_VERSION
+    ) {
+      throw new CommonsError(
+        `TypeScript extension schema ${existingExtensionVersion} is newer than supported schema ${LOCAL_EXTENSION_SCHEMA_VERSION}`,
+        {
+          code: "unsupported_typescript_schema_version",
+          details: {
+            database: options.paths.localDatabase,
+            supported: LOCAL_EXTENSION_SCHEMA_VERSION,
+            actual: existingExtensionVersion,
+          },
           remediation: "Upgrade agent-commons before opening this database.",
         },
       );
@@ -243,7 +318,9 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
         database
           .prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)")
           .run(String(LOCAL_SCHEMA_VERSION));
+        applyExtensionMigrations(database, existingExtensionVersion);
         verifySchema(database);
+        reconcileLocalMessageExtensions(database);
       })
       .immediate();
     setPrivateFileMode(options.paths.localDatabase);
@@ -413,6 +490,8 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     ...taskOperations,
     path: options.paths.localDatabase,
     schemaVersion: () => readSchemaVersion(database) ?? LOCAL_SCHEMA_VERSION,
+    extensionSchemaVersion: () =>
+      readExtensionSchemaVersion(database) ?? LOCAL_EXTENSION_SCHEMA_VERSION,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),
     foreignKeysEnabled: () => Number(database.pragma("foreign_keys", {simple: true})) === 1,
     busyTimeoutMilliseconds: () => Number(database.pragma("busy_timeout", {simple: true})),

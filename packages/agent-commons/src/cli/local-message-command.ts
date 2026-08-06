@@ -92,11 +92,11 @@ export function executeLocalMessageCommand(
 ): LocalCommandResult {
   const commandUsage = localUsage(
     ["msg"],
-    "{send,broadcast,inbox,read,reply,ack} ...",
+    "{send,broadcast,inbox,get,read,reply,ack} ...",
   );
   const selected = localCommand(
     argv,
-    ["send", "broadcast", "inbox", "read", "reply", "ack"],
+    ["send", "broadcast", "inbox", "get", "read", "reply", "ack"],
     "msg_cmd",
     commandUsage,
   );
@@ -162,7 +162,11 @@ export function executeLocalMessageCommand(
 
   const usage = localUsage(
     ["msg", selected.command],
-    selected.command === "reply" ? "message_id body [--sender SENDER]" : "message_id",
+    selected.command === "reply"
+      ? "message_id body [--sender SENDER]"
+      : selected.command === "ack"
+        ? "message_id [--agent AGENT]"
+        : "message_id",
   );
   const message = localPositional(selected.rest, "message_id", usage);
   if (selected.command === "reply") {
@@ -177,12 +181,18 @@ export function executeLocalMessageCommand(
       exitCode: 0,
     };
   }
-  parseOptions(message.rest, [], usage);
+  const options = parseOptions(
+    message.rest,
+    selected.command === "ack" ? [{name: "--agent"}] : [],
+    usage,
+  );
   return {
     value:
       selected.command === "read"
         ? coordinator.readMessage(message.value)
-        : coordinator.ackMessage(message.value),
+        : selected.command === "get"
+          ? coordinator.readMessageArchive(message.value)
+          : coordinator.ackMessage(message.value, option(options, "agent") ?? null),
     exitCode: 0,
   };
 }
