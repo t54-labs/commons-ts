@@ -88,6 +88,13 @@ acknowledgement, task transitions, lease acquisition, broadcast, cleanup, or
 offline state. Coordination operations also remain desired-state idempotent so
 recovery does not depend only on the replay cache.
 
+Runtime-hook replay state lives in a private, WAL-backed SQLite database at
+`~/.commons/state/runtime-hooks.db`. A bounded claim serializes concurrent
+delivery; an expired claim can be reclaimed after a crashed process. Session
+identity reservation is persisted before local or remote registration so a
+retry reuses the same Agent ID. Reusing a live session after its Commons scope
+or human owner changes is rejected and requires a new Agent session.
+
 The result contract has a bounded status, optional context and identity, and
 only two permission decisions:
 
@@ -127,7 +134,9 @@ new run.
 - TypeBox schemas are the single source for the envelope and result contracts.
 - Unit tests cover all event classes, semantic tool constraints, closed object
   behavior, bounded model-visible output, and absence of an `allow` decision.
-- M8.2-M8.4 will add replay persistence and shared handler tests.
+- M8.2a adds private replay persistence, stable session identity reservation,
+  concurrent claims, crash reclamation, and content-conflict tests.
+- M8.2b-M8.4 will add the shared handler and lifecycle behavior tests.
 - M8.5-M8.10 will differential-test native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

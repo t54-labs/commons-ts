@@ -18,6 +18,7 @@ export interface CommonsPaths {
   localDatabase: string;
   relayDatabase: string;
   remoteSubscriptionDatabase: string;
+  runtimeHookDatabase: string;
   remotes: string;
   eventCursors: string;
   user: string;
@@ -48,6 +49,7 @@ export function createCommonsPaths(environment: CommonsEnvironment = process.env
     localDatabase: join(state, "commons.db"),
     relayDatabase: expandHome(environment["COMMONS_RELAY_DB"] ?? join(relay, "relay.db")),
     remoteSubscriptionDatabase: join(state, "remote-subscriptions.db"),
+    runtimeHookDatabase: join(state, "runtime-hooks.db"),
     remotes: join(home, "remotes.json"),
     eventCursors: join(state, "event-cursors.json"),
     user: join(home, "user.json"),

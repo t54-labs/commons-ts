@@ -1027,8 +1027,10 @@ boundaries while keeping the Skill human-readable.
 **Implementation status (2026-08-07): in progress.** M8.1 is implemented by
 the closed, TypeBox-validated protocol in `src/runtime-adapters`, with the
 event, privacy, idempotency, permission, and wake boundaries recorded in ADR
-0026. Shared preflight, guarded side effects, cleanup, native configuration,
-and real-runtime verification remain.
+0026. Its private SQLite state now reserves stable session identities before
+registration and provides content-bound invocation replay, concurrent claims,
+and crash reclamation. Shared preflight, guarded side effects, cleanup, native
+configuration, and real-runtime verification remain.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
