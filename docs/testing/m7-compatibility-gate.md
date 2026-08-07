@@ -29,7 +29,9 @@ npm run test:gate:m7
 
 The command runs three independently bounded layers. It deliberately removes
 the oracle variables from the first layer so the expensive mixed-process tests
-run only once, in their serialized compatibility layer:
+run only once, in their serialized compatibility layer. The source suite uses
+at most two Vitest workers so clean two-core runners do not oversubscribe real
+CLI, Relay, SQLite, and Git child-process tests:
 
 1. the complete TypeScript typecheck and test suite;
 2. the real-process Python/TypeScript client/Relay matrix; and

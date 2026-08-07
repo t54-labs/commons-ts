@@ -1093,6 +1093,6 @@ describe("Relay-backed guarded process execution", () => {
           .get("matrix", `GUARDED FAILED%${missingResource}%`),
       ).toEqual(expect.objectContaining({body: expect.stringContaining("exit_code=127")}));
       database.close();
-    }, 30_000);
+    }, 90_000);
   }
 });

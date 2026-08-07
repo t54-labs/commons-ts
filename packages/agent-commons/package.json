@@ -27,7 +27,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "npm run build && vitest run",
+    "test": "npm run build && vitest run --maxWorkers=2",
     "test:package:install": "node scripts/verify-skill-tarball.mjs",
     "test:package:skill": "npm run test:package:install",
     "test:compat:cli-manifest": "node scripts/verify-python-cli-manifest.mjs",
