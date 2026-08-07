@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -65,6 +66,25 @@ function runtime(label: Runtime["label"]): Runtime {
   return {label, command: process.execPath, prefix: [typescriptCli]};
 }
 
+function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
+  const sensitiveName = /(^|_)(AUTH|COOKIE|CREDENTIALS?|PASS(?:WORD|WD)?|PRIVATE_KEY|SECRET|TOKEN)(_|$)/iu;
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => {
+      return !key.startsWith("COMMONS_") && !sensitiveName.test(key);
+    }),
+  );
+  return {
+    ...inherited,
+    COMMONS_HOME: home,
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CACHE_HOME: join(home, "xdg-cache"),
+    XDG_CONFIG_HOME: join(home, "xdg-config"),
+    XDG_DATA_HOME: join(home, "xdg-data"),
+    XDG_STATE_HOME: join(home, "xdg-state"),
+  };
+}
+
 function invoke(runtimeValue: Runtime, home: string, ...argv: string[]): Invocation {
   const separatorIndex = argv.indexOf("--");
   const normalizedArgv = separatorIndex === -1
@@ -76,7 +96,10 @@ function invoke(runtimeValue: Runtime, home: string, ...argv: string[]): Invocat
     {
       cwd: home,
       encoding: "utf8",
-      env: {...process.env, COMMONS_HOME: home},
+      env: isolatedEnvironment(home),
+      killSignal: "SIGKILL",
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 10_000,
     },
   );
   if (result.error) throw result.error;
@@ -289,7 +312,7 @@ function localEvidenceCounts(home: string): Record<string, number> {
   }
 }
 
-function normalizedEvidence(value: unknown, home: string): unknown {
+function normalizedEvidence(value: unknown, home: string, sortArrays = true): unknown {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (
@@ -297,13 +320,15 @@ function normalizedEvidence(value: unknown, home: string): unknown {
       (trimmed.startsWith("[") && trimmed.endsWith("]"))
     ) {
       try {
-        return JSON.stringify(normalizedEvidence(JSON.parse(value) as unknown, home));
+        return JSON.stringify(normalizedEvidence(JSON.parse(value) as unknown, home, sortArrays));
       } catch {
         // The field is ordinary text that merely resembles JSON.
       }
     }
     if (/^\d+\.\d+\.\d+(?:[-+].*)?$/u.test(value)) return "<version>";
+    const canonicalHome = realpathSync(home);
     return value
+      .replaceAll(canonicalHome, "<commons-home>")
       .replaceAll(home, "<commons-home>")
       .replace(/\bSergio-(?=(?:codex|claude-code)-[ab]\b)/gu, "")
       .replace(
@@ -312,9 +337,10 @@ function normalizedEvidence(value: unknown, home: string): unknown {
       );
   }
   if (Array.isArray(value)) {
-    return value
-      .map((item) => normalizedEvidence(item, home))
-      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    const normalized = value.map((item) => normalizedEvidence(item, home, sortArrays));
+    return sortArrays
+      ? normalized.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)))
+      : normalized;
   }
   if (value !== null && typeof value === "object") {
     const omitted = new Set([
@@ -336,7 +362,7 @@ function normalizedEvidence(value: unknown, home: string): unknown {
     return Object.fromEntries(
       Object.entries(value as Record<string, unknown>)
         .filter(([key]) => !omitted.has(key))
-        .map(([key, item]) => [key, normalizedEvidence(item, home)]),
+        .map(([key, item]) => [key, normalizedEvidence(item, home, sortArrays)]),
     );
   }
   return value;
@@ -413,6 +439,254 @@ function boardDurableEvidence(home: string): Record<string, unknown> {
   return {entries: normalizedEvidence(entries, home)};
 }
 
+function localLifecycleContract(client: Runtime, home: string): Record<string, unknown> {
+  const user = invokeJson<Record<string, unknown>>(client, home, "user", "set", "--name", "Sergio");
+  const agent = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "codex",
+    "--name",
+    "lifecycle",
+  );
+  const agentId = String(agent["agent_id"]);
+  const heartbeat = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "heartbeat",
+    "--agent",
+    agentId,
+    "--status",
+    "busy",
+  );
+  const listedAgents = invokeJson<Array<Record<string, unknown>>>(client, home, "agent", "list");
+  const statusAgents = invokeJson<Array<Record<string, unknown>>>(client, home, "agent", "status");
+  const shownAgent = invokeJson<Record<string, unknown>>(client, home, "agent", "show", agentId);
+  for (const observed of [...listedAgents, ...statusAgents, shownAgent]) {
+    expect(observed).toMatchObject({agent_id: agentId, runtime: "codex", status: "busy"});
+  }
+
+  const created = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "create",
+    "Lifecycle",
+    "--owner",
+    agentId,
+  );
+  const lifecycleId = String(created["task_id"]);
+  const createdState = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "show",
+    lifecycleId,
+  );
+  expect(createdState).toMatchObject({
+    owner_agent_id: agentId,
+    status: "created",
+    task_id: lifecycleId,
+  });
+
+  const transitions: Array<{result: Record<string, unknown>; stored: Record<string, unknown>}> = [];
+  for (const transition of [
+    {command: "update", options: ["--status", "in_progress", "--summary", "started"], status: "in_progress", summary: "started"},
+    {command: "claim", options: ["--summary", "claimed"], status: "claimed", summary: "claimed"},
+    {command: "block", options: ["--reason", "waiting"], status: "blocked", summary: "waiting"},
+    {command: "unblock", options: ["--summary", "resumed"], status: "claimed", summary: "resumed"},
+  ]) {
+    const result = invokeJson<Record<string, unknown>>(
+      client,
+      home,
+      "task",
+      transition.command,
+      lifecycleId,
+      ...transition.options,
+    );
+    const stored = invokeJson<Record<string, unknown>>(
+      client,
+      home,
+      "task",
+      "show",
+      lifecycleId,
+    );
+    expect(stored).toMatchObject({
+      owner_agent_id: agentId,
+      status: transition.status,
+      summary: transition.summary,
+      task_id: lifecycleId,
+    });
+    transitions.push({result, stored});
+  }
+
+  const firstPlan = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "plan",
+    "publish",
+    "--task",
+    lifecycleId,
+    "--summary",
+    "v1",
+    "--agent",
+    agentId,
+  );
+  const secondPlan = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "plan",
+    "publish",
+    "--task",
+    lifecycleId,
+    "--summary",
+    "v2",
+    "--agent",
+    agentId,
+  );
+  const shownPlans = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "plan",
+    "show",
+    "--task",
+    lifecycleId,
+  );
+  const planDiff = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "plan",
+    "diff",
+    "--task",
+    lifecycleId,
+    "--from",
+    "1",
+    "--to",
+    "2",
+  );
+  const completed = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "complete",
+    lifecycleId,
+    "--summary",
+    "done",
+  );
+  const completedState = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "show",
+    lifecycleId,
+  );
+  expect(completedState).toMatchObject({status: "completed", summary: "done"});
+
+  const failedTask = invokeJson<Record<string, unknown>>(client, home, "task", "create", "Fail");
+  const failed = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "fail",
+    String(failedTask["task_id"]),
+    "--reason",
+    "broken",
+  );
+  const failedState = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "show",
+    String(failedTask["task_id"]),
+  );
+  expect(failedState).toMatchObject({status: "failed", summary: "broken"});
+  const cancelledTask = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "create",
+    "Cancel",
+  );
+  const cancelled = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "cancel",
+    String(cancelledTask["task_id"]),
+    "--reason",
+    "obsolete",
+  );
+  const cancelledState = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "show",
+    String(cancelledTask["task_id"]),
+  );
+  expect(cancelledState).toMatchObject({status: "cancelled", summary: "obsolete"});
+  const listedTasks = invokeJson<Array<Record<string, unknown>>>(client, home, "task", "list")
+    .sort((left, right) => String(left["title"]).localeCompare(String(right["title"])));
+  const shownTask = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "show",
+    lifecycleId,
+  );
+  const unregistered = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "unregister",
+    agentId,
+  );
+  const offlineShow = invokeJson<Record<string, unknown>>(client, home, "agent", "show", agentId);
+  const offlineList = invokeJson<Array<Record<string, unknown>>>(client, home, "agent", "list");
+  const offlineStatus = invokeJson<Array<Record<string, unknown>>>(client, home, "agent", "status");
+  for (const observed of [offlineShow, ...offlineList, ...offlineStatus]) {
+    expect(observed).toMatchObject({agent_id: agentId, status: "offline"});
+  }
+
+  return normalizedEvidence({
+    user,
+    agent: {
+      registered: agent,
+      heartbeat,
+      list: listedAgents,
+      status: statusAgents,
+      show: shownAgent,
+      unregister: unregistered,
+      offline_show: offlineShow,
+      offline_list: offlineList,
+      offline_status: offlineStatus,
+    },
+    task: {
+      created,
+      created_state: createdState,
+      transitions,
+      completed,
+      completed_state: completedState,
+      failed_task: failedTask,
+      failed,
+      failed_state: failedState,
+      cancelled_task: cancelledTask,
+      cancelled,
+      cancelled_state: cancelledState,
+      list: listedTasks,
+      show: shownTask,
+    },
+    plan: {
+      first_publish: firstPlan,
+      second_publish: secondPlan,
+      show: shownPlans,
+      diff: planDiff,
+    },
+  }, home, false) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -422,6 +696,14 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches the complete local Agent, task, and plan lifecycle", () => {
+    const pythonHome = makeTemporaryDirectory();
+    const typescriptHome = makeTemporaryDirectory();
+    expect(localLifecycleContract(runtime("typescript"), typescriptHome)).toEqual(
+      localLifecycleContract(runtime("python"), pythonHome),
+    );
+  }, COMPREHENSIVE_PROCESS_MATRIX_TIMEOUT_MS);
+
   it("shares scope rules, scope resolution, and Agent status in both directions", () => {
     const python = runtime("python");
     const typescript = runtime("typescript");

@@ -896,7 +896,11 @@ The final previously uncovered ordinary rows (`scope rule add`, `scope
 resolve`, and `agent status`) now run bidirectionally across Python and
 TypeScript against shared state. Broad per-row successful differential output
 and side-effect assertions remain open; ordinary execution alone is not the
-M6.12 exit gate.
+M6.12 exit gate. A mirrored local lifecycle now adds successful differential
+contracts for all six Agent rows, all ten task rows, and all three plan rows,
+including complete normalized JSON, immediate durable rereads for every task
+transition, every terminal task state, post-unregister `offline` evidence, and
+a two-version plan diff.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

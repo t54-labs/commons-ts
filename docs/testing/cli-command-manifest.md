@@ -72,6 +72,16 @@ other resolves it with `scope resolve`, then reads the writer's registered
 Agent through `agent status`. Reversing writer and reader proves both Python
 and TypeScript can execute the commands and consume the same durable state.
 
+A mirrored lifecycle runs independently through each CLI and compares one
+complete JSON object graph after normalizing generated IDs, timestamps, PIDs,
+package versions, and canonical home paths. Task-list output is sorted by title
+because its second-resolution timestamps can tie across runtimes; all other
+array ordering remains part of the contract. It exercises all six local Agent
+rows, all ten local task rows, and all three local plan rows, including every
+intermediate and terminal task state, a two-version plan diff, and an explicit
+post-unregister `offline` reread. This is successful differential output and
+durable-state coverage rather than only shared-state readability.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript
