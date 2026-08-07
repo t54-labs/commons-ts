@@ -984,6 +984,245 @@ function localMessageContextContract(client: Runtime, home: string): Record<stri
   }, home, false) as Record<string, unknown>;
 }
 
+function localLeaseResourceContract(client: Runtime, home: string): Record<string, unknown> {
+  const user = invokeJson<Record<string, unknown>>(client, home, "user", "set", "--name", "Sergio");
+  const firstAgent = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "codex",
+    "--name",
+    "lease-first",
+  );
+  const secondAgent = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "claude-code",
+    "--name",
+    "lease-second",
+  );
+  const firstAgentId = String(firstAgent["agent_id"]);
+  const secondAgentId = String(secondAgent["agent_id"]);
+
+  const alias = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "resource",
+    "alias",
+    "add",
+    "staging",
+    "env:matrix/staging",
+  );
+  expect(alias).toEqual({alias: "staging", canonical_id: "env:matrix/staging"});
+  const initialResources = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "resource",
+    "list",
+  );
+  const initialResource = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "resource",
+    "show",
+    "STAGING",
+  );
+  expect(initialResource).toMatchObject({
+    aliases: [{alias: "staging", canonical_id: "env:matrix/staging"}],
+    canonical_id: "env:matrix/staging",
+    leases: [],
+  });
+
+  const firstLease = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "acquire",
+    "env:matrix/staging",
+    "--mode",
+    "exclusive",
+    "--ttl",
+    "30m",
+    "--reason",
+    "First holder",
+    "--agent",
+    firstAgentId,
+  );
+  const firstLeaseId = String(firstLease["lease_id"]);
+  expect(firstLease).toMatchObject({
+    fencing_epoch: 1,
+    holder_agent_id: firstAgentId,
+    resource_id: "env:matrix/staging",
+  });
+  const listedLeases = invokeJson<Array<Record<string, unknown>>>(client, home, "lease", "list");
+  const activeLeases = invokeJson<Array<Record<string, unknown>>>(client, home, "lease", "active");
+  for (const observed of [...listedLeases, ...activeLeases]) {
+    expect(observed).toMatchObject({
+      holder_agent_id: firstAgentId,
+      lease_id: firstLeaseId,
+      state: "active",
+    });
+  }
+  const conflicts = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "conflicts",
+    "staging",
+    "--mode",
+    "exclusive",
+  );
+  expect(conflicts).toMatchObject({
+    conflicts: [
+      expect.objectContaining({holder_agent_id: firstAgentId, lease_id: firstLeaseId}),
+    ],
+  });
+  const renewed = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "renew",
+    firstLeaseId,
+    "--ttl",
+    "2h",
+    "--agent",
+    firstAgentId,
+    "--fencing-epoch",
+    "1",
+  );
+  expect(renewed).toMatchObject({
+    lease_id: firstLeaseId,
+    ok: true,
+  });
+  const renewedState = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "list",
+  ).find((lease) => lease["lease_id"] === firstLeaseId);
+  expect(renewedState).toMatchObject({
+    fencing_epoch: 1,
+    holder_agent_id: firstAgentId,
+    state: "active",
+  });
+  expect(Number(renewedState?.["expires_at"])).toBeGreaterThan(Number(firstLease["expires_at"]));
+  const released = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "release",
+    firstLeaseId,
+    "--agent",
+    firstAgentId,
+    "--fencing-epoch",
+    "1",
+  );
+  expect(released).toEqual({ok: true, lease_id: firstLeaseId});
+
+  waitForNextClockSecond();
+  const secondLease = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "acquire",
+    "staging",
+    "--mode",
+    "exclusive",
+    "--reason",
+    "Second holder",
+    "--agent",
+    secondAgentId,
+  );
+  const secondLeaseId = String(secondLease["lease_id"]);
+  expect(secondLease).toMatchObject({
+    fencing_epoch: 2,
+    holder_agent_id: secondAgentId,
+    resource_id: "staging",
+  });
+  expect(secondLeaseId).not.toBe(firstLeaseId);
+  const forceReleased = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "force-release",
+    secondLeaseId,
+    "--reason",
+    "Fixture cleanup",
+    "--agent",
+    firstAgentId,
+  );
+  expect(forceReleased).toEqual({
+    ok: true,
+    lease_id: secondLeaseId,
+    reason: "Fixture cleanup",
+  });
+  const finalActive = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "list",
+    "--active",
+  );
+  expect(finalActive).toEqual([]);
+  const finalResource = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "resource",
+    "show",
+    "env:matrix/staging",
+  );
+  expect(finalResource).toMatchObject({
+    aliases: [{alias: "staging", canonical_id: "env:matrix/staging"}],
+    canonical_id: "env:matrix/staging",
+    leases: [
+      expect.objectContaining({
+        fencing_epoch: 2,
+        holder_agent_id: secondAgentId,
+        lease_id: secondLeaseId,
+        state: "force_released",
+      }),
+      expect.objectContaining({
+        fencing_epoch: 1,
+        holder_agent_id: firstAgentId,
+        lease_id: firstLeaseId,
+        state: "released",
+      }),
+    ],
+  });
+  const finalResources = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "resource",
+    "list",
+  );
+
+  return normalizedEvidence({
+    user,
+    first_agent: firstAgent,
+    second_agent: secondAgent,
+    alias,
+    initial_resources: initialResources,
+    initial_resource: initialResource,
+    first_lease: firstLease,
+    listed_leases: listedLeases,
+    active_leases: activeLeases,
+    conflicts,
+    renewed,
+    renewed_state: renewedState,
+    released,
+    second_lease: secondLease,
+    force_released: forceReleased,
+    final_active: finalActive,
+    final_resource: finalResource,
+    final_resources: finalResources,
+  }, home, false) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -993,6 +1232,14 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches the complete local lease and resource lifecycle", () => {
+    const pythonHome = makeTemporaryDirectory();
+    const typescriptHome = makeTemporaryDirectory();
+    expect(localLeaseResourceContract(runtime("typescript"), typescriptHome)).toEqual(
+      localLeaseResourceContract(runtime("python"), pythonHome),
+    );
+  }, 60_000);
+
   it("matches the complete local message and context lifecycle", () => {
     const pythonHome = makeTemporaryDirectory();
     const typescriptHome = makeTemporaryDirectory();

@@ -902,7 +902,10 @@ including complete normalized JSON, immediate durable rereads for every task
 transition, every terminal task state, post-unregister `offline` evidence, and
 a two-version plan diff. A second mirrored lifecycle covers all seven local
 message/inbox rows and all three context rows, including delivery, thread and
-task linkage, durable ACK, aliases, context requests, and redaction.
+task linkage, durable ACK, aliases, context requests, and redaction. A third
+mirrored lifecycle covers all seven lease and all three resource rows,
+including canonical aliases, TTL extension, conflict views, fenced release,
+epoch succession, force release, and durable resource history.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

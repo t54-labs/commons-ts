@@ -93,6 +93,13 @@ collections must remain newest-first. The fixture separates writes across
 clock seconds so ordering is observable; only records that still have exactly
 equal timestamps are sorted by stable type/body keys.
 
+The lease/resource lifecycle mirrors all seven local lease rows and all three
+resource rows. It verifies alias canonicalization, list/active/conflict read
+models, a real TTL extension, fenced release, a second holder at fencing epoch
+two, force-release persistence, and the final resource history. The two lease
+generations are written in separate clock seconds so their public ordering is
+also compared.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript
