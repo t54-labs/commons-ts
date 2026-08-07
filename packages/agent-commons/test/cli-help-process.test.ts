@@ -24,6 +24,26 @@ const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const temporaryDirectories: string[] = [];
 
+function isolatedEnvironment(home: string): NodeJS.ProcessEnv {
+  const sensitiveName = /(^|_)(AUTH|COOKIE|CREDENTIALS?|PASS(?:WORD|WD)?|PRIVATE_KEY|SECRET|TOKEN)(_|$)/iu;
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => {
+      return !key.startsWith("COMMONS_") && !sensitiveName.test(key);
+    }),
+  );
+  return {
+    ...inherited,
+    COMMONS_HOME: join(home, "commons-home"),
+    COMMONS_USER_NAME: "Manifest Tester",
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CACHE_HOME: join(home, "xdg-cache"),
+    XDG_CONFIG_HOME: join(home, "xdg-config"),
+    XDG_DATA_HOME: join(home, "xdg-data"),
+    XDG_STATE_HOME: join(home, "xdg-state"),
+  };
+}
+
 function makeTemporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-help-process-"));
   temporaryDirectories.push(directory);
@@ -40,12 +60,10 @@ function invoke(
   const result = spawnSync(executable, args, {
     cwd: home,
     encoding: "utf8",
-    env: {
-      ...process.env,
-      COMMONS_HOME: join(home, "commons-home"),
-      COMMONS_USER_NAME: "Manifest Tester",
-    },
+    env: isolatedEnvironment(home),
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 10_000,
   });
   if (result.error) throw result.error;
   return {exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr};
@@ -152,7 +170,7 @@ processDescribe("Python 0.4 and TypeScript CLI help compatibility", () => {
         expect(existsSync(join(home, "commons-home")), contextLabel).toBe(false);
       }
     }
-  }, 240_000);
+  }, 360_000);
 
   it("preserves pre-help validation order for recognized options", () => {
     for (const testCase of [
