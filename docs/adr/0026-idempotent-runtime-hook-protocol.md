@@ -1,0 +1,133 @@
+# ADR 0026: One Idempotent Runtime-Hook Protocol
+
+- Status: Accepted
+- Date: 2026-08-07
+- Milestones: M8.1-M8.11
+
+## Context
+
+Codex, Claude Code, and Cline expose different lifecycle events, JSON inputs,
+configuration locations, and decision outputs. Commons must not duplicate
+coordination policy inside three runtime-specific scripts. It also must not
+claim that a Skill, a durable SSE subscriber, context injection, or a runtime
+hook automatically provides passive model wake-up.
+
+The current public runtime references are:
+
+- Codex lifecycle hooks: <https://learn.chatgpt.com/docs/hooks>
+- Claude Code hooks: <https://code.claude.com/docs/en/hooks>
+- Cline hooks: <https://docs.cline.bot/customization/hooks>
+
+The three runtimes share enough lifecycle points for one internal protocol,
+but their completion boundaries differ. Codex and Claude Code `Stop` events
+end a turn, while Cline `TaskComplete` ends a task. Treating both as the same
+cleanup event could release leases while a session is still working.
+
+## Decision
+
+### Canonical envelope
+
+Every runtime adapter translates native input into a versioned
+`RuntimeHookEnvelope` before it invokes Commons coordination logic. The
+envelope contains:
+
+- runtime, canonical event, native event name, and UTC observation time;
+- a runtime-session ID plus optional turn and task IDs;
+- a deterministic `invocation_id` used for replay-safe processing;
+- the current working directory and bounded workspace roots;
+- a bounded lifecycle trigger where the runtime supplies one; and
+- for tool events only, bounded tool metadata needed for policy and resource
+  mapping.
+
+The envelope is closed to unknown top-level fields. Prompt text, assistant
+messages, transcript contents, tool results, credentials, and environment
+snapshots are not protocol fields. Tool input remains ephemeral, must be
+reduced by the native adapter to the fields needed for policy, and must never
+be persisted or logged by the shared handler.
+
+Adapters derive `invocation_id` from stable native IDs such as session, turn,
+tool call, task, and native timestamp values. If a native event lacks a unique
+ID, the adapter owns a private persistent sequence. A random per-process ID is
+not sufficient for an event that may be retried after restart.
+
+### Canonical events
+
+The protocol distinguishes these events:
+
+| Canonical event | Meaning |
+| --- | --- |
+| `session_start` | A new runtime session or task starts |
+| `session_resume` | Existing work resumes or is rehydrated |
+| `prompt_submit` | A user prompt is about to enter the model loop |
+| `tool_before` | A tool call is about to execute and may be denied |
+| `tool_after` | A tool call completed with an explicit outcome |
+| `context_compact_before` | Context compaction is about to start |
+| `context_compact_after` | Context compaction completed |
+| `turn_stop` | A model turn ended; this is not session cleanup |
+| `task_complete` | The runtime's task completed successfully |
+| `task_cancel` | The runtime's task was cancelled |
+| `runtime_crash` | A runtime or turn ended abnormally |
+| `session_end` | The host session ended and cleanup is appropriate |
+
+The initial native mapping is intentionally explicit:
+
+| Runtime | Native events mapped in the adapter |
+| --- | --- |
+| Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` |
+| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `SessionEnd` |
+| Cline | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `TaskComplete`, `TaskCancel` |
+
+An adapter omits events its runtime does not expose. It does not synthesize a
+hook and then claim native lifecycle coverage.
+
+### Idempotent processing
+
+The shared handler processes one `invocation_id` atomically. A replay returns
+the previously committed result instead of duplicating registration, inbox
+acknowledgement, task transitions, lease acquisition, broadcast, cleanup, or
+offline state. Coordination operations also remain desired-state idempotent so
+recovery does not depend only on the replay cache.
+
+The result contract has a bounded status, optional context and identity, and
+only two permission decisions:
+
+- `neutral`: Commons has no blocking policy result; the host runtime continues
+  through its normal permission system; and
+- `deny`: Commons blocks the operation with a stable reason.
+
+There is deliberately no `allow` decision. A Commons hook must never bypass a
+Codex, Claude Code, or Cline permission prompt.
+
+Native adapters translate `deny` into the host's supported blocking output.
+They translate `neutral` into no permission decision, optionally attaching
+bounded context. A parse, policy, scope, identity, or coordination failure at a
+protected `tool_before` boundary fails closed.
+
+### Runtime wake boundary
+
+This protocol governs lifecycle callbacks that are already executing. It does
+not itself wake a stopped runtime. Runtime-specific wake integrations consume
+the durable subscriber separately and must report whether they provide only
+local receipt, next-turn context, current-session wake, session resume, or a
+new run.
+
+## Consequences
+
+- Shared preflight, resource mapping, policy, cleanup, and persistence can be
+  implemented once beneath three thin native adapters.
+- Turn completion cannot accidentally trigger task or session cleanup.
+- Runtime configuration and native output formats remain adapter concerns.
+- Hook payload validation rejects accidental transcript or prompt attachment.
+- Commons cannot silently approve a host tool call.
+- Passive-wake claims remain independently testable and cannot be inferred
+  from this protocol or from SSE health.
+
+## Validation
+
+- TypeBox schemas are the single source for the envelope and result contracts.
+- Unit tests cover all event classes, semantic tool constraints, closed object
+  behavior, bounded model-visible output, and absence of an `allow` decision.
+- M8.2-M8.4 will add replay persistence and shared handler tests.
+- M8.5-M8.10 will differential-test native adapters with recorded and real
+  runtime events, including retries, restart, compaction, cancellation, crash,
+  and denied side effects.
