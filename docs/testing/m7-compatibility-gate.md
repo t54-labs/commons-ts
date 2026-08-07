@@ -62,3 +62,11 @@ concurrency cancellation for superseded commits.
 M7 closes only after both jobs pass on the milestone commit. M12 separately
 owns read-only production-copy shadowing, deployment, rollback rehearsal, and
 all protected production decisions.
+
+## Accepted milestone evidence
+
+Commit `9c111b8cea3ed55bfc5a79db579f0f31b6c85168` passed workflow run
+`31191592390`: macOS job `92909464859` and Ubuntu job `92909464902` both
+completed successfully. The complete, machine-readable decision and explicit
+non-claims are stored in
+`compatibility/reports/m7-remote-shadow-readiness.json`.

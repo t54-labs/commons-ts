@@ -14,8 +14,7 @@
 
 | Milestone | Current status |
 | --- | --- |
-| M0-M6 | Complete: frozen contracts, architecture, domain, storage, local application, CLI, daemon, Skills, diagnostics, compatibility, and exact-package lifecycle gates pass |
-| M7 | In progress: durable subscription, supervision, operational hardening, and the SSE transport decision are complete; the final four-way gate remains |
+| M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8-M13 | Not started: runtime wake adapters, Console/tool migration, hardening, release candidate, staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -976,7 +975,7 @@ implied by guarded-operation reconciliation.
 **Exit gate:** mixed clients pass all protocol tests, subscriptions recover
 without message loss, and the Relay is ready for shadow operation.
 
-**Implementation status (2026-08-07): in progress.** M7.3 and M7.4 are
+**Implementation status (2026-08-07): complete.** M7.3 and M7.4 are
 implemented. Exact Relay events
 are journaled idempotently in a private, Project-scoped SQLite database before
 the transport cursor advances. Startup, reconnect, and event reconciliation
@@ -1012,7 +1011,13 @@ authenticated operations and Prometheus surfaces. ADR 0025 retains SSE behind
 a narrow `RelayEventTransport` boundary because a second live protocol would
 not wake a stopped Agent runtime. State reconciliation can now use an
 independently supplied event transport without coupling cursor durability to
-`RelayClient`. The final M7.14 four-way gate remains; M7 is not complete yet.
+`RelayClient`. M7.14 is continuously enforced on macOS and Linux by
+`.github/workflows/m7-compatibility.yml`. Run `31191592390` passed both jobs on
+commit `9c111b8`; the machine-readable evidence is recorded in
+`compatibility/reports/m7-remote-shadow-readiness.json`. M7 is ready to enter
+the separately authorized M12 read-only shadow process. No production deploy,
+database mutation, traffic cutover, npm publication, or Python retirement is
+implied by this result.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 
