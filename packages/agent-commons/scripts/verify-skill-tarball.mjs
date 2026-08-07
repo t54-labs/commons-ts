@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {execFileSync, spawnSync} from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
@@ -20,35 +24,42 @@ const npmCache = join(temporaryRoot, "npm-cache");
 const npmHome = join(temporaryRoot, "npm-home");
 const npmUserConfig = join(temporaryRoot, "empty-user-npmrc");
 const npmGlobalConfig = join(temporaryRoot, "empty-global-npmrc");
+const frozenPythonCli = process.env.COMMONS_PYTHON_CLI;
+const frozenPythonBin = process.env.COMMONS_PYTHON_BIN;
 mkdirSync(join(npmBootstrapPrefix, "lib"), {recursive: true});
 mkdirSync(npmHome);
 writeFileSync(npmUserConfig, "", {mode: 0o600});
 writeFileSync(npmGlobalConfig, "", {mode: 0o600});
 
-function isolatedEnvironment() {
-  const sensitiveName = /(^|_)(AUTH|COOKIE|CREDENTIALS?|PASS(?:WORD|WD)?|PRIVATE_KEY|SECRET|TOKEN)(_|$)/iu;
-  const blockedNames = new Set([
-    "INIT_CWD",
-    "NODE_OPTIONS",
-    "NODE_PATH",
-    "NODE_REPL_EXTERNAL_MODULE",
-    "NODE_V8_COVERAGE",
+function isolatedEnvironment(source = process.env) {
+  const allowedNames = new Set([
+    "CI",
+    "COLORTERM",
+    "COMSPEC",
+    "FORCE_COLOR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "NO_COLOR",
+    "PATHEXT",
+    "SHELL",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "TEMP",
+    "TERM",
+    "TMP",
+    "TMPDIR",
+    "TZ",
+    "WINDIR",
+    "npm_execpath",
   ]);
   return Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => {
-      const normalized = key.toLowerCase();
-      return (
-        !key.startsWith("COMMONS_") &&
-        !blockedNames.has(key.toUpperCase()) &&
-        !sensitiveName.test(key) &&
-        (!normalized.startsWith("npm_") || normalized === "npm_execpath")
-      );
-    }),
+    Object.entries(source).filter(([key]) => allowedNames.has(key) || key.startsWith("LC_")),
   );
 }
 
 function minimalPath(...prefixes) {
-  const systemPaths = process.platform === "win32" ? [] : ["/usr/local/bin", "/usr/bin", "/bin"];
+  const systemPaths = process.platform === "win32" ? [] : ["/usr/bin", "/bin"];
   return [...prefixes, dirname(process.execPath), ...systemPaths].filter(Boolean).join(delimiter);
 }
 
@@ -76,6 +87,7 @@ function runNpm(args, cwd = packageRoot) {
       npm_config_userconfig: npmUserConfig,
     },
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 120_000,
   });
 }
 
@@ -83,13 +95,44 @@ function sha256(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+function installedPackagePath(prefix) {
+  return [
+    join(prefix, "lib", "node_modules", "agent-commons"),
+    join(prefix, "node_modules", "agent-commons"),
+  ].find((path) => existsSync(path));
+}
+
+function fileTreeSnapshot(root) {
+  if (!existsSync(root)) return {};
+  const snapshot = {};
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, {withFileTypes: true})) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        visit(path);
+        continue;
+      }
+      const relative = path.slice(root.length + 1);
+      snapshot[relative] = {
+        mode: statSync(path).mode & 0o777,
+        sha256: sha256(path),
+      };
+    }
+  };
+  visit(root);
+  return snapshot;
+}
+
 function runCommonsWithStatus(executable, args, environment, cwd, expectedStatus) {
   const result = spawnSync(executable, args, {
     cwd,
     encoding: "utf8",
     env: environment,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 30_000,
   });
+  if (result.error) throw result.error;
   assert.equal(
     result.status,
     expectedStatus,
@@ -108,8 +151,11 @@ function runText(executable, args, environment, cwd) {
     cwd,
     encoding: "utf8",
     env: environment,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 30_000,
   });
+  if (result.error) throw result.error;
   assert.equal(
     result.status,
     0,
@@ -124,8 +170,11 @@ function runHelp(executable, argv, usagePath, tokens, environment, cwd) {
     cwd,
     encoding: "utf8",
     env: environment,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 30_000,
   });
+  if (result.error) throw result.error;
   assert.equal(
     result.status,
     0,
@@ -144,8 +193,11 @@ function runUsageError(executable, argv, error, environment, cwd) {
     cwd,
     encoding: "utf8",
     env: environment,
+    killSignal: "SIGKILL",
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 30_000,
   });
+  if (result.error) throw result.error;
   assert.equal(result.status, 2, `commons ${argv.join(" ")} unexpectedly exited ${result.status}`);
   assert.equal(result.stdout, "");
   assert.ok(result.stderr.includes(error), `${argv.join(" ")} omitted ${error}`);
@@ -168,14 +220,84 @@ function runParserFailure(executable, argv, environment, cwd) {
 }
 
 try {
+  assert.notEqual(process.platform, "win32", "package install lifecycle currently targets macOS and Linux");
+  assert.ok(
+    frozenPythonCli,
+    "COMMONS_PYTHON_CLI must point to the frozen agent-commons 0.4.0 executable",
+  );
+  assert.ok(
+    frozenPythonBin,
+    "COMMONS_PYTHON_BIN must point to the frozen agent-commons 0.4.0 interpreter",
+  );
+  const scrubbedFixture = isolatedEnvironment({
+    ...process.env,
+    AWS_ACCESS_KEY_ID: "must-not-leak",
+    GITHUB_PAT: "must-not-leak",
+    HTTPS_PROXY: "https://user:must-not-leak@example.invalid",
+    OPENAI_API_KEY: "must-not-leak",
+  });
+  for (const name of ["AWS_ACCESS_KEY_ID", "GITHUB_PAT", "HTTPS_PROXY", "OPENAI_API_KEY"]) {
+    assert.equal(name in scrubbedFixture, false, `${name} escaped environment isolation`);
+  }
+  runNpm(["run", "build"], packageRoot);
   const packDirectory = join(temporaryRoot, "pack");
   const prefix = join(temporaryRoot, "prefix");
   const userHome = join(temporaryRoot, "user-home");
   const commonsHome = join(temporaryRoot, "commons-home");
   const workspace = join(temporaryRoot, "workspace");
+  const installWorkingDirectory = join(temporaryRoot, "install-cwd");
   mkdirSync(packDirectory);
   mkdirSync(userHome);
   mkdirSync(workspace);
+  mkdirSync(installWorkingDirectory);
+
+  const frozenPythonEnvironment = {
+    ...isolatedEnvironment(),
+    HOME: npmHome,
+    PATH: minimalPath(dirname(frozenPythonCli), dirname(frozenPythonBin)),
+    USERPROFILE: npmHome,
+  };
+  assert.deepEqual(
+    runCommons(
+      frozenPythonCli,
+      ["version", "--json"],
+      frozenPythonEnvironment,
+      installWorkingDirectory,
+    ),
+    {version: "0.4.0"},
+  );
+  const frozenDigest = spawnSync(
+    frozenPythonBin,
+    [
+      "-c",
+      `from hashlib import sha256
+from pathlib import Path
+import commons
+root = Path(commons.__file__).parent
+digest = sha256()
+for path in sorted(root.rglob("*.py")):
+    digest.update(path.relative_to(root).as_posix().encode())
+    digest.update(b"\\0")
+    digest.update(path.read_bytes())
+    digest.update(b"\\0")
+print(digest.hexdigest())`,
+    ],
+    {
+      cwd: installWorkingDirectory,
+      encoding: "utf8",
+      env: frozenPythonEnvironment,
+      killSignal: "SIGKILL",
+      maxBuffer: 1024 * 1024,
+      timeout: 30_000,
+    },
+  );
+  if (frozenDigest.error) throw frozenDigest.error;
+  assert.equal(frozenDigest.status, 0);
+  assert.equal(frozenDigest.stderr, "");
+  assert.equal(
+    frozenDigest.stdout.trim(),
+    "528bec3f7a108d8c32677e2b2dacdb8c970ac919b687a0d81758037dc142b9cd",
+  );
 
   const npmVersion = runNpm(["--version"]).trim();
   assert.equal(npmVersion, "11.19.0");
@@ -192,23 +314,22 @@ try {
   );
   const tarball = join(packDirectory, manifest.filename);
 
-  runNpm([
-    "install",
-    "--global",
-    "--prefix",
-    prefix,
-    "--no-audit",
-    "--no-fund",
-    tarball,
-  ]);
+  runNpm(
+    [
+      "install",
+      "--global",
+      "--prefix",
+      prefix,
+      "--no-audit",
+      "--no-fund",
+      tarball,
+    ],
+    installWorkingDirectory,
+  );
 
   const binDirectory = process.platform === "win32" ? prefix : join(prefix, "bin");
   const executable = join(binDirectory, process.platform === "win32" ? "commons.cmd" : "commons");
-  const installedPackageCandidates = [
-    join(prefix, "lib", "node_modules", "agent-commons"),
-    join(prefix, "node_modules", "agent-commons"),
-  ];
-  const installedPackage = installedPackageCandidates.find((path) => existsSync(path));
+  const installedPackage = installedPackagePath(prefix);
   assert.ok(installedPackage, "the isolated global install did not contain agent-commons");
   const installedCommandManifest = JSON.parse(
     readFileSync(join(installedPackage, "dist", "cli", "command-manifest.json"), "utf8"),
@@ -368,12 +489,14 @@ try {
 
   const packagedSkill = join(installedPackage, "skill", "SKILL.md");
   const packagedRule = join(installedPackage, "skill", "cline-rule.md");
+  const packagedSkillHash = sha256(packagedSkill);
+  const packagedRuleHash = sha256(packagedRule);
   for (const location of installed.installed) {
-    assert.equal(sha256(join(location.path, "SKILL.md")), sha256(packagedSkill));
+    assert.equal(sha256(join(location.path, "SKILL.md")), packagedSkillHash);
   }
   const cline = installed.installed.find((location) => location.target === "cline");
   assert.ok(cline?.rule_path);
-  assert.equal(sha256(cline.rule_path), sha256(packagedRule));
+  assert.equal(sha256(cline.rule_path), packagedRuleHash);
 
   const doctor = runCommons(executable, ["doctor", "--json"], environment, workspace);
   assert.equal(
@@ -592,14 +715,303 @@ try {
   assert.equal(complete.ok, true);
   assert.equal(Object.values(complete.checks).every(Boolean), true);
 
+  const unrelatedSkillFiles = installed.installed.map((location) => ({
+    content: `preserve ${location.target} user file\n`,
+    path: join(location.path, `USER-${location.target}.md`),
+  }));
+  unrelatedSkillFiles.push({
+    content: "preserve neighboring Cline rule\n",
+    path: join(dirname(cline.rule_path), "user-rule.md"),
+  });
+  for (const unrelated of unrelatedSkillFiles) {
+    writeFileSync(unrelated.path, unrelated.content, "utf8");
+  }
+  for (const location of installed.installed) {
+    writeFileSync(join(location.path, "SKILL.md"), "stale packaged skill\n", "utf8");
+  }
+  writeFileSync(cline.rule_path, "stale Cline rule\n", "utf8");
+  const staleDoctor = runCommons(executable, ["doctor", "--json"], environment, workspace);
+  assert.equal(staleDoctor.skills.codex.user_up_to_date, false);
+  assert.equal(staleDoctor.skills.claude.user_up_to_date, false);
+  assert.equal(staleDoctor.skills.cline.user_up_to_date, false);
+  assert.equal(staleDoctor.skills.cline_rule.user_up_to_date, false);
+  const refreshed = runCommons(
+    executable,
+    ["install-skill", "--target", "all", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(refreshed.installed.length, 3);
+  for (const location of refreshed.installed) {
+    assert.equal(sha256(join(location.path, "SKILL.md")), packagedSkillHash);
+  }
+  const refreshedCline = refreshed.installed.find((location) => location.target === "cline");
+  assert.ok(refreshedCline?.rule_path);
+  assert.equal(sha256(refreshedCline.rule_path), packagedRuleHash);
+  for (const unrelated of unrelatedSkillFiles) {
+    assert.equal(readFileSync(unrelated.path, "utf8"), unrelated.content);
+  }
+  const refreshedDoctor = runCommons(executable, ["doctor", "--json"], environment, workspace);
+  assert.equal(refreshedDoctor.skills.codex.user_up_to_date, true);
+  assert.equal(refreshedDoctor.skills.claude.user_up_to_date, true);
+  assert.equal(refreshedDoctor.skills.cline.user_up_to_date, true);
+  assert.equal(refreshedDoctor.skills.cline_rule.user_up_to_date, true);
+
+  const legacyPackageRoot = join(temporaryRoot, "legacy-npm-package");
+  const legacyPackDirectory = join(temporaryRoot, "legacy-pack");
+  const legacyBinSource = join(legacyPackageRoot, "bin");
+  mkdirSync(legacyPackDirectory);
+  mkdirSync(legacyBinSource, {recursive: true});
+  writeFileSync(
+    join(legacyPackageRoot, "package.json"),
+    `${JSON.stringify({
+      name: "agent-commons",
+      version: "0.4.0",
+      type: "module",
+      bin: {commons: "bin/commons.js", commonsd: "bin/commonsd.js"},
+      files: ["bin", "legacy-only.txt"],
+    }, null, 2)}\n`,
+    "utf8",
+  );
+  const legacyProgram = `#!/usr/bin/env node
+const command = process.argv[2];
+if (command === "version" && process.argv.includes("--json")) {
+  process.stdout.write(JSON.stringify({version: "0.4.0"}) + "\\n");
+} else {
+  process.stderr.write("legacy npm fixture\\n");
+  process.exitCode = 2;
+}
+`;
+  for (const name of ["commons.js", "commonsd.js"]) {
+    const path = join(legacyBinSource, name);
+    writeFileSync(path, legacyProgram, "utf8");
+    chmodSync(path, 0o755);
+  }
+  writeFileSync(join(legacyPackageRoot, "legacy-only.txt"), "old package\n", "utf8");
+  const legacyPackResult = JSON.parse(
+    runNpm([
+      "pack",
+      "--json",
+      "--ignore-scripts",
+      "--pack-destination",
+      legacyPackDirectory,
+    ], legacyPackageRoot),
+  );
+  assert.equal(legacyPackResult.length, 1);
+  const legacyTarball = join(legacyPackDirectory, legacyPackResult[0].filename);
+  const upgradePrefix = join(temporaryRoot, "upgrade-prefix");
+  runNpm(
+    [
+      "install",
+      "--global",
+      "--prefix",
+      upgradePrefix,
+      "--no-audit",
+      "--no-fund",
+      legacyTarball,
+    ],
+    installWorkingDirectory,
+  );
+  const upgradeBin = process.platform === "win32" ? upgradePrefix : join(upgradePrefix, "bin");
+  const upgradeExecutable = join(
+    upgradeBin,
+    process.platform === "win32" ? "commons.cmd" : "commons",
+  );
+  const upgradeEnvironment = {...environment, PATH: minimalPath(upgradeBin)};
+  assert.deepEqual(
+    runCommons(upgradeExecutable, ["version", "--json"], upgradeEnvironment, workspace),
+    {version: "0.4.0"},
+  );
+  const legacyInstalledPackage = installedPackagePath(upgradePrefix);
+  assert.ok(legacyInstalledPackage);
+  assert.equal(existsSync(join(legacyInstalledPackage, "legacy-only.txt")), true);
+  runNpm(
+    [
+      "install",
+      "--global",
+      "--prefix",
+      upgradePrefix,
+      "--no-audit",
+      "--no-fund",
+      tarball,
+    ],
+    installWorkingDirectory,
+  );
+  assert.deepEqual(
+    runCommons(upgradeExecutable, ["version", "--json"], upgradeEnvironment, workspace),
+    {version: manifest.version},
+  );
+  const upgradedPackage = installedPackagePath(upgradePrefix);
+  assert.ok(upgradedPackage);
+  assert.equal(existsSync(join(upgradedPackage, "legacy-only.txt")), false);
+  assert.equal(
+    JSON.parse(readFileSync(join(upgradedPackage, "package.json"), "utf8")).version,
+    manifest.version,
+  );
+
+  const legacyPipxBin = join(
+    temporaryRoot,
+    "pipx",
+    "venvs",
+    "agent-commons",
+    "bin",
+  );
+  mkdirSync(legacyPipxBin, {recursive: true});
+  const legacyPipxExecutable = join(legacyPipxBin, "commons");
+  symlinkSync(frozenPythonCli, legacyPipxExecutable);
+  const legacyFirstEnvironment = {
+    ...environment,
+    PATH: minimalPath(legacyPipxBin, binDirectory),
+  };
+  assert.deepEqual(
+    runCommons("commons", ["version", "--json"], legacyFirstEnvironment, workspace),
+    {version: "0.4.0"},
+  );
+  const shadowedDoctor = runCommons(
+    executable,
+    ["doctor", "--project-dir", workspace, "--json"],
+    legacyFirstEnvironment,
+    workspace,
+  );
+  assert.equal(shadowedDoctor.cli.resolved_path, legacyPipxExecutable);
+  assert.equal(shadowedDoctor.cli.shadowed, true);
+  assert.equal(shadowedDoctor.cli.migration_required, true);
+  assert.deepEqual(shadowedDoctor.cli.legacy_python_paths, [legacyPipxExecutable]);
+  assert.ok(
+    shadowedDoctor.warnings.some((warning) =>
+      warning.includes("legacy Python Commons executable shadows the npm CLI")),
+  );
+  const npmFirstEnvironment = {
+    ...environment,
+    PATH: minimalPath(binDirectory, legacyPipxBin),
+  };
+  assert.deepEqual(
+    runCommons("commons", ["version", "--json"], npmFirstEnvironment, workspace),
+    {version: manifest.version},
+  );
+  const unshadowedDoctor = runCommons(
+    executable,
+    ["doctor", "--project-dir", workspace, "--json"],
+    npmFirstEnvironment,
+    workspace,
+  );
+  assert.equal(unshadowedDoctor.cli.resolved_path, executable);
+  assert.equal(unshadowedDoctor.cli.shadowed, false);
+  assert.equal(unshadowedDoctor.cli.migration_required, false);
+  assert.deepEqual(unshadowedDoctor.cli.legacy_python_paths, [legacyPipxExecutable]);
+  assert.equal(unshadowedDoctor.cli.path_candidates.length, 2);
+
+  const neutralDirectory = join(temporaryRoot, "neutral-cwd");
+  const virtualEnvironmentRoot = join(temporaryRoot, "python-virtualenv");
+  const virtualEnvironmentBin = join(virtualEnvironmentRoot, "bin");
+  const poisonPythonPath = join(virtualEnvironmentRoot, "site-packages");
+  const pythonInvokedMarker = join(virtualEnvironmentRoot, "python-invoked");
+  mkdirSync(neutralDirectory);
+  mkdirSync(virtualEnvironmentBin, {recursive: true});
+  mkdirSync(poisonPythonPath, {recursive: true});
+  const poisonProgram = `#!/usr/bin/env node
+require("node:fs").writeFileSync(${JSON.stringify(pythonInvokedMarker)}, "invoked\\n");
+process.exitCode = 97;
+`;
+  for (const name of ["python", "python3", "python3.11"]) {
+    const poisonPython = join(virtualEnvironmentBin, name);
+    writeFileSync(poisonPython, poisonProgram, "utf8");
+    chmodSync(poisonPython, 0o755);
+  }
+  const poisonCommons = join(poisonPythonPath, "commons");
+  mkdirSync(poisonCommons);
+  writeFileSync(
+    join(poisonCommons, "__init__.py"),
+    "raise RuntimeError('must not import')\n",
+    "utf8",
+  );
+  const virtualEnvironment = {
+    ...environment,
+    PATH: minimalPath(virtualEnvironmentBin, binDirectory),
+    PYTHONPATH: poisonPythonPath,
+    VIRTUAL_ENV: virtualEnvironmentRoot,
+  };
+  assert.deepEqual(
+    runCommons(executable, ["version", "--json"], virtualEnvironment, neutralDirectory),
+    {version: manifest.version},
+  );
+  const virtualDoctor = runCommons(
+    executable,
+    ["doctor", "--project-dir", neutralDirectory, "--json"],
+    virtualEnvironment,
+    neutralDirectory,
+  );
+  assert.equal(virtualDoctor.package.name, "agent-commons");
+  assert.equal(virtualDoctor.package.node.supported, true);
+  assert.equal(virtualDoctor.package.node.executable, process.execPath);
+  assert.equal(existsSync(pythonInvokedMarker), false);
+  assert.deepEqual(
+    readFileSync(join(poisonCommons, "__init__.py"), "utf8"),
+    "raise RuntimeError('must not import')\n",
+  );
+  assert.deepEqual(readdirSync(neutralDirectory), []);
+
+  mkdirSync(commonsHome, {recursive: true});
+  const retainedState = join(commonsHome, "uninstall-preserves-user-state");
+  writeFileSync(retainedState, "retain\n", "utf8");
+  runCommons(
+    executable,
+    [
+      "remote",
+      "add",
+      "retained",
+      "--url",
+      "http://127.0.0.1:9",
+      "--token-env",
+      "RETAINED_RELAY_TOKEN",
+      "--project",
+      "retained",
+      "--json",
+    ],
+    environment,
+    workspace,
+  );
+  assert.equal(existsSync(join(commonsHome, "remotes.json")), true);
+  assert.equal(existsSync(join(commonsHome, "state", "commons.db")), true);
+  const commonsStateBeforeUninstall = fileTreeSnapshot(commonsHome);
+  const userSkillsBeforeUninstall = fileTreeSnapshot(userHome);
+  runNpm(
+    [
+      "uninstall",
+      "--global",
+      "--prefix",
+      prefix,
+      "--no-audit",
+      "--no-fund",
+      "agent-commons",
+    ],
+    installWorkingDirectory,
+  );
+  assert.equal(installedPackagePath(prefix), undefined);
+  assert.equal(existsSync(executable), false);
+  assert.equal(
+    existsSync(join(binDirectory, process.platform === "win32" ? "commonsd.cmd" : "commonsd")),
+    false,
+  );
+  assert.equal(readFileSync(retainedState, "utf8"), "retain\n");
+  assert.deepEqual(fileTreeSnapshot(commonsHome), commonsStateBeforeUninstall);
+  assert.deepEqual(fileTreeSnapshot(userHome), userSkillsBeforeUninstall);
+  assert.deepEqual(readdirSync(installWorkingDirectory), []);
+
   process.stdout.write(
     `${JSON.stringify({
       ok: true,
       npm: npmVersion,
       package: `${manifest.name}@${manifest.version}`,
-      skill_sha256: sha256(packagedSkill),
+      skill_sha256: packagedSkillHash,
       targets: installed.installed.map((location) => location.target),
       e2e_scenarios: e2e.results.map((scenario) => scenario.scenario),
+      npm_upgrade_from: "agent-commons@0.4.0",
+      python_path_coexistence: "agent-commons==0.4.0",
+      path_shadow_detected: true,
+      skills_refreshed: true,
+      virtualenv_isolated: true,
+      uninstall_preserved_user_state: true,
     })}\n`,
   );
 } finally {

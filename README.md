@@ -52,14 +52,15 @@ The completed vertical slices currently include:
   state and every implemented client/Relay pairing.
 
 Durable remote reconnect supervision, automatic host lifecycle adapters,
-Console completion, the full install/upgrade matrix, operational hardening,
-and production cutover gates remain open.
+Console completion, operational hardening, and production cutover gates remain
+open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
 - [Local application test boundary](docs/testing/local-application.md)
 - [Built-in E2E and runtime smoke boundary](docs/testing/built-in-e2e.md)
 - [CLI command manifest](docs/testing/cli-command-manifest.md)
+- [Package install lifecycle](docs/testing/package-install-lifecycle.md)
 
 ## Non-negotiable outcomes
 

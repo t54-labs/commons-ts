@@ -927,6 +927,14 @@ shape-checked; only their dynamic values, ports, generated IDs, versions, and
 bounded timing metrics are normalized. The TypeScript Relay's separately
 asserted durable event and SSE capability flags remain intentional protocol-
 compatible extensions.
+M6.13 is implemented through the exact npm tarball: clean and same-prefix
+upgrade installs run from neutral directories under npm 11.19.0; Doctor proves
+both pipx-first and npm-first PATH resolution; all three Skills and the Cline
+rule refresh byte-identically without deleting unrelated files; a poisoned
+Python virtual environment is not invoked; and npm uninstall removes package
+executables while preserving user state and separately installed Skills. Every
+npm and CLI subprocess is bounded and isolated from the developer's real home,
+prefix, cache, config, credentials, and Commons state.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

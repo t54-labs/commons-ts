@@ -1,0 +1,84 @@
+# Package install lifecycle
+
+This gate verifies the exact npm tarball that would be published. It does not
+install into the developer's real global prefix, modify real Agent Skills, or
+remove an existing Python installation.
+
+Run it with the repository's supported Node and npm toolchain:
+
+```bash
+COMMONS_PYTHON_CLI=/path/to/agent-commons-0.4.0-venv/bin/commons \
+COMMONS_PYTHON_BIN=/path/to/agent-commons-0.4.0-venv/bin/python \
+  npm run test:package:install --workspace agent-commons
+```
+
+The isolated test proves:
+
+- a clean global install from the exact packed tarball in a neutral directory;
+- native SQLite, Doctor, built-in E2E, and runtime-handshake execution;
+- replacement of a synthetic older `agent-commons` npm package in the same
+  prefix, isolated from the Python migration claim;
+- detection and execution of the digest-verified frozen Python 0.4 executable
+  before the npm executable in `PATH`, and correct npm selection when its
+  prefix comes first;
+- byte-identical refresh of the Codex, Claude Code, and Cline Skills plus the
+  Cline bootstrap rule, while preserving unrelated user files;
+- execution with an active Python virtual environment and poisoned
+  `PYTHONPATH` without invoking or importing Python; and
+- npm uninstall removes package executables while preserving `COMMONS_HOME`
+  state and separately installed Agent Skills.
+
+The verifier performs its own bounded build. Every npm and child-process call
+has an explicit timeout. The test uses an isolated npm cache, prefix, home,
+config, safe environment allowlist, and repository-external working directory.
+
+## Python-to-TypeScript migration
+
+During the mixed-version window, use this order for an opt-in workstation:
+
+1. Keep the frozen Python installation available as the declared rollback
+   artifact. Do not remove it before the compatibility and rollback gates close.
+2. Install the approved npm tarball or published version with the supported
+   Node 24 and npm 11 toolchain.
+3. Put the npm global bin directory before the pipx bin directory in `PATH`.
+4. Run `commons doctor --json`. Its resolved CLI must be the npm executable;
+   any legacy Python path remains visible as a duplicate.
+5. Run `commons install-skill --target all --scope user` so every runtime gets
+   the Skill bundled with that exact package.
+6. Restart existing Codex, Claude Code, and Cline sessions. Skill files are
+   loaded by the host runtime, not hot-swapped into an existing context.
+7. Run the local and Relay smoke gates before enrolling additional workspaces.
+
+Do not infer success from `npm install` alone. A stale pipx executable earlier
+in `PATH` continues to run the Python CLI even though the npm package exists.
+
+## Rollback boundary
+
+Client rollback remains possible during the declared mixed-version window when
+the current schema compatibility gate passes. Relay rollback is a separate
+staging/backup decision governed by the database and production-cutover
+milestones; package installation is not permission to replace a live Relay.
+
+## Uninstall behavior
+
+Remove the npm runtime with:
+
+```bash
+npm uninstall --global agent-commons
+```
+
+This intentionally does not delete `~/.commons`, Relay configuration, SQLite
+state, message history, or Agent Skill files. Destructive data removal is never
+part of package uninstall. If the user also wants to remove the copied Skills,
+remove only the Commons-owned paths after stopping Agent sessions:
+
+```text
+~/.agents/skills/commons
+~/.claude/skills/commons
+~/.cline/skills/commons
+~/.cline/rules/commons-bootstrap.md
+```
+
+Project-scoped copies under `.agents`, `.claude`, or `.cline` are repository
+configuration and must be removed by that repository's owner. Automatic
+runtime-hook cleanup remains a later runtime-integration milestone.

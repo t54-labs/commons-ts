@@ -76,6 +76,9 @@ the Python production installation.
 npm run check
 COMMONS_PYTHON_CLI=/path/to/agent-commons-0.4.0-venv/bin/commons \
 COMMONS_PYTHON_BIN=/path/to/agent-commons-0.4.0-venv/bin/python \
+  npm run test:package:install --workspace agent-commons
+COMMONS_PYTHON_CLI=/path/to/agent-commons-0.4.0-venv/bin/commons \
+COMMONS_PYTHON_BIN=/path/to/agent-commons-0.4.0-venv/bin/python \
   npm run test:compat:python --workspace agent-commons
 npm_config_prefix=/usr/local node /usr/local/lib/node_modules/npm/bin/npx-cli.js -y npm@11.19.0 audit --audit-level=high
 ```

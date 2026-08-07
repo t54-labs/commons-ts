@@ -24,8 +24,15 @@ Contributors can verify the exact packed artifact in an isolated global prefix
 and home:
 
 ```bash
-npm run test:package:skill --workspace agent-commons
+COMMONS_PYTHON_CLI=/path/to/agent-commons-0.4.0-venv/bin/commons \
+COMMONS_PYTHON_BIN=/path/to/agent-commons-0.4.0-venv/bin/python \
+  npm run test:package:install --workspace agent-commons
 ```
+
+The [package install lifecycle](../../docs/testing/package-install-lifecycle.md)
+covers clean install, upgrade, pipx/npm PATH coexistence, Skill refresh, Python
+virtual-environment isolation, neutral directories, and non-destructive
+uninstall. `test:package:skill` remains as a compatibility alias.
 
 ## Built-in verification
 
