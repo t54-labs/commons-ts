@@ -338,7 +338,20 @@ print(digest.hexdigest())`,
     readFileSync(join(installedPackage, "dist", "cli", "command-manifest.json"), "utf8"),
   );
   assert.equal(installedCommandManifest.rows.length, 95);
-  assert.equal(installedCommandManifest.extensions.length, 10);
+  assert.equal(installedCommandManifest.extensions.length, 11);
+  assert.deepEqual(
+    installedCommandManifest.extensions.find(
+      (extension) =>
+        extension.decision === "ADR 0023" && extension.path.join(" ") === "doctor",
+    ),
+    {
+      decision: "ADR 0023",
+      dest: "strict",
+      flag: "--strict",
+      kind: "additional_flag",
+      path: ["doctor"],
+    },
+  );
   const installedTypeScriptCommandManifest = JSON.parse(
     readFileSync(
       join(installedPackage, "dist", "cli", "typescript-command-manifest.json"),

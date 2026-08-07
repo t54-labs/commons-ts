@@ -19,6 +19,12 @@ function pythonString(value: unknown): string {
   return String(value);
 }
 
+function terminalSafe(value: unknown): string {
+  return pythonString(value).replace(/[\u0000-\u001f\u007f-\u009f]/gu, (character) =>
+    `\\x${(character.codePointAt(0) ?? 0).toString(16).padStart(2, "0")}`,
+  );
+}
+
 function humanInbox(value: OutputRecord): string {
   const messages = records(value["messages"]);
   const page = record(value["page"]);
@@ -94,6 +100,58 @@ function humanConflicts(value: OutputRecord): string {
   return `${lines.join("\n")}\n`;
 }
 
+function humanDaemonLogs(value: OutputRecord): string {
+  const lines = Array.isArray(value["lines"]) ? value["lines"] : [];
+  const rendered = [`Commons daemon log: ${terminalSafe(value["path"])}`];
+  if (lines.length === 0) rendered.push("  (no log entries)");
+  else rendered.push(...lines.map((line) => `  ${terminalSafe(line)}`));
+  return `${rendered.join("\n")}\n`;
+}
+
+function humanSubscriptionStatus(value: OutputRecord): string {
+  const daemon = record(value["daemon"]);
+  const subscriptions = record(value["subscriptions"]);
+  const workers = records(subscriptions["workers"]);
+  const ready = value["ready"] === true && subscriptions["ready"] === true;
+  const pidAlive = daemon["pid_alive"] === true;
+  const httpHealthy = daemon["http_healthy"] === true;
+  const daemonState = pidAlive && httpHealthy ? "running" : pidAlive ? "unhealthy" : "stopped";
+  const lines = [
+    `Commons subscription supervisor: ${ready ? "READY" : "NOT READY"}`,
+    `Daemon: ${daemonState} (pid=${terminalSafe(daemon["pid"])}, health=${httpHealthy ? "ok" : "failed"})`,
+  ];
+  if (Object.keys(subscriptions).length > 0) {
+    lines.push(
+      `Subscriptions: ${terminalSafe(subscriptions["configured"])} configured, ` +
+        `${terminalSafe(subscriptions["running"])} running, ` +
+        `${terminalSafe(subscriptions["reconnecting"])} reconnecting, ` +
+        `${terminalSafe(subscriptions["degraded"])} degraded`,
+      `Registry: schema ${terminalSafe(subscriptions["registry_schema_version"])}/` +
+        `${terminalSafe(subscriptions["registry_supported_schema_version"])}`,
+    );
+    for (const worker of workers) {
+      const error = worker["last_error_code"];
+      lines.push(
+        `  - ${terminalSafe(worker["remote"])}/${terminalSafe(worker["project"])} ` +
+          `${terminalSafe(worker["subscriber"])}: ${terminalSafe(worker["phase"])} ` +
+          `(event=${terminalSafe(worker["last_event_id"])}, ` +
+          `reconciled=${terminalSafe(worker["last_reconciled_event_id"])}${
+            error === null || error === undefined ? "" : `, error=${terminalSafe(error)}`
+          })`,
+      );
+    }
+  }
+  if (!ready) {
+    const reason =
+      subscriptions["readiness_error_code"] ??
+      subscriptions["registry_error_code"] ??
+      value["error"] ??
+      "subscription_status_unavailable";
+    lines.push(`Reason: ${terminalSafe(reason)}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 export function serializeJson(value: unknown): string {
   return `${prettyJson(value)}\n`;
 }
@@ -109,6 +167,13 @@ export function humanize(value: unknown): string {
       return humanStatus(object);
     }
     if ("conflicts" in object) return humanConflicts(object);
+    if ("path" in object && Array.isArray(object["lines"])) return humanDaemonLogs(object);
+    if (
+      "daemon" in object &&
+      ("subscriptions" in object || "capable" in object || "error" in object)
+    ) {
+      return humanSubscriptionStatus(object);
+    }
     if (object["ok"] === true) return "ok\n";
   }
   return serializeJson(value);

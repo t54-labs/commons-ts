@@ -10,7 +10,7 @@ import type {
   RemoteConfigStore,
   ScopeManager,
 } from "../config/index.js";
-import {daemonStatus} from "../daemon/index.js";
+import {daemonStatus, daemonSubscriptions} from "../daemon/index.js";
 import {diagnoseCommons, renderDoctorReport} from "../diagnostics/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {backupSqliteDatabase} from "../storage/index.js";
@@ -33,11 +33,21 @@ export interface DoctorCommandResult {
   exitCode: number;
 }
 
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+function diagnosticCount(value: unknown): number | null {
+  return Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : null;
+}
+
 export async function executeDoctorCommand(
   argv: readonly string[],
   dependencies: DoctorCommandDependencies,
 ): Promise<DoctorCommandResult> {
-  const usage = "usage: commons doctor [--fix] [--project-dir PROJECT_DIR]";
+  const usage = "usage: commons doctor [--fix] [--project-dir PROJECT_DIR] [--strict]";
   if (argv.length === 1 && (argv[0] === "-h" || argv[0] === "--help")) {
     return {value: usage, exitCode: 0};
   }
@@ -46,6 +56,7 @@ export async function executeDoctorCommand(
     [
       {name: "--fix", flag: true},
       {name: "--project-dir"},
+      {name: "--strict", flag: true},
     ],
     usage,
   );
@@ -103,13 +114,41 @@ export async function executeDoctorCommand(
         await client.close();
       }
     },
-    checkDaemon: async () => daemonStatus({
-      paths: dependencies.paths,
-      environment: dependencies.environment,
-    }),
+    checkDaemon: async () => {
+      const daemon = await daemonStatus({
+        paths: dependencies.paths,
+        environment: dependencies.environment,
+      });
+      const diagnostic = await daemonSubscriptions({
+        paths: dependencies.paths,
+        environment: dependencies.environment,
+      });
+      const subscriptions = record(diagnostic["subscriptions"]);
+      const subscriptionErrorCode = !daemon.http_healthy
+        ? "daemon_unhealthy"
+        : typeof subscriptions["readiness_error_code"] === "string"
+          ? subscriptions["readiness_error_code"]
+          : typeof subscriptions["registry_error_code"] === "string"
+            ? subscriptions["registry_error_code"]
+            : diagnostic["capability_incompatible"] === true
+              ? "subscription_capability_incompatible"
+              : diagnostic["ready"] === true
+                ? null
+                : "subscription_status_unavailable";
+      return {
+        ...daemon,
+        subscriptions_capable: diagnostic["capable"] === true,
+        subscriptions_ready: diagnostic["ready"] === true,
+        subscription_error_code: subscriptionErrorCode,
+        subscription_configured: diagnosticCount(subscriptions["configured"]),
+        subscription_running: diagnosticCount(subscriptions["running"]),
+        subscription_reconnecting: diagnosticCount(subscriptions["reconnecting"]),
+        subscription_degraded: diagnosticCount(subscriptions["degraded"]),
+      };
+    },
   });
   return {
     value: dependencies.jsonRequested ? report : renderDoctorReport(report),
-    exitCode: 0,
+    exitCode: options["strict"] === "true" && !report.ok ? 2 : 0,
   };
 }

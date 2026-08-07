@@ -74,4 +74,108 @@ describe("Python-compatible human output", () => {
       "No conflicts for path:api (write)\n",
     );
   });
+
+  it("renders healthy and degraded durable subscription diagnostics", () => {
+    expect(humanize({
+      ok: true,
+      capable: true,
+      ready: true,
+      daemon: {
+        pid: 4242,
+        pid_alive: true,
+        http_healthy: true,
+        url: "http://127.0.0.1:8765/health",
+      },
+      subscriptions: {
+        enabled: true,
+        ready: true,
+        readiness_error_code: null,
+        configured: 1,
+        running: 1,
+        reconnecting: 0,
+        degraded: 0,
+        registry_schema_version: 1,
+        registry_supported_schema_version: 1,
+        registry_error_code: null,
+        workers: [{
+          remote: "default",
+          project: "commons-team",
+          subscriber: "agent_1",
+          phase: "running",
+          last_event_id: 42,
+          last_reconciled_event_id: 42,
+          last_error_code: null,
+        }],
+      },
+    })).toBe([
+      "Commons subscription supervisor: READY",
+      "Daemon: running (pid=4242, health=ok)",
+      "Subscriptions: 1 configured, 1 running, 0 reconnecting, 0 degraded",
+      "Registry: schema 1/1",
+      "  - default/commons-team agent_1: running (event=42, reconciled=42)",
+      "",
+    ].join("\n"));
+
+    const degraded = humanize({
+      ok: false,
+      capable: true,
+      ready: false,
+      error: "commonsd subscriptions are not ready\u001b[31m",
+      daemon: {
+        pid: 4242,
+        pid_alive: true,
+        http_healthy: true,
+        url: "http://127.0.0.1:8765/health",
+      },
+      subscriptions: {
+        enabled: true,
+        ready: false,
+        readiness_error_code: "subscription_workers_reconnecting",
+        configured: 1,
+        running: 0,
+        reconnecting: 1,
+        degraded: 0,
+        registry_schema_version: 1,
+        registry_supported_schema_version: 1,
+        registry_error_code: null,
+        workers: [],
+      },
+    });
+    expect(degraded).toContain("Commons subscription supervisor: NOT READY\n");
+    expect(degraded).toContain("Reason: subscription_workers_reconnecting\n");
+    expect(degraded).not.toContain("\u001b");
+
+    expect(humanize({
+      ok: false,
+      daemon: {
+        pid: null,
+        pid_alive: false,
+        http_healthy: false,
+        url: "http://127.0.0.1:8765/health",
+      },
+      error: "commonsd is not healthy",
+    })).toBe([
+      "Commons subscription supervisor: NOT READY",
+      "Daemon: stopped (pid=None, health=failed)",
+      "Reason: commonsd is not healthy",
+      "",
+    ].join("\n"));
+  });
+
+  it("renders daemon logs without allowing terminal control sequences", () => {
+    const rendered = humanize({
+      ok: true,
+      path: "/tmp/commonsd.log\u0007",
+      lines: ["ready", "bad\u001b[31mline"],
+    });
+
+    expect(rendered).toBe([
+      "Commons daemon log: /tmp/commonsd.log\\x07",
+      "  ready",
+      "  bad\\x1b[31mline",
+      "",
+    ].join("\n"));
+    expect(rendered).not.toContain("\u001b");
+    expect(rendered).not.toContain("\u0007");
+  });
 });

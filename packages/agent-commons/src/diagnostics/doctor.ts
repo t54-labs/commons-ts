@@ -78,7 +78,9 @@ export interface DoctorPathsReport {
   user: DoctorPathInspection;
   cursors: DoctorPathInspection;
   relay_database: DoctorPathInspection;
+  remote_subscriptions: DoctorPathInspection;
   daemon_pid: DoctorPathInspection;
+  daemon_token: DoctorPathInspection;
 }
 
 export interface DoctorDatabaseReport {
@@ -117,8 +119,9 @@ export interface DoctorBoardReport {
 }
 
 export interface DoctorDaemonReport extends Partial<DoctorDaemonStatus> {
-  required: false;
+  required: boolean;
   checked: boolean;
+  subscription_targets: number;
   error?: string;
 }
 
@@ -274,6 +277,13 @@ export interface DoctorDaemonStatus {
   pid_alive: boolean;
   http_healthy: boolean;
   url: string;
+  subscriptions_capable: boolean;
+  subscriptions_ready: boolean;
+  subscription_error_code: string | null;
+  subscription_configured: number | null;
+  subscription_running: number | null;
+  subscription_reconnecting: number | null;
+  subscription_degraded: number | null;
 }
 
 export interface DoctorOptions {
@@ -1332,15 +1342,85 @@ async function daemonReport(
   scope: DoctorScope,
   issues: IssueCollector,
 ): Promise<DoctorDaemonReport> {
-  if (scope.mode !== "local" || !existsSync(options.paths.daemonPid) || !options.checkDaemon) {
-    return {required: false, checked: false};
+  let subscriptionTargets = 0;
+  if (existsSync(options.paths.remoteSubscriptionDatabase)) {
+    let database: Database.Database | null = null;
+    try {
+      database = new Database(options.paths.remoteSubscriptionDatabase, {
+        readonly: true,
+        fileMustExist: true,
+        timeout: 2_000,
+      });
+      const row = database
+        .prepare("SELECT COUNT(*) AS count FROM subscription_targets WHERE enabled = 1")
+        .get() as {count?: unknown} | undefined;
+      if (!Number.isSafeInteger(row?.count) || Number(row?.count) < 0) {
+        throw new Error("remote subscription target count is invalid");
+      }
+      subscriptionTargets = Number(row?.count);
+    } catch (error: unknown) {
+      const message = errorMessage(error);
+      issues.errors.push(`unable to inspect durable remote subscriptions: ${message}`);
+      return {
+        required: scope.mode === "remote",
+        checked: false,
+        subscription_targets: 0,
+        error: message,
+      };
+    } finally {
+      database?.close();
+    }
+  }
+  const required = scope.mode === "remote" && subscriptionTargets > 0;
+  if (!required && !existsSync(options.paths.daemonPid)) {
+    return {required, checked: false, subscription_targets: subscriptionTargets};
+  }
+  if (!options.checkDaemon) {
+    if (required) {
+      issues.errors.push(
+        "durable remote subscriptions require a healthy Commons daemon, but daemon diagnostics are unavailable",
+      );
+    }
+    return {required, checked: false, subscription_targets: subscriptionTargets};
   }
   try {
-    return {required: false, checked: true, ...(await options.checkDaemon())};
+    const status = await options.checkDaemon();
+    const daemonHealthy = status.pid_alive && status.http_healthy;
+    if (required && !daemonHealthy) {
+      issues.errors.push(
+        "durable remote subscriptions require a healthy Commons daemon; start or restart commonsd",
+      );
+    } else if (required && (!status.subscriptions_capable || !status.subscriptions_ready)) {
+      issues.errors.push(
+        `durable remote subscriptions are not ready${
+          status.subscription_error_code === null
+            ? ""
+            : `: ${status.subscription_error_code}`
+        }`,
+      );
+    } else if (
+      required &&
+      status.subscription_configured !== null &&
+      status.subscription_configured !== subscriptionTargets
+    ) {
+      issues.errors.push(
+        `Commons daemon supervises ${String(status.subscription_configured)} of ` +
+          `${String(subscriptionTargets)} configured durable subscriptions`,
+      );
+    } else if (!required && !daemonHealthy) {
+      issues.warnings.push("optional Commons daemon is not healthy");
+    }
+    return {
+      required,
+      checked: true,
+      subscription_targets: subscriptionTargets,
+      ...status,
+    };
   } catch (error: unknown) {
     const message = errorMessage(error);
-    issues.warnings.push(`unable to inspect optional Commons daemon: ${message}`);
-    return {required: false, checked: true, error: message};
+    if (required) issues.errors.push(`unable to inspect required Commons daemon: ${message}`);
+    else issues.warnings.push(`unable to inspect optional Commons daemon: ${message}`);
+    return {required, checked: true, subscription_targets: subscriptionTargets, error: message};
   }
 }
 
@@ -1440,7 +1520,19 @@ export async function diagnoseCommons(options: DoctorOptions): Promise<DoctorRep
     user: checkPrivatePath(options.paths.user, "Commons user config", platform, issues),
     cursors: checkPrivatePath(options.paths.eventCursors, "Commons event cursors", platform, issues),
     relay_database: inspectPath(options.paths.relayDatabase, platform),
+    remote_subscriptions: checkPrivatePath(
+      options.paths.remoteSubscriptionDatabase,
+      "Commons remote subscription database",
+      platform,
+      issues,
+    ),
     daemon_pid: checkPrivatePath(options.paths.daemonPid, "Commons daemon PID", platform, issues),
+    daemon_token: checkPrivatePath(
+      options.paths.daemonToken,
+      "Commons daemon control token",
+      platform,
+      issues,
+    ),
   };
   const localRequired = scope.mode === "local";
   const database = inspectDatabase(options.paths.localDatabase, localRequired, platform, issues);
@@ -1503,6 +1595,8 @@ export function renderDoctorReport(report: DoctorReport): string {
   const packageReport = record(report.package);
   const node = record(packageReport["node"]);
   const database = record(report.db);
+  const relayDatabase = record(report.relay_db);
+  const daemon = record(report.daemon);
   const cli = record(report.cli);
   const remote = record(report.remotes);
   const connectivity = record(report.connectivity);
@@ -1513,7 +1607,9 @@ export function renderDoctorReport(report: DoctorReport): string {
     `Scope: ${terminalSafe(scopeName)}`,
     `CLI: ${terminalSafe(cli["resolved_path"] ?? "not found in PATH")}${cli["shadowed"] === true ? " (shadowed)" : ""}`,
     `Local database: ${database["exists"] === true ? `schema ${terminalSafe(database["schema_version"] ?? "unknown")}, integrity ${terminalSafe(database["integrity_check"] ?? "unknown")}` : "not present"}`,
+    `Relay database: ${relayDatabase["exists"] === true ? relayDatabase["compatible"] === true ? `compatible, integrity ${terminalSafe(relayDatabase["integrity_check"] ?? "unknown")}` : "incompatible" : "not present"}`,
     `Relay: ${terminalSafe(remote["selected"] ?? "not selected")}${connectivity["attempted"] === true ? connectivity["ok"] === true ? " (connected)" : " (unreachable)" : ""}`,
+    `Remote subscriptions: ${Number(daemon["subscription_targets"] ?? 0) === 0 ? "not configured" : `${terminalSafe(daemon["subscription_targets"])} configured, daemon ${daemon["http_healthy"] === true && daemon["pid_alive"] === true ? daemon["subscriptions_ready"] === true ? "ready" : "not ready" : "unavailable"}`}`,
   ];
   if (report.repaired.length > 0) {
     lines.push("", "Repaired:", ...report.repaired.map((item) => `- ${terminalSafe(item)}`));

@@ -24,7 +24,8 @@ frozen manifest's extension ledger. They include Relay Console-token configurati
 local inbox/archive/receipt arguments from ADR 0008, Cline/all Skill targets
 from ADR 0016, adapter-provided runtime identity from ADR 0018, and opt-in E2E
 `--isolated`/`--strict` flags from ADR 0019, plus durable subscription control
-from ADR 0020. Keeping extensions separate
+from ADR 0020 and opt-in `doctor --strict` failure semantics from ADR 0023.
+Keeping extensions separate
 prevents a new feature from silently rewriting the compatibility baseline.
 
 `cli-command-manifest.test.ts` verifies row uniqueness, top-level ordering,

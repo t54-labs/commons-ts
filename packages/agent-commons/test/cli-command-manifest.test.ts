@@ -147,6 +147,13 @@ describe("frozen Python CLI command manifest", () => {
         flag: "--strict",
         decision: "ADR 0019",
       },
+      {
+        path: ["doctor"],
+        kind: "additional_flag",
+        dest: "strict",
+        flag: "--strict",
+        decision: "ADR 0023",
+      },
     ]);
   });
 

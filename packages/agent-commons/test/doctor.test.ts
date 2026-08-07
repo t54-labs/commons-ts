@@ -19,6 +19,7 @@ import {runCli, type CliIo} from "../src/cli/index.js";
 import {createCommonsPaths} from "../src/config/index.js";
 import {renderDoctorReport, type DoctorReport} from "../src/diagnostics/index.js";
 import {createRelayServer, type RelayServer} from "../src/relay/index.js";
+import {openRemoteSubscriptionStore} from "../src/storage/index.js";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
@@ -77,9 +78,10 @@ describe("Commons doctor", () => {
     const result = await invoke("doctor", "--help");
     expect(result).toMatchObject({exitCode: 0, stderr: ""});
     expect(result.stdout).toContain(
-      "usage: commons doctor [-h] [--fix] [--project-dir PROJECT_DIR]",
+      "usage: commons doctor [-h] [--fix] [--project-dir PROJECT_DIR] [--strict]",
     );
     expect(result.stdout).toContain("-h, --help");
+    expect(result.stdout).toContain("--strict");
     expect(existsSync(home)).toBe(false);
   });
 
@@ -153,7 +155,9 @@ describe("Commons doctor", () => {
       logs: {path: join(home, "logs")},
       bin: {path: join(home, "bin")},
       relay_database: {path: join(home, "relay", "relay.db")},
+      remote_subscriptions: {path: join(home, "state", "remote-subscriptions.db")},
       daemon_pid: {path: join(home, "commonsd.pid")},
+      daemon_token: {path: join(home, "commonsd.token")},
     });
     expect(existsSync(home)).toBe(false);
     expect(existsSync(userHome)).toBe(false);
@@ -162,6 +166,8 @@ describe("Commons doctor", () => {
     expect(human).toMatchObject({exitCode: 0, stderr: ""});
     expect(human.stdout).toContain("Commons doctor: OK\n");
     expect(human.stdout).toContain("Scope: unknown\n");
+    expect(human.stdout).toContain("Remote subscriptions: not configured\n");
+    expect(human.stdout.match(/^Local database:/gmu)).toHaveLength(1);
     expect(human.stdout).toContain("Warnings:\n");
     expect(existsSync(home)).toBe(false);
   });
@@ -514,6 +520,89 @@ describe("Commons doctor", () => {
     expect(readFileSync(join(home, "remotes.json"), "utf8")).not.toContain("fixture-secret");
     expect(existsSync(join(home, "state", "commons.db"))).toBe(false);
     expect(existsSync(join(home, "board"))).toBe(false);
+  });
+
+  it("requires a healthy daemon only when an enrolled remote has durable subscription targets", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "client-home");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace);
+    const relay = createRelayServer({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "relay-home")}),
+      token: "fixture-secret",
+    });
+    relayServers.push(relay);
+    const address = await relay.listen({host: "127.0.0.1", port: 0});
+    const environment = {
+      COMMONS_HOME: home,
+      HOME: join(root, "user-home"),
+      PATH: "",
+      TEAM_RELAY_TOKEN: "fixture-secret",
+      HTTP_PROXY: "not-a-url",
+      NO_PROXY: "",
+      COMMONS_DAEMON_PORT: "65534",
+    };
+    const invoke = invocation(environment, workspace);
+    expect((await invoke(
+      "remote",
+      "add",
+      "default",
+      "--url",
+      address.url,
+      "--token-env",
+      "TEAM_RELAY_TOKEN",
+      "--project",
+      "fixture",
+      "--json",
+    )).exitCode).toBe(0);
+    expect((await invoke(
+      "scope",
+      "enroll",
+      "--workspace",
+      workspace,
+      "--mode",
+      "remote",
+      "--remote",
+      "default",
+      "--project",
+      "fixture",
+      "--json",
+    )).exitCode).toBe(0);
+    const paths = createCommonsPaths(environment);
+    const subscriptions = openRemoteSubscriptionStore({paths});
+    subscriptions.upsertTarget({
+      remote: "default",
+      project: "fixture",
+      subscriber: "agent_fixture",
+      agent_id: "agent_fixture",
+    });
+    subscriptions.close();
+    const before = statSync(paths.remoteSubscriptionDatabase).mtimeMs;
+
+    const compatible = await invoke("doctor", "--project-dir", workspace, "--json");
+    expect(compatible.exitCode).toBe(0);
+    const report = parseReport(compatible.stdout);
+    expect(report.ok).toBe(false);
+    expect(report.daemon).toMatchObject({
+      required: true,
+      checked: true,
+      subscription_targets: 1,
+      pid_alive: false,
+      http_healthy: false,
+      subscriptions_capable: false,
+      subscriptions_ready: false,
+      subscription_error_code: "daemon_unhealthy",
+    });
+    expect(report.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("durable remote subscriptions require a healthy Commons daemon"),
+      ]),
+    );
+    expect(statSync(paths.remoteSubscriptionDatabase).mtimeMs).toBe(before);
+
+    const strict = await invoke("doctor", "--project-dir", workspace, "--strict", "--json");
+    expect(strict.exitCode).toBe(2);
+    expect(parseReport(strict.stdout).ok).toBe(false);
   });
 
   it.runIf(process.platform !== "win32")(

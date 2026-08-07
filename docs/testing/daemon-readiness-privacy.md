@@ -17,6 +17,19 @@ with code 2 when the daemon, registry, or configured workers are not ready.
 This distinction matters: a live daemon can still be unable to deliver remote
 coordination events.
 
+The same distinction is available through workspace diagnosis:
+
+```bash
+commons doctor
+commons doctor --strict --json
+```
+
+Doctor reads the durable target registry without writing it. A remote workspace
+with no enabled target does not require `commonsd`. Once at least one target is
+enabled, Doctor requires daemon liveness and subscription readiness. The
+default command keeps the frozen Python-compatible exit-zero behavior;
+`--strict` returns code 2 when the report has `ok=false`.
+
 ## Public readiness shape
 
 The public response contains only the PID and aggregate counters:
