@@ -108,6 +108,12 @@ the complete Markdown reports. Embedded generated IDs, paths, and ISO
 timestamps are normalized in report strings; event sequence, type, ordering,
 and content remain part of the comparison.
 
+Daemon compatibility starts each runtime's daemon in turn while the other CLI
+executes `status`, `up`, and `stop`. Both CLIs now also read the exact same
+bounded `daemon logs` response before shutdown. Together with each runtime
+executing `start`, this closes successful mixed-process coverage for `up` and
+all four daemon leaves.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript

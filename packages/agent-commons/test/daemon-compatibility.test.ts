@@ -134,6 +134,30 @@ matrixDescribe("Python 0.4 and TypeScript daemon interoperability", () => {
         ok: true,
         daemon: {already_running: true, pid: started["pid"]},
       });
+      const runtimeLogs = invokeJson<Record<string, unknown>>(
+        daemonRuntime,
+        home,
+        port,
+        "daemon",
+        "logs",
+        "--lines",
+        "20",
+      );
+      const controllerLogs = invokeJson<Record<string, unknown>>(
+        controllerRuntime,
+        home,
+        port,
+        "daemon",
+        "logs",
+        "--lines",
+        "20",
+      );
+      expect(controllerLogs).toEqual(runtimeLogs);
+      expect(runtimeLogs).toMatchObject({
+        ok: true,
+        path: join(home, "logs", "commonsd.log"),
+        lines: expect.any(Array),
+      });
       expect(invokeJson(controllerRuntime, home, port, "daemon", "stop")).toMatchObject({
         ok: true,
         stopped: true,

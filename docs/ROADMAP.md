@@ -910,6 +910,9 @@ A fourth mirrored lifecycle covers all three artifact, all four audit, and both
 export rows, including deterministic hashes, stored redaction, visibility
 downgrade, filtered audit views, chain verification, and complete Markdown
 reports.
+Daemon mixed-process coverage now executes `up` and all four daemon rows from
+both runtimes, including byte-identical bounded log reads across the runtime
+boundary.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 
