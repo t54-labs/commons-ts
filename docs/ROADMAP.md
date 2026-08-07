@@ -892,6 +892,11 @@ ordering, unique long-option abbreviations, and unknown short options. These
 claims are limited to the exercised input forms and observed `COMMONS_HOME`
 boundary; successful row semantics, JSON results, and command-specific durable
 or external effects remain open in M6.12.
+The final previously uncovered ordinary rows (`scope rule add`, `scope
+resolve`, and `agent status`) now run bidirectionally across Python and
+TypeScript against shared state. Broad per-row successful differential output
+and side-effect assertions remain open; ordinary execution alone is not the
+M6.12 exit gate.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

@@ -422,6 +422,68 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("shares scope rules, scope resolution, and Agent status in both directions", () => {
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    for (const [writer, reader] of [
+      [python, typescript],
+      [typescript, python],
+    ] as const) {
+      const home = makeTemporaryDirectory();
+      const workspace = join(home, "workspace");
+      mkdirSync(workspace);
+
+      expect(
+        invokeJson(
+          writer,
+          home,
+          "scope",
+          "rule",
+          "add",
+          "--match-path",
+          workspace,
+          "--mode",
+          "local",
+          "--scope",
+          "matrix",
+        ),
+      ).toMatchObject({
+        ok: true,
+        rule: {match_path: workspace, mode: "local", scope: "matrix"},
+      });
+      expect(
+        invokeJson(reader, home, "scope", "resolve", "--workspace", workspace),
+      ).toMatchObject({
+        mode: "local",
+        needs_user_decision: false,
+        remote: null,
+        project: null,
+        scope: "matrix",
+        source: "global-rule",
+      });
+
+      invokeJson(writer, home, "user", "set", "--name", "Sergio");
+      const registered = invokeJson<Record<string, unknown>>(
+        writer,
+        home,
+        "agent",
+        "register",
+        "--runtime",
+        "codex",
+        "--name",
+        "scope-status",
+      );
+      expect(invokeJson<unknown[]>(reader, home, "agent", "status")).toEqual([
+        expect.objectContaining({
+          agent_id: registered["agent_id"],
+          name: "Sergio-scope-status",
+          runtime: "codex",
+          status: "online",
+        }),
+      ]);
+    }
+  }, PROCESS_MATRIX_TIMEOUT_MS);
+
   it("matches built-in E2E scenario semantics", () => {
     const contracts: Array<Record<string, unknown>> = [];
     const evidence: Array<Record<string, number>> = [];

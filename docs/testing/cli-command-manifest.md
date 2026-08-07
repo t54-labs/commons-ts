@@ -66,6 +66,12 @@ timeouts. This matrix proves only those input forms and the observed
 `COMMONS_HOME` boundary; successful command semantics and command-specific
 external side effects remain a separate M6.12 matrix.
 
+The local mixed-process matrix executes the final previously uncovered
+ordinary rows in both directions: one runtime writes a `scope rule add`, the
+other resolves it with `scope resolve`, then reads the writer's registered
+Agent through `agent status`. Reversing writer and reader proves both Python
+and TypeScript can execute the commands and consume the same durable state.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript
