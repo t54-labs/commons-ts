@@ -53,6 +53,19 @@ spellings in ordinary, JSON-prefix, and JSON-suffix forms, including the
 TypeScript `msg get` extension. Every layer checks exit status, stderr,
 semantic usage tokens, and the absence of Commons state writes.
 
+Ordinary parser-failure coverage also executes all 95 frozen canonical leaves
+against real Python and compiled TypeScript processes. Each command receives a
+safe unknown option, and the differential matrix compares exit status, stdout,
+the normalized terminal parser error, and whether the command initialized
+`COMMONS_HOME`. The exact npm tarball repeats the full row matrix from a
+neutral working directory and requires every failure to stay side-effect free.
+Targeted differential cases additionally cover options before positionals,
+unique long-option abbreviations, and rejection of unknown short options. The
+processes run with isolated home/XDG paths, stripped credentials, and bounded
+timeouts. This matrix proves only those input forms and the observed
+`COMMONS_HOME` boundary; successful command semantics and command-specific
+external side effects remain a separate M6.12 matrix.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript

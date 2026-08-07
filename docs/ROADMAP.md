@@ -883,7 +883,15 @@ aliases, TypeScript extensions, and global JSON placement.
 Python-compatible human rendering is also complete for status summaries,
 paginated inbox envelopes, conflict reports, success acknowledgements, and the
 stable JSON fallback; real Python/TypeScript processes and the exact npm
-tarball exercise the public status and conflict forms.
+tarball exercise the public status and conflict forms. Ordinary parser-failure
+contracts now execute all 95 frozen canonical leaves against real Python and
+compiled TypeScript processes, compare exit status, stdout, normalized parser
+errors, and state writes, and repeat the side-effect-free matrix through an
+isolated exact-tarball installation. Targeted differential cases cover option
+ordering, unique long-option abbreviations, and unknown short options. These
+claims are limited to the exercised input forms and observed `COMMONS_HOME`
+boundary; successful row semantics, JSON results, and command-specific durable
+or external effects remain open in M6.12.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

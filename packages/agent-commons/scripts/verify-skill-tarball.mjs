@@ -151,6 +151,22 @@ function runUsageError(executable, argv, error, environment, cwd) {
   assert.ok(result.stderr.includes(error), `${argv.join(" ")} omitted ${error}`);
 }
 
+function runParserFailure(executable, argv, environment, cwd) {
+  const result = spawnSync(executable, argv, {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    killSignal: "SIGKILL",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 10_000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(result.status, 2, `commons ${argv.join(" ")} unexpectedly exited ${result.status}`);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^usage: commons /u);
+  assert.match(result.stderr, /\ncommons(?: [^:]+)?: error: /u);
+}
+
 try {
   const packDirectory = join(temporaryRoot, "pack");
   const prefix = join(temporaryRoot, "prefix");
@@ -322,6 +338,20 @@ try {
     workspace,
   );
   assert.equal(existsSync(commonsHome), false);
+
+  for (const row of installedCommandManifest.rows) {
+    runParserFailure(
+      executable,
+      [...row.path, "--__commons_contract_invalid__"],
+      environment,
+      workspace,
+    );
+    assert.equal(
+      existsSync(commonsHome),
+      false,
+      `commons ${row.path.join(" ")} initialized state before rejecting invalid input`,
+    );
+  }
 
   const version = runCommons(executable, ["version", "--json"], environment, workspace);
   assert.equal(version.version, manifest.version);

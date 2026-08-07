@@ -21,7 +21,7 @@ import type {LocalCoordinator} from "../local/index.js";
 import {resolveRuntimeIdentity} from "../runtime/index.js";
 import {openLocalStore} from "../storage/index.js";
 import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
-import {helpForArgv} from "./help.js";
+import {helpForArgv, normalizeManifestArgv} from "./help.js";
 import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
@@ -575,8 +575,9 @@ export async function runCli(
       io.stdout(help);
       return 0;
     }
+    const executionArgv = normalizeManifestArgv(argv);
     const result = await execute(
-      argv,
+      executionArgv,
       createDependencies(options),
       options.cwd ?? process.cwd(),
       environment,

@@ -230,6 +230,23 @@ function startsRemainder(
   return false;
 }
 
+function validateManifestValue(
+  argument: CliArgumentManifest,
+  value: string,
+  flag: string,
+  usage: string,
+): void {
+  if (argument.choices !== null && !argument.choices.includes(value)) {
+    const choices = argument.choices.map((choice) => `'${String(choice)}'`).join(", ");
+    throw new CliUsageError(
+      `argument ${flag}: invalid choice: '${value}' (choose from ${choices})`,
+      usage,
+    );
+  }
+  if (argument.type === "int") parseIntegerOption(value, flag, usage);
+  if (argument.type === "float") parseFloatOption(value, flag, usage);
+}
+
 function validateRecognizedOptionsBeforeHelp(
   row: CliCommandManifestRow,
   argumentsBeforeHelp: readonly string[],
@@ -271,16 +288,128 @@ function validateRecognizedOptionsBeforeHelp(
       }
       index += 1;
     }
-    if (option.choices !== null && !option.choices.includes(value)) {
-      const choices = option.choices.map((choice) => `'${String(choice)}'`).join(", ");
-      throw new CliUsageError(
-        `argument ${flag}: invalid choice: '${value}' (choose from ${choices})`,
-        usage,
-      );
-    }
-    if (option.type === "int") parseIntegerOption(value, flag, usage);
-    if (option.type === "float") parseFloatOption(value, flag, usage);
+    validateManifestValue(option, value, flag, usage);
   }
+}
+
+function normalizeLeafArguments(
+  row: CliCommandManifestRow,
+  argv: readonly string[],
+  usage: string,
+): string[] {
+  const definitions = row.arguments.filter((argument) => argument.dest !== "json");
+  const options = new Map(
+    definitions.flatMap((argument) => argument.flags.map((flag) => [flag, argument] as const)),
+  );
+  const positionals = definitions.filter((argument) => argument.flags.length === 0);
+  const positionalValues = positionals.map((): string[] => []);
+  const optionValues: string[] = [];
+  const present = new Set<string>();
+  const unrecognized: string[] = [];
+  let positionalIndex = 0;
+  let positionalOnly = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === undefined) continue;
+    if (!positionalOnly && token === "--") {
+      positionalOnly = true;
+      if (positionals[positionalIndex]?.nargs === "REMAINDER") {
+        positionalValues[positionalIndex]?.push("--", ...argv.slice(index + 1));
+        present.add(positionals[positionalIndex]?.dest ?? "");
+        break;
+      }
+      continue;
+    }
+
+    const positional = positionals[positionalIndex];
+    if (!positionalOnly && token !== "-" && token.startsWith("-")) {
+      const equalsIndex = token.indexOf("=");
+      const inputFlag = equalsIndex < 0 ? token : token.slice(0, equalsIndex);
+      const resolved = resolveManifestOption(inputFlag, options, usage);
+      if (!resolved) {
+        unrecognized.push(token);
+        continue;
+      }
+      const [flag, argument] = resolved;
+      if (argument.kind === "storetrue") {
+        if (equalsIndex >= 0) {
+          throw new CliUsageError(
+            `argument ${flag}: ignored explicit argument '${token.slice(equalsIndex + 1)}'`,
+            usage,
+          );
+        }
+        present.add(argument.dest);
+        optionValues.push(flag);
+        continue;
+      }
+
+      let value: string | undefined;
+      if (equalsIndex >= 0) {
+        value = token.slice(equalsIndex + 1);
+      } else {
+        value = argv[index + 1];
+        const negativeNumber = value === undefined ? false : /^-(?:\d+|\d*\.\d+)$/u.test(value);
+        if (
+          value === undefined ||
+          (value !== "-" && value.startsWith("-") && !negativeNumber)
+        ) {
+          throw new CliUsageError(`argument ${flag}: expected one argument`, usage);
+        }
+        index += 1;
+      }
+      validateManifestValue(argument, value, flag, usage);
+      present.add(argument.dest);
+      optionValues.push(flag, value);
+      continue;
+    }
+
+    if (!positional) {
+      unrecognized.push(token);
+      continue;
+    }
+    present.add(positional.dest);
+    positionalValues[positionalIndex]?.push(token);
+    if (positional.nargs === "REMAINDER") {
+      positionalValues[positionalIndex]?.push(...argv.slice(index + 1));
+      break;
+    }
+    positionalIndex += 1;
+  }
+
+  const missing = definitions
+    .filter(
+      (argument) =>
+        argument.required && argument.nargs !== "REMAINDER" && !present.has(argument.dest),
+    )
+    .map((argument) => argument.flags[0] ?? argument.dest);
+  if (missing.length > 0) {
+    throw new CliUsageError(
+      `the following arguments are required: ${missing.join(", ")}`,
+      usage,
+    );
+  }
+  if (unrecognized.length > 0) {
+    throw new CliUsageError(`unrecognized arguments: ${unrecognized.join(" ")}`, usage);
+  }
+  return positionals.some((argument) => argument.nargs === "REMAINDER")
+    ? [...optionValues, ...positionalValues.flat()]
+    : [...positionalValues.flat(), ...optionValues];
+}
+
+export function normalizeManifestArgv(argv: readonly string[]): string[] {
+  const leaf = effectiveCommandSpellings()
+    .filter((candidate) => isPathPrefix(candidate.path, argv))
+    .sort((left, right) => right.path.length - left.path.length)[0];
+  if (!leaf) return [...argv];
+  return [
+    ...leaf.path,
+    ...normalizeLeafArguments(
+      leaf.row,
+      argv.slice(leaf.path.length),
+      leafUsage(leaf.canonicalPath, leaf.row),
+    ),
+  ];
 }
 
 function invalidCommand(path: readonly string[], selected: string, children: readonly string[]): never {
