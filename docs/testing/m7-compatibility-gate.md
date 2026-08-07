@@ -9,13 +9,14 @@ the production Relay.
 
 - Node.js 24.14.0
 - npm 11.19.0 through Corepack
-- the published `agent-commons==0.4.0` Python package in an isolated virtual
-  environment
+- the digest-pinned Python package archive from source commit `88fafd` in an
+  isolated virtual environment
 - macOS and Linux runners
 
-The Python executable is not trusted merely because its version string matches.
-The compatibility and package verifiers compare the frozen Python module
-fingerprint before using it as an oracle.
+The public PyPI 0.4.0 wheel is not the oracle because it predates the frozen
+source commit while retaining the same package version. CI first verifies the
+tracked archive SHA-256. The compatibility and package verifiers then compare
+the installed Python module fingerprint before using it as an oracle.
 
 ## One-command gate
 
@@ -26,7 +27,9 @@ Python 0.4 environment, run:
 npm run test:gate:m7
 ```
 
-The command runs three independently bounded layers:
+The command runs three independently bounded layers. It deliberately removes
+the oracle variables from the first layer so the expensive mixed-process tests
+run only once, in their serialized compatibility layer:
 
 1. the complete TypeScript typecheck and test suite;
 2. the real-process Python/TypeScript client/Relay matrix; and

@@ -19,7 +19,7 @@
     "build": "npm run build --workspaces --if-present",
     "check": "npm run typecheck && npm run test",
     "test": "npm run test --workspaces --if-present",
-    "test:gate:m7": "npm run check && npm run test:compat:python --workspace agent-commons && npm run test:package:install --workspace agent-commons",
+    "test:gate:m7": "node scripts/run-m7-gate.mjs",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {

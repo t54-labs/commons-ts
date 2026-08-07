@@ -18,6 +18,12 @@
     ],
     "runtimeDependencies": []
   },
+  "oracle": {
+    "artifact": "compatibility/oracle/agent-commons-0.4.0-88fafd.tar.gz",
+    "sha256": "3efdc3261b3e862ba1774f13202cd77aa63eb0cad65576fbda5e54c4ac5d8ae2",
+    "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+    "publishedPyPiEquivalent": false
+  },
   "protocol": {
     "version": 1,
     "localModes": [

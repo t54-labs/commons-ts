@@ -51,13 +51,24 @@ jobs:
       - name: Install TypeScript dependencies
         run: npm ci
 
-      - name: Install the frozen Python 0.4 oracle
+      - name: Install the frozen Python source oracle
         shell: bash
         run: |
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          archive = Path("compatibility/oracle/agent-commons-0.4.0-88fafd.tar.gz")
+          expected = "3efdc3261b3e862ba1774f13202cd77aa63eb0cad65576fbda5e54c4ac5d8ae2"
+          actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if actual != expected:
+              raise SystemExit(f"Python oracle archive digest mismatch: {actual}")
+          PY
           python -m venv "$RUNNER_TEMP/commons-python-oracle"
           "$RUNNER_TEMP/commons-python-oracle/bin/python" -m pip install \
             --disable-pip-version-check \
-            agent-commons==0.4.0
+            --no-deps \
+            "$GITHUB_WORKSPACE/compatibility/oracle/agent-commons-0.4.0-88fafd.tar.gz"
           echo "COMMONS_PYTHON_CLI=$RUNNER_TEMP/commons-python-oracle/bin/commons" >> "$GITHUB_ENV"
           echo "COMMONS_PYTHON_BIN=$RUNNER_TEMP/commons-python-oracle/bin/python" >> "$GITHUB_ENV"
 

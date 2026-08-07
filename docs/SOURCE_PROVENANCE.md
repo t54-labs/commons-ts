@@ -29,6 +29,21 @@ may be adapted only when their source paths are present in
 6. replace Python-owned behavior with TypeScript rather than copying Python
    source into the target tree.
 
+### Temporary compatibility-oracle exception
+
+`compatibility/oracle/agent-commons-0.4.0-88fafd.tar.gz` is the only temporary
+exception to item 6. It is a deterministic, reduced `git archive` containing
+only the Python package and its Apache-2.0 packaging files from the frozen
+product commit. It is test input, is excluded from the npm package, and must
+never be imported or executed by production TypeScript code.
+
+The public PyPI `agent-commons==0.4.0` wheel was built from an earlier source
+state and is not byte- or behavior-equivalent to the frozen rewrite baseline,
+despite sharing the version number. Compatibility tests therefore verify the
+archive SHA-256 before installation and independently verify the installed
+module fingerprint. Milestone 13 removes this archive together with the
+Python compatibility matrix.
+
 Sanitized compatibility fixtures are derived observations, not production data.
 They must use synthetic identities, paths, messages, tokens, hosts, and project
 names. Fixture generation records the source commit and normalization rules.
@@ -38,4 +53,3 @@ names. Fixture generation records the source commit and normalization rules.
 `LICENSE` and `NOTICE` must be included in source archives, npm package
 contents, container images where practical, and GitHub release artifacts. The
 release-content check is a blocking gate.
-
