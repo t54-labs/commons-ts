@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -111,6 +111,60 @@ describe("Relay SQLite store migrations", () => {
     created.close();
     oracle.close();
     store.close();
+  });
+
+  it("records only verified backup completion and reports current versus stale age", async () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    let now = new Date("2026-08-07T12:00:00Z");
+    const store = openRelayStore({paths, now: () => new Date(now)});
+
+    expect(store.operationalStatus().backup).toEqual({
+      state: "missing",
+      last_success_at: null,
+      age_seconds: null,
+      max_age_seconds: 86_400,
+    });
+
+    const backupPath = join(root, "backups", "relay.db");
+    await store.backup(backupPath);
+    expect(store.operationalStatus().backup).toEqual({
+      state: "current",
+      last_success_at: "2026-08-07T12:00:00Z",
+      age_seconds: 0,
+      max_age_seconds: 86_400,
+    });
+    const invalidDestination = join(root, "invalid-backup-destination");
+    mkdirSync(invalidDestination);
+    await expect(store.backup(invalidDestination)).rejects.toThrow();
+    expect(store.operationalStatus().backup.last_success_at).toBe("2026-08-07T12:00:00Z");
+
+    now = new Date("2026-08-08T12:00:01Z");
+    expect(store.operationalStatus().backup).toEqual({
+      state: "stale",
+      last_success_at: "2026-08-07T12:00:00Z",
+      age_seconds: 86_401,
+      max_age_seconds: 86_400,
+    });
+    const backup = new Database(backupPath, {readonly: true});
+    expect(backup.pragma("integrity_check", {simple: true})).toBe("ok");
+    expect(
+      backup
+        .prepare("SELECT value FROM relay_meta WHERE key = 'last_verified_backup_at'")
+        .pluck()
+        .get(),
+    ).toBe("2026-08-07T12:00:00Z");
+    backup.close();
+    store.close();
+  });
+
+  it("rejects unsafe Relay backup freshness policies", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+
+    expect(() => openRelayStore({paths, backupMaxAgeSeconds: 59})).toThrowError(
+      "Relay backup maximum age must be between 60 and 31536000 seconds",
+    );
   });
 
   it("adds attribution columns without inventing an owner for a legacy Agent", () => {

@@ -78,6 +78,29 @@ describe("Relay operational observability", () => {
         },
         streams: {active: 0},
         requests: {total: expect.any(Number), errors: expect.any(Number)},
+        activity: {
+          database_transactions: {total: 0, denied: 0, errors: 0},
+          agent_heartbeats: {total: 0},
+          lease_conflicts: {total: 0},
+        },
+        backup: {
+          state: "missing",
+          last_success_at: null,
+          age_seconds: null,
+          max_age_seconds: 86_400,
+        },
+      });
+
+      await store.backup(join(root, "backups", "relay.db"));
+      const backedUp = await fetch(`${address.url}/v1/operations`, {headers: authorization});
+      expect(backedUp.status).toBe(200);
+      expect(await json(backedUp)).toMatchObject({
+        backup: {
+          state: "current",
+          last_success_at: expect.any(String),
+          age_seconds: expect.any(Number),
+          max_age_seconds: 86_400,
+        },
       });
 
       store.close();
@@ -126,6 +149,79 @@ describe("Relay operational observability", () => {
       expect(registration.status).toBe(200);
       const agent = await json(registration);
 
+      const contenderRegistration = await fetch(`${address.url}/v1/agents/register`, {
+        method: "POST",
+        headers: {
+          ...authorization,
+          "Content-Type": "application/json",
+          "X-Commons-Project": "fixture",
+        },
+        body: JSON.stringify({
+          runtime: "claude-code",
+          user_name: "Sergio",
+          handle: "sergio-observability-contender",
+        }),
+      });
+      expect(contenderRegistration.status).toBe(200);
+      const contender = await json(contenderRegistration);
+
+      const heartbeat = await fetch(`${address.url}/v1/agents/heartbeat`, {
+        method: "POST",
+        headers: {
+          ...authorization,
+          "Content-Type": "application/json",
+          "X-Commons-Project": "fixture",
+        },
+        body: JSON.stringify({agent_id: agent["agent_id"], status: "busy"}),
+      });
+      expect(heartbeat.status).toBe(200);
+
+      const acquired = await fetch(`${address.url}/v1/leases/acquire`, {
+        method: "POST",
+        headers: {
+          ...authorization,
+          "Content-Type": "application/json",
+          "X-Commons-Project": "fixture",
+        },
+        body: JSON.stringify({
+          resource_id: "deploy-slot:fixture/staging",
+          holder_agent_id: agent["agent_id"],
+          mode: "exclusive",
+          ttl: "30m",
+        }),
+      });
+      expect(acquired.status).toBe(200);
+      const denied = await fetch(`${address.url}/v1/leases/acquire`, {
+        method: "POST",
+        headers: {
+          ...authorization,
+          "Content-Type": "application/json",
+          "X-Commons-Project": "fixture",
+        },
+        body: JSON.stringify({
+          resource_id: "deploy-slot:fixture/staging",
+          holder_agent_id: contender["agent_id"],
+          mode: "exclusive",
+          ttl: "30m",
+        }),
+      });
+      expect(denied.status).toBe(409);
+      const sameHolderDenied = await fetch(`${address.url}/v1/leases/acquire`, {
+        method: "POST",
+        headers: {
+          ...authorization,
+          "Content-Type": "application/json",
+          "X-Commons-Project": "fixture",
+        },
+        body: JSON.stringify({
+          resource_id: "deploy-slot:fixture/staging",
+          holder_agent_id: agent["agent_id"],
+          mode: "exclusive",
+          ttl: "30m",
+        }),
+      });
+      expect(sameHolderDenied.status).toBe(409);
+
       const stream = await fetch(`${address.url}/v1/events?project_id=fixture`, {
         headers: authorization,
         signal: streamAbort.signal,
@@ -167,8 +263,37 @@ describe("Relay operational observability", () => {
       expect(metricsBody).toMatch(
         /commons_relay_http_request_duration_seconds_bucket\{method="POST",route="\/v1\/messages",status_class="2xx",le="\+Inf"\} 1/u,
       );
+      expect(metricsBody).toContain(
+        'commons_relay_agent_heartbeats_total{status="busy"} 1',
+      );
+      expect(metricsBody).toContain(
+        'commons_relay_lease_conflicts_total{kind="other_holder"} 1',
+      );
+      expect(metricsBody).toContain(
+        'commons_relay_lease_conflicts_total{kind="same_holder"} 1',
+      );
+      expect(metricsBody).toContain(
+        'commons_relay_database_transactions_total{operation="agent_heartbeat",outcome="success"} 1',
+      );
+      expect(metricsBody).toContain(
+        'commons_relay_database_transactions_total{operation="lease_acquire",outcome="denied"} 2',
+      );
+      expect(metricsBody).toMatch(
+        /commons_relay_database_transaction_duration_seconds_bucket\{operation="lease_acquire",outcome="denied",le="\+Inf"\} 2/u,
+      );
       expect(metricsBody).not.toContain(token);
       expect(metricsBody).not.toContain(secretBody);
+      expect(metricsBody).not.toContain(String(agent["agent_id"]));
+      expect(metricsBody).not.toContain("deploy-slot:fixture/staging");
+
+      const operations = await fetch(`${address.url}/v1/operations`, {headers: authorization});
+      expect(await json(operations)).toMatchObject({
+        activity: {
+          database_transactions: {total: 7, denied: 2, errors: 0},
+          agent_heartbeats: {total: 1},
+          lease_conflicts: {total: 2},
+        },
+      });
     } finally {
       streamAbort.abort();
       await server.close();

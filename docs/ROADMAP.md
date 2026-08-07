@@ -1006,9 +1006,10 @@ permissions and durable target counts are inspected read-only by remote-scope
 Doctor; a daemon is required only when enabled targets exist, and opt-in strict
 diagnosis fails automation on degraded state. Human subscription status and
 daemon logs are terminal-safe and no longer collapse into a generic `ok`.
-Database transaction timing, heartbeat and lease-conflict counters, backup
-status, and the optional WebSocket decision remain open; M7.13 is not complete
-yet.
+Fixed-cardinality database transaction timing, Agent heartbeat counts, both
+lease-conflict classes, and verified backup freshness are now exposed through
+authenticated operations and Prometheus surfaces. The optional WebSocket
+decision remains open; M7 is not complete yet.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 

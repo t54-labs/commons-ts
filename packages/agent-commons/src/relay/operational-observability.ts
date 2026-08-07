@@ -37,6 +37,25 @@ export interface RelayRequestCompletion {
   errorCode?: string;
 }
 
+export type RelayDatabaseOperation =
+  | "agent_heartbeat"
+  | "agent_register"
+  | "lease_acquire"
+  | "lease_release"
+  | "lease_renew"
+  | "message_ack"
+  | "message_send"
+  | "task_create"
+  | "task_update";
+
+export type RelayDatabaseOutcome = "denied" | "error" | "success";
+
+export interface RelayDatabaseTransactionCompletion {
+  operation: RelayDatabaseOperation;
+  outcome: RelayDatabaseOutcome;
+  durationMilliseconds: number;
+}
+
 export interface RelayOperationalCounters {
   requests: {
     total: number;
@@ -46,18 +65,43 @@ export interface RelayOperationalCounters {
   streams: {
     active: number;
   };
+  database_transactions: {
+    total: number;
+    denied: number;
+    errors: number;
+  };
+  agent_heartbeats: {
+    total: number;
+  };
+  lease_conflicts: {
+    total: number;
+  };
 }
 
 export interface RelayPrometheusStatus {
   ready: boolean;
   migrationsPending: number;
   uncertainLegacyBroadcastReceipts: number | null;
+  backup: {
+    state: "current" | "missing" | "stale" | "unknown";
+    lastSuccessAt: string | null;
+    ageSeconds: number | null;
+    maxAgeSeconds: number;
+  };
 }
 
 interface RequestMetric {
   method: string;
   route: string;
   statusClass: string;
+  count: number;
+  durationSeconds: number;
+  durationBuckets: number[];
+}
+
+interface DatabaseTransactionMetric {
+  operation: RelayDatabaseOperation;
+  outcome: RelayDatabaseOutcome;
   count: number;
   durationSeconds: number;
   durationBuckets: number[];
@@ -77,6 +121,8 @@ const REQUEST_DURATION_BUCKETS_SECONDS = [
   5,
   10,
 ] as const;
+const HEARTBEAT_STATUSES = ["busy", "idle", "offline", "online"] as const;
+const LEASE_CONFLICT_KINDS = ["other_holder", "same_holder"] as const;
 
 function methodLabel(value: string): string {
   const normalized = value.toUpperCase();
@@ -112,6 +158,9 @@ function metricNumber(value: number): string {
 export interface RelayOperationalObserver {
   requestStarted(): void;
   requestCompleted(completion: RelayRequestCompletion): void;
+  databaseTransactionCompleted(completion: RelayDatabaseTransactionCompletion): void;
+  agentHeartbeat(status: string): void;
+  leaseConflict(kind: "other_holder" | "same_holder"): void;
   streamOpened(requestId: string): void;
   streamClosed(requestId: string): void;
   started(host: string, port: number): void;
@@ -124,10 +173,22 @@ export function createRelayOperationalObserver(
   logSink?: RelayOperationalLogSink,
 ): RelayOperationalObserver {
   const requestMetrics = new Map<string, RequestMetric>();
+  const databaseTransactionMetrics = new Map<string, DatabaseTransactionMetric>();
+  const heartbeatCounts = new Map<string, number>(
+    HEARTBEAT_STATUSES.map((status) => [status, 0]),
+  );
+  const leaseConflictCounts = new Map<string, number>(
+    LEASE_CONFLICT_KINDS.map((kind) => [kind, 0]),
+  );
   let requestTotal = 0;
   let requestErrors = 0;
   let requestsInFlight = 0;
   let activeStreams = 0;
+  let databaseTransactionTotal = 0;
+  let databaseTransactionDenied = 0;
+  let databaseTransactionErrors = 0;
+  let heartbeatTotal = 0;
+  let leaseConflictTotal = 0;
 
   function emit(
     record: Omit<
@@ -188,6 +249,39 @@ export function createRelayOperationalObserver(
         ...(completion.errorCode === undefined ? {} : {error_code: completion.errorCode}),
       });
     },
+    databaseTransactionCompleted: (completion) => {
+      databaseTransactionTotal += 1;
+      if (completion.outcome === "denied") databaseTransactionDenied += 1;
+      if (completion.outcome === "error") databaseTransactionErrors += 1;
+      const key = JSON.stringify([completion.operation, completion.outcome]);
+      const existing = databaseTransactionMetrics.get(key) ?? {
+        operation: completion.operation,
+        outcome: completion.outcome,
+        count: 0,
+        durationSeconds: 0,
+        durationBuckets: REQUEST_DURATION_BUCKETS_SECONDS.map(() => 0),
+      };
+      const durationSeconds = finiteDuration(completion.durationMilliseconds) / 1_000;
+      existing.count += 1;
+      existing.durationSeconds += durationSeconds;
+      for (const [index, upperBound] of REQUEST_DURATION_BUCKETS_SECONDS.entries()) {
+        if (durationSeconds <= upperBound) existing.durationBuckets[index]! += 1;
+      }
+      databaseTransactionMetrics.set(key, existing);
+    },
+    agentHeartbeat: (status) => {
+      const normalized = HEARTBEAT_STATUSES.includes(
+        status as (typeof HEARTBEAT_STATUSES)[number],
+      )
+        ? status
+        : "online";
+      heartbeatTotal += 1;
+      heartbeatCounts.set(normalized, (heartbeatCounts.get(normalized) ?? 0) + 1);
+    },
+    leaseConflict: (kind) => {
+      leaseConflictTotal += 1;
+      leaseConflictCounts.set(kind, (leaseConflictCounts.get(kind) ?? 0) + 1);
+    },
     streamOpened: (requestId) => {
       activeStreams += 1;
       emit({
@@ -218,6 +312,13 @@ export function createRelayOperationalObserver(
     snapshot: () => ({
       requests: {total: requestTotal, errors: requestErrors, in_flight: requestsInFlight},
       streams: {active: activeStreams},
+      database_transactions: {
+        total: databaseTransactionTotal,
+        denied: databaseTransactionDenied,
+        errors: databaseTransactionErrors,
+      },
+      agent_heartbeats: {total: heartbeatTotal},
+      lease_conflicts: {total: leaseConflictTotal},
     }),
     prometheus: (status) => {
       const lines = [
@@ -239,17 +340,71 @@ export function createRelayOperationalObserver(
         "# HELP commons_relay_legacy_broadcast_receipts_uncertain Legacy broadcast acknowledgements without attributable actors.",
         "# TYPE commons_relay_legacy_broadcast_receipts_uncertain gauge",
         `commons_relay_legacy_broadcast_receipts_uncertain ${status.uncertainLegacyBroadcastReceipts ?? 0}`,
-        "# HELP commons_relay_http_requests_total Completed Relay HTTP requests.",
-        "# TYPE commons_relay_http_requests_total counter",
+        "# HELP commons_relay_backup_current Whether the last verified Relay backup is within policy age.",
+        "# TYPE commons_relay_backup_current gauge",
+        `commons_relay_backup_current ${status.backup.state === "current" ? "1" : "0"}`,
+        "# HELP commons_relay_backup_age_seconds Age of the last verified Relay backup.",
+        "# TYPE commons_relay_backup_age_seconds gauge",
+        `commons_relay_backup_age_seconds ${status.backup.ageSeconds ?? 0}`,
+        "# HELP commons_relay_backup_last_success_timestamp_seconds Unix timestamp of the last verified Relay backup.",
+        "# TYPE commons_relay_backup_last_success_timestamp_seconds gauge",
+        `commons_relay_backup_last_success_timestamp_seconds ${status.backup.lastSuccessAt === null ? 0 : Math.floor(Date.parse(status.backup.lastSuccessAt) / 1_000)}`,
+        "# HELP commons_relay_backup_max_age_seconds Maximum accepted age for a current Relay backup.",
+        "# TYPE commons_relay_backup_max_age_seconds gauge",
+        `commons_relay_backup_max_age_seconds ${status.backup.maxAgeSeconds}`,
+        "# HELP commons_relay_agent_heartbeats_total Successful Agent heartbeats recorded by status.",
+        "# TYPE commons_relay_agent_heartbeats_total counter",
+        ...HEARTBEAT_STATUSES.map(
+          (heartbeatStatus) =>
+            `commons_relay_agent_heartbeats_total{status="${heartbeatStatus}"} ${heartbeatCounts.get(heartbeatStatus) ?? 0}`,
+        ),
+        "# HELP commons_relay_lease_conflicts_total Lease acquisition denials by bounded conflict kind.",
+        "# TYPE commons_relay_lease_conflicts_total counter",
+        ...LEASE_CONFLICT_KINDS.map(
+          (kind) =>
+            `commons_relay_lease_conflicts_total{kind="${kind}"} ${leaseConflictCounts.get(kind) ?? 0}`,
+        ),
+        "# HELP commons_relay_database_transactions_total Relay database transactions by operation and outcome.",
+        "# TYPE commons_relay_database_transactions_total counter",
       ];
       const metrics = [...requestMetrics.values()].toSorted((left, right) =>
         metricKey(left.method, left.route, left.statusClass).localeCompare(
           metricKey(right.method, right.route, right.statusClass),
         ),
       );
+      const databaseMetrics = [...databaseTransactionMetrics.values()].toSorted((left, right) =>
+        JSON.stringify([left.operation, left.outcome]).localeCompare(
+          JSON.stringify([right.operation, right.outcome]),
+        ),
+      );
+      for (const metric of databaseMetrics) {
+        const labels = `operation="${metric.operation}",outcome="${metric.outcome}"`;
+        lines.push(`commons_relay_database_transactions_total{${labels}} ${metric.count}`);
+      }
+      lines.push(
+        "# HELP commons_relay_http_requests_total Completed Relay HTTP requests.",
+        "# TYPE commons_relay_http_requests_total counter",
+      );
       for (const metric of metrics) {
         const labels = `method="${escapePrometheusLabel(metric.method)}",route="${escapePrometheusLabel(metric.route)}",status_class="${escapePrometheusLabel(metric.statusClass)}"`;
         lines.push(`commons_relay_http_requests_total{${labels}} ${metric.count}`);
+      }
+      lines.push(
+        "# HELP commons_relay_database_transaction_duration_seconds Relay database transaction duration histogram.",
+        "# TYPE commons_relay_database_transaction_duration_seconds histogram",
+      );
+      for (const metric of databaseMetrics) {
+        const labels = `operation="${metric.operation}",outcome="${metric.outcome}"`;
+        for (const [index, upperBound] of REQUEST_DURATION_BUCKETS_SECONDS.entries()) {
+          lines.push(
+            `commons_relay_database_transaction_duration_seconds_bucket{${labels},le="${upperBound}"} ${metric.durationBuckets[index]}`,
+          );
+        }
+        lines.push(
+          `commons_relay_database_transaction_duration_seconds_bucket{${labels},le="+Inf"} ${metric.count}`,
+          `commons_relay_database_transaction_duration_seconds_count{${labels}} ${metric.count}`,
+          `commons_relay_database_transaction_duration_seconds_sum{${labels}} ${metricNumber(metric.durationSeconds)}`,
+        );
       }
       lines.push(
         "# HELP commons_relay_http_request_duration_seconds Relay HTTP request duration histogram.",

@@ -69,7 +69,8 @@ of Relay tokens and request content from logs and metrics.
 
 ## Remaining M7.13 work
 
-This ADR does not claim complete operational hardening. Subscriber reconnect
-and reconciliation metrics, daemon readiness and privacy, database transaction
-timing, heartbeat and lease-conflict counters, backup status, remote-scope
-Doctor behavior, and human diagnostic rendering remain separate tested slices.
+This ADR is the base observability decision. Durable subscriber state and
+recovery are covered by ADR 0020, daemon readiness and privacy by ADR 0022,
+strict remote Doctor behavior by ADR 0023, and bounded domain metrics plus
+verified backup status by ADR 0024. The optional WebSocket transport decision
+remains separate M7 work.

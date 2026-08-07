@@ -35,6 +35,19 @@ function portNumber(value: string | undefined, usage: string): number {
   return port;
 }
 
+function backupMaximumAge(environment: CommonsEnvironment, usage: string): number | undefined {
+  const raw = environment["COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS"];
+  if (raw === undefined) return undefined;
+  const value = Number(raw);
+  if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(value) || value < 60 || value > 31_536_000) {
+    throw new CliUsageError(
+      "COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS must be an integer between 60 and 31536000",
+      usage,
+    );
+  }
+  return value;
+}
+
 export async function executeRelayCommand(
   argv: readonly string[],
   context: RelayCommandContext,
@@ -57,10 +70,12 @@ export async function executeRelayCommand(
     serveUsage,
   );
   const token = options["token"] ?? context.environment["COMMONS_RELAY_TOKEN"] ?? "";
+  const backupMaxAgeSeconds = backupMaximumAge(context.environment, serveUsage);
   const server = createRelayServer({
     paths: context.paths,
     token,
     ...(options["db"] === undefined ? {} : {databasePath: options["db"]}),
+    ...(backupMaxAgeSeconds === undefined ? {} : {backupMaxAgeSeconds}),
     operationalLog: (record) => context.io.stderr(`${canonicalJson(record)}\n`),
   });
   try {

@@ -35,12 +35,25 @@ curl --fail \
 Do not use `/health` as a rollout readiness gate. Use `/ready`, and use the
 authenticated operational snapshot when a deployment needs the exact reason.
 
+`/v1/operations` also reports aggregate database transaction outcomes, Agent
+heartbeat counts, lease-conflict counts, and verified backup age. Configure a
+self-hosted backup freshness policy without adding a command-line secret:
+
+```bash
+export COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS=86400
+```
+
+A missing or stale backup does not change public readiness. It is explicit
+operations evidence for deployment and rollback policy.
+
 ## Privacy and cardinality
 
 Packaged Relay logs are newline-delimited JSON on stderr. Their schema is an
 allowlist; it cannot contain headers, cookies, tokens, query objects, request
 bodies, SQL values, local paths, project names, or Agent data. Metrics use only
-HTTP method, static route template, status class, and fixed latency buckets.
+HTTP method, static route template, status class, fixed database operation,
+fixed outcome, fixed heartbeat status, fixed conflict kind, and fixed latency
+buckets.
 
 ## Automated evidence
 
@@ -62,6 +75,8 @@ The gate uses real loopback HTTP and real SQLite. It proves:
 - authenticated details and metrics;
 - active SSE gauge transitions;
 - fixed request and duration metric dimensions;
+- fixed database transaction, heartbeat, and lease-conflict dimensions;
+- missing/current/stale backup state and integrity-checked backup receipts;
 - explicit schema version persistence and future-version refusal;
 - token and request-content absence from logs and metrics.
 

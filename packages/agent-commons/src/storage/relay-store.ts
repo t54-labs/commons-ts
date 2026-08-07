@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import {randomInt} from "node:crypto";
-import {chmodSync, mkdirSync} from "node:fs";
+import {chmodSync, mkdirSync, rmSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
@@ -53,6 +53,7 @@ export interface OpenRelayStoreOptions {
   makeId?: (prefix: CommonsIdPrefix) => string;
   randomIndex?: (maximumExclusive: number) => number;
   requireUserPrefix?: boolean;
+  backupMaxAgeSeconds?: number;
 }
 
 export interface RelayAgentRecord {
@@ -112,6 +113,12 @@ export interface RelayOperationalStatus {
     applied: string[];
     pending: string[];
     uncertain_legacy_broadcast_receipts: number | null;
+  };
+  backup: {
+    state: "current" | "missing" | "stale" | "unknown";
+    last_success_at: string | null;
+    age_seconds: number | null;
+    max_age_seconds: number;
   };
 }
 
@@ -564,6 +571,16 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
   const randomIndex = options.randomIndex ?? randomInt;
   const requireUserPrefix = options.requireUserPrefix ?? true;
+  const backupMaxAgeSeconds = options.backupMaxAgeSeconds ?? 86_400;
+  if (
+    !Number.isSafeInteger(backupMaxAgeSeconds) ||
+    backupMaxAgeSeconds < 60 ||
+    backupMaxAgeSeconds > 31_536_000
+  ) {
+    throw new CommonsError("Relay backup maximum age must be between 60 and 31536000 seconds", {
+      code: "invalid_backup_policy",
+    });
+  }
   const database = new Database(path, {timeout: 30_000});
   try {
     database.pragma("foreign_keys = ON");
@@ -934,6 +951,22 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         journalMode.toLowerCase() === "wal" && foreignKeys && busyTimeout === 30_000;
       const migrationsComplete =
         currentVersion === RELAY_SCHEMA_VERSION && pending.length === 0;
+      const lastBackupRaw = database
+        .prepare("SELECT value FROM relay_meta WHERE key = 'last_verified_backup_at'")
+        .pluck()
+        .get();
+      const lastBackup = lastBackupRaw === undefined ? null : String(lastBackupRaw);
+      const lastBackupMilliseconds = lastBackup === null ? Number.NaN : Date.parse(lastBackup);
+      const backupAgeSeconds = Number.isFinite(lastBackupMilliseconds)
+        ? Math.max(0, Math.floor((now().getTime() - lastBackupMilliseconds) / 1_000))
+        : null;
+      const backupState = lastBackup === null
+        ? "missing"
+        : backupAgeSeconds === null
+          ? "unknown"
+          : backupAgeSeconds <= backupMaxAgeSeconds
+            ? "current"
+            : "stale";
       return {
         ready: configurationValid && migrationsComplete,
         reason: !migrationsComplete
@@ -955,6 +988,12 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           uncertain_legacy_broadcast_receipts:
             Number.isSafeInteger(uncertain) && uncertain >= 0 ? uncertain : null,
         },
+        backup: {
+          state: backupState,
+          last_success_at: backupAgeSeconds === null ? null : lastBackup,
+          age_seconds: backupAgeSeconds,
+          max_age_seconds: backupMaxAgeSeconds,
+        },
       };
     } catch {
       return {
@@ -969,6 +1008,12 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           pending: expected,
           uncertain_legacy_broadcast_receipts: null,
         },
+        backup: {
+          state: "unknown",
+          last_success_at: null,
+          age_seconds: null,
+          max_age_seconds: backupMaxAgeSeconds,
+        },
       };
     }
   }
@@ -982,8 +1027,50 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     operationalStatus,
     backup: async (destination) => {
       mkdirSync(dirname(destination), {mode: 0o700, recursive: true});
-      await database.backup(destination);
+      try {
+        await database.backup(destination);
+      } catch (error: unknown) {
+        try {
+          rmSync(destination, {force: true});
+        } catch {
+          // Keep the original backup failure when the destination itself cannot be removed.
+        }
+        throw error;
+      }
       setPrivateFileMode(destination);
+      let backup: Database.Database | null = null;
+      let backupError: unknown = null;
+      const verifiedAt = utcTimestamp(now);
+      try {
+        backup = new Database(destination, {fileMustExist: true});
+        const integrity = String(backup.pragma("integrity_check", {simple: true}));
+        if (integrity !== "ok") {
+          throw new CommonsError(`Relay backup integrity check failed: ${integrity}`, {
+            code: "backup_integrity_failed",
+          });
+        }
+        backup
+          .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+          .run("last_verified_backup_at", verifiedAt);
+        const recordedIntegrity = String(backup.pragma("integrity_check", {simple: true}));
+        if (recordedIntegrity !== "ok") {
+          throw new CommonsError(
+            `Relay backup integrity check failed after recording completion: ${recordedIntegrity}`,
+            {code: "backup_integrity_failed"},
+          );
+        }
+      } catch (error: unknown) {
+        backupError = error;
+      } finally {
+        backup?.close();
+      }
+      if (backupError !== null) {
+        rmSync(destination, {force: true});
+        throw backupError;
+      }
+      database
+        .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+        .run("last_verified_backup_at", verifiedAt);
     },
     registerAgent: (payload) => registerAgent.immediate(payload),
     heartbeatAgent: (payload) => heartbeatAgent.immediate(payload),

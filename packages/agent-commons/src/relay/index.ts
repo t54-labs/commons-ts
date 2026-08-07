@@ -7,6 +7,9 @@ export type {
 } from "./server.js";
 export {createRelayOperationalObserver} from "./operational-observability.js";
 export type {
+  RelayDatabaseOperation,
+  RelayDatabaseOutcome,
+  RelayDatabaseTransactionCompletion,
   RelayOperationalCounters,
   RelayOperationalLogLevel,
   RelayOperationalLogRecord,
