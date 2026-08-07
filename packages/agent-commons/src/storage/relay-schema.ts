@@ -249,3 +249,6 @@ export const RELAY_MIGRATION_MARKERS = [
   "message_audience_backfill_v1",
   "message_receipts_backfill_v2",
 ] as const;
+
+export const RELAY_SCHEMA_VERSION_KEY = "typescript_schema_version";
+export const RELAY_SCHEMA_VERSION = 1;

@@ -111,12 +111,18 @@ export type {
   LocalTaskUpdateInput,
 } from "./local-tasks.js";
 export {openRelayStore} from "./relay-store.js";
-export {RELAY_MIGRATION_MARKERS, RELAY_SCHEMA_COLUMNS} from "./relay-schema.js";
+export {
+  RELAY_MIGRATION_MARKERS,
+  RELAY_SCHEMA_COLUMNS,
+  RELAY_SCHEMA_VERSION,
+  RELAY_SCHEMA_VERSION_KEY,
+} from "./relay-schema.js";
 export type {
   OpenRelayStoreOptions,
   RelayAgentPayload,
   RelayAgentPresence,
   RelayAgentRecord,
+  RelayOperationalStatus,
   RelayStatus,
   RelayStore,
 } from "./relay-store.js";

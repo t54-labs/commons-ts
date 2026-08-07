@@ -1,6 +1,7 @@
-import {timingSafeEqual} from "node:crypto";
+import {randomUUID, timingSafeEqual} from "node:crypto";
 import type {ServerResponse} from "node:http";
 import type {AddressInfo} from "node:net";
+import {performance} from "node:perf_hooks";
 import Fastify from "fastify";
 import type {FastifyError, FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import type {CommonsPaths} from "../config/index.js";
@@ -16,6 +17,10 @@ import {
   RelayObjectBodySchema,
   RelayProjectQuerySchema,
 } from "./contracts.js";
+import {
+  createRelayOperationalObserver,
+  type RelayOperationalLogSink,
+} from "./operational-observability.js";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
 const MAX_QUERY_LIMIT = 10_000;
@@ -28,6 +33,7 @@ export interface CreateRelayServerOptions {
   eventPollIntervalMs?: number;
   eventStreamLifetimeMs?: number;
   eventBatchSize?: number;
+  operationalLog?: RelayOperationalLogSink;
 }
 
 export interface RelayListenOptions {
@@ -266,19 +272,25 @@ async function writeStreamChunk(
   });
 }
 
-function configureErrors(app: FastifyInstance): void {
+function configureErrors(
+  app: FastifyInstance,
+  recordErrorCode: (request: FastifyRequest, errorCode: string) => void,
+): void {
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof RelayError) {
+      recordErrorCode(request, error.code);
       void reply.code(error.statusCode).send(errorPayload(error));
       return;
     }
     if (error.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       const relayError = requestBodyTooLargeError(request);
+      recordErrorCode(request, relayError.code);
       void reply.code(413).send(errorPayload(relayError));
       return;
     }
     if (error.code === "FST_ERR_CTP_INVALID_JSON_BODY") {
       const relayError = new RelayError(`invalid json: ${error.message}`);
+      recordErrorCode(request, relayError.code);
       void reply.code(400).send(errorPayload(relayError));
       return;
     }
@@ -287,10 +299,11 @@ function configureErrors(app: FastifyInstance): void {
         code: "relay_validation_error",
         remediation: "Check required fields, field types, and unsupported properties.",
       });
+      recordErrorCode(request, relayError.code);
       void reply.code(400).send(errorPayload(relayError));
       return;
     }
-    request.log.error({err: error}, "Unhandled Relay request failure");
+    recordErrorCode(request, "relay_internal_error");
     void reply.code(500).send({
       error: "internal relay error",
       error_code: "relay_internal_error",
@@ -320,8 +333,10 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       ...(options.databasePath === undefined ? {} : {databasePath: options.databasePath}),
     });
   const ownsStore = options.store === undefined;
+  const observability = createRelayOperationalObserver(options.operationalLog);
   const app = Fastify({
     logger: false,
+    genReqId: () => randomUUID(),
     bodyLimit: MAX_REQUEST_BODY_BYTES,
     requestTimeout: 15_000,
     connectionTimeout: 15_000,
@@ -329,6 +344,29 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
   });
   let closed = false;
   const eventStreams = new Set<AbortController>();
+  const requestStartedAt = new WeakMap<FastifyRequest, number>();
+  const requestErrorCodes = new WeakMap<FastifyRequest, string>();
+  const finishedRequests = new WeakSet<FastifyRequest>();
+
+  function finishRequestWithStatus(request: FastifyRequest, statusCode: number): void {
+    if (finishedRequests.has(request)) return;
+    finishedRequests.add(request);
+    const startedAt = requestStartedAt.get(request) ?? performance.now();
+    observability.requestCompleted({
+      requestId: String(request.id),
+      method: request.method,
+      route: request.routeOptions.url ?? "unmatched",
+      statusCode,
+      durationMilliseconds: performance.now() - startedAt,
+      ...(requestErrorCodes.has(request)
+        ? {errorCode: requestErrorCodes.get(request)!}
+        : {}),
+    });
+  }
+
+  function finishRequest(request: FastifyRequest, reply: FastifyReply): void {
+    finishRequestWithStatus(request, reply.statusCode);
+  }
 
   function requireAuth(request: FastifyRequest): void {
     if (secureEqual(bearerToken(request), options.token)) return;
@@ -339,14 +377,71 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     });
   }
 
+  app.addHook("onRequest", async (request, reply) => {
+    requestStartedAt.set(request, performance.now());
+    observability.requestStarted();
+    void reply.header("X-Request-ID", String(request.id));
+  });
   app.addHook("onSend", async (_request, reply) => {
     void reply.header("Cache-Control", "no-store");
     void reply.header("X-Content-Type-Options", "nosniff");
   });
+  app.addHook("onResponse", async (request, reply) => finishRequest(request, reply));
+  app.addHook("onRequestAbort", async (request) => {
+    requestErrorCodes.set(request, "request_aborted");
+    finishRequestWithStatus(request, 499);
+  });
   configureJsonBodyParser(app);
-  configureErrors(app);
+  configureErrors(app, (request, errorCode) => requestErrorCodes.set(request, errorCode));
 
   app.get("/health", async () => ({ok: true, service: "commons-relay"}));
+
+  app.get("/ready", async (_request, reply) => {
+    const status = store.operationalStatus();
+    if (!status.ready) void reply.code(503);
+    return {
+      ok: status.ready,
+      service: "commons-relay",
+      ready: status.ready,
+      ...(status.reason === null ? {} : {reason: status.reason}),
+    };
+  });
+
+  app.get("/v1/operations", async (request) => {
+    requireAuth(request);
+    const status = store.operationalStatus();
+    const counters = observability.snapshot();
+    return {
+      ok: status.ready,
+      service: "commons-relay",
+      ready: status.ready,
+      ...(status.reason === null ? {} : {reason: status.reason}),
+      database: status.database,
+      migrations: {
+        expected_version: status.migrations.expected_version,
+        current_version: status.migrations.current_version,
+        expected: status.migrations.expected.length,
+        applied: status.migrations.applied.length,
+        pending: status.migrations.pending,
+        uncertain_legacy_broadcast_receipts:
+          status.migrations.uncertain_legacy_broadcast_receipts,
+      },
+      streams: counters.streams,
+      requests: counters.requests,
+    };
+  });
+
+  app.get("/metrics", async (request, reply) => {
+    requireAuth(request);
+    const status = store.operationalStatus();
+    void reply.type("text/plain; version=0.0.4; charset=utf-8");
+    return observability.prometheus({
+      ready: status.ready,
+      migrationsPending: status.migrations.pending.length,
+      uncertainLegacyBroadcastReceipts:
+        status.migrations.uncertain_legacy_broadcast_receipts,
+    });
+  });
 
   app.get(
     "/v1/agents",
@@ -381,6 +476,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const controller = new AbortController();
       const response = reply.raw;
       const closeStream = (): void => controller.abort();
+      let streamRegistered = false;
       eventStreams.add(controller);
       response.once("close", closeStream);
       reply.hijack();
@@ -390,8 +486,11 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
         "Content-Type": "text/event-stream; charset=utf-8",
         "X-Accel-Buffering": "no",
         "X-Content-Type-Options": "nosniff",
+        "X-Request-ID": String(request.id),
       });
       response.flushHeaders();
+      streamRegistered = true;
+      observability.streamOpened(String(request.id));
       const deadline = Date.now() + eventStreamLifetimeMs;
       try {
         while (!controller.signal.aborted && Date.now() < deadline) {
@@ -414,8 +513,10 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
         if (!controller.signal.aborted && !response.destroyed) response.destroy(error as Error);
       } finally {
         eventStreams.delete(controller);
+        if (streamRegistered) observability.streamClosed(String(request.id));
         response.off("close", closeStream);
         if (!response.destroyed && !response.writableEnded) response.end();
+        finishRequest(request, reply);
       }
     },
   );
@@ -619,6 +720,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const address = app.server.address() as AddressInfo | null;
       if (!address) throw new RelayError("Relay did not expose a listening address");
       const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
+      observability.started(address.address, address.port);
       return {host: address.address, port: address.port, url: `http://${urlHost}:${address.port}`};
     },
     close: async () => {
@@ -628,7 +730,11 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       try {
         await app.close();
       } finally {
-        if (ownsStore) store.close();
+        try {
+          if (ownsStore) store.close();
+        } finally {
+          observability.stopped();
+        }
       }
     },
   };

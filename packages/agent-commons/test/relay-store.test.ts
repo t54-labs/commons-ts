@@ -93,7 +93,20 @@ describe("Relay SQLite store migrations", () => {
     expect(statSync(paths.relayDatabase).mode & 0o777).toBe(0o600);
     expect(
       created.prepare("SELECT key FROM relay_meta ORDER BY key").pluck().all(),
-    ).toEqual(["message_audience_backfill_v1", "message_receipts_backfill_v2"]);
+    ).toEqual([
+      "message_audience_backfill_v1",
+      "message_receipts_backfill_v2",
+      "typescript_schema_version",
+    ]);
+    expect(store.operationalStatus()).toMatchObject({
+      ready: true,
+      reason: null,
+      migrations: {
+        expected_version: 1,
+        current_version: 1,
+        pending: [],
+      },
+    });
 
     created.close();
     oracle.close();
@@ -195,5 +208,24 @@ describe("Relay SQLite store migrations", () => {
     expect(database.prepare("SELECT * FROM leases ORDER BY lease_id").all()).toEqual(beforeLeases);
     expect(database.prepare("SELECT COUNT(*) FROM relay_meta").pluck().get()).toBe(0);
     database.close();
+  });
+
+  it("refuses an invalid or future TypeScript schema version", () => {
+    for (const [storedVersion, code] of [
+      ["not-an-integer", "invalid_schema_version"],
+      ["2", "unsupported_schema_version"],
+    ] as const) {
+      const root = makeTemporaryDirectory();
+      const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+      ensureBaseDirectories(paths);
+      const setup = new Database(paths.relayDatabase);
+      setup.exec(fixture("current-relay.sql"));
+      setup
+        .prepare("INSERT INTO relay_meta(key, value) VALUES('typescript_schema_version', ?)")
+        .run(storedVersion);
+      setup.close();
+
+      expect(() => openRelayStore({paths})).toThrowError(expect.objectContaining({code}));
+    }
   });
 });

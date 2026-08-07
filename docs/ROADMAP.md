@@ -993,6 +993,14 @@ changing the frozen Python command surface. A real child-process E2E proves Rela
 missed-event replay, POSIX `SIGSTOP`/`SIGCONT` suspend/resume, and dynamic target
 addition/removal against real SQLite files. This proves transport delivery and
 durable local recovery; runtime wake and context injection remain owned by M8.
+The first M7.13 operational slice preserves the exact public liveness response
+and adds coarse readiness, authenticated operational state and Prometheus
+metrics, server-generated request IDs, fixed-cardinality request latency
+buckets, allowlisted structured logs, and an explicit additive Relay schema
+version that rejects malformed or future databases. Subscriber reconnect and
+reconciliation metrics, daemon readiness/privacy, database transaction timing,
+heartbeat and lease-conflict counters, backup status, remote-scope Doctor, and
+human diagnostic rendering remain open; M7.13 is not complete yet.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 

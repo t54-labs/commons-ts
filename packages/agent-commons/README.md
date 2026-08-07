@@ -63,6 +63,19 @@ commons remote subscribe add --remote default --project example-app --agent agen
 commons remote subscribe status
 ```
 
+## Relay operations
+
+The packaged TypeScript Relay preserves `/health` for liveness and adds
+`/ready` for rollout readiness. Detailed `/v1/operations` and Prometheus
+`/metrics` endpoints require the private Relay bearer token. `commons relay
+serve` writes allowlisted structured JSON logs to stderr without request
+content or credentials.
+
+Use `COMMONS_RELAY_TOKEN` instead of placing the token in shell arguments. The
+[operational observability boundary](../../docs/testing/relay-operational-observability.md)
+documents endpoint authentication, metrics cardinality, log privacy, schema
+versioning, and the remaining M7.13 work.
+
 ## Runtime identity
 
 Registration preserves an explicit non-`auto` `--runtime`. Compatibility

@@ -49,11 +49,13 @@ The completed vertical slices currently include:
   local E2E scenarios, and a private runtime prepare/verify handshake whose
   manifests interoperate with the frozen Python 0.4 CLI; and
 - real Python 0.4/TypeScript process compatibility tests for both shared local
-  state and every implemented client/Relay pairing.
+  state and every implemented client/Relay pairing; and
+- persisted remote subscription targets with supervised `commonsd` workers,
+  exact event journals, reconciliation snapshots, legacy-daemon replacement,
+  and Relay restart, machine suspend/resume, and daemon restart recovery.
 
-Durable remote reconnect supervision, automatic host lifecycle adapters,
-Console completion, operational hardening, and production cutover gates remain
-open.
+Automatic host lifecycle adapters, Console completion, the remaining
+operational-hardening signals, and production cutover gates remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
@@ -62,6 +64,7 @@ open.
 - [CLI command manifest](docs/testing/cli-command-manifest.md)
 - [Package install lifecycle](docs/testing/package-install-lifecycle.md)
 - [Remote subscription supervision](docs/testing/remote-subscription-supervision.md)
+- [Relay operational observability](docs/testing/relay-operational-observability.md)
 
 ## Non-negotiable outcomes
 

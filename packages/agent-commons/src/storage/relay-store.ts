@@ -38,7 +38,12 @@ import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
 import {relayPresence} from "./relay-presence.js";
 import {createRelayTaskOperations} from "./relay-tasks.js";
-import {RELAY_SCHEMA} from "./relay-schema.js";
+import {
+  RELAY_MIGRATION_MARKERS,
+  RELAY_SCHEMA,
+  RELAY_SCHEMA_VERSION,
+  RELAY_SCHEMA_VERSION_KEY,
+} from "./relay-schema.js";
 
 export interface OpenRelayStoreOptions {
   paths: CommonsPaths;
@@ -92,12 +97,31 @@ export interface RelayStatus {
   };
 }
 
+export interface RelayOperationalStatus {
+  ready: boolean;
+  reason: "database_unavailable" | "database_configuration_invalid" | "migration_incomplete" | null;
+  database: {
+    journal_mode: string | null;
+    foreign_keys: boolean | null;
+    busy_timeout_ms: number | null;
+  };
+  migrations: {
+    expected_version: number;
+    current_version: number | null;
+    expected: readonly string[];
+    applied: string[];
+    pending: string[];
+    uncertain_legacy_broadcast_receipts: number | null;
+  };
+}
+
 export interface RelayStore {
   readonly path: string;
   journalMode(): string;
   foreignKeysEnabled(): boolean;
   busyTimeoutMilliseconds(): number;
   integrityCheck(): string;
+  operationalStatus(): RelayOperationalStatus;
   backup(destination: string): Promise<void>;
   registerAgent(payload: RelayAgentPayload): RelayAgentRecord;
   heartbeatAgent(payload: RelayAgentPayload): RelayAgentPresence;
@@ -331,6 +355,31 @@ function markerExists(database: Database.Database, key: string): boolean {
   return Boolean(database.prepare("SELECT 1 FROM relay_meta WHERE key = ?").pluck().get(key));
 }
 
+function relaySchemaVersion(database: Database.Database): number | null {
+  const raw = database
+    .prepare("SELECT value FROM relay_meta WHERE key = ?")
+    .pluck()
+    .get(RELAY_SCHEMA_VERSION_KEY);
+  if (raw === undefined) return null;
+  const version = Number(raw);
+  if (!Number.isSafeInteger(version) || version < 0) {
+    throw new CommonsError(`invalid Relay schema version: ${String(raw)}`, {
+      code: "invalid_schema_version",
+    });
+  }
+  if (version > RELAY_SCHEMA_VERSION) {
+    throw new CommonsError(
+      `unsupported Relay schema version: ${version} (maximum ${RELAY_SCHEMA_VERSION})`,
+      {
+        code: "unsupported_schema_version",
+        details: {current_version: version, maximum_version: RELAY_SCHEMA_VERSION},
+        remediation: "Upgrade agent-commons before opening this Relay database.",
+      },
+    );
+  }
+  return version;
+}
+
 function ensureMessageAudience(database: Database.Database, now: DateFactory): void {
   const marker = "message_audience_backfill_v1";
   if (markerExists(database, marker)) return;
@@ -523,12 +572,16 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     database
       .transaction(() => {
         database.exec(RELAY_SCHEMA);
+        relaySchemaVersion(database);
         ensureAgentColumns(database);
         ensureMessageColumns(database);
         ensureMessageAudience(database, now);
         ensureMessageReceipts(database, now);
         ensureProjects(database, now);
         normalizeExistingResources(database, now, nowSeconds);
+        database
+          .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+          .run(RELAY_SCHEMA_VERSION_KEY, String(RELAY_SCHEMA_VERSION));
       })
       .immediate();
     setPrivateFileMode(path);
@@ -855,12 +908,78 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       appendRelayAudit(database, eventType, payload, createdAt, projectId, actorAgentId),
   });
 
+  function operationalStatus(): RelayOperationalStatus {
+    const expected = [...RELAY_MIGRATION_MARKERS];
+    try {
+      database.prepare("SELECT 1").pluck().get();
+      const markerRows = database
+        .prepare(
+          `SELECT key, value FROM relay_meta
+           WHERE key IN (${expected.map(() => "?").join(", ")})`,
+        )
+        .all(...expected) as Array<{key: string; value: string}>;
+      const appliedSet = new Set(markerRows.map((row) => row.key));
+      const applied = expected.filter((marker) => appliedSet.has(marker));
+      const pending = expected.filter((marker) => !appliedSet.has(marker));
+      const currentVersion = relaySchemaVersion(database);
+      const uncertainRaw = database
+        .prepare("SELECT value FROM relay_meta WHERE key = 'uncertain_legacy_broadcast_receipts'")
+        .pluck()
+        .get();
+      const uncertain = uncertainRaw === undefined ? 0 : Number(uncertainRaw);
+      const journalMode = String(database.pragma("journal_mode", {simple: true}));
+      const foreignKeys = Number(database.pragma("foreign_keys", {simple: true})) === 1;
+      const busyTimeout = Number(database.pragma("busy_timeout", {simple: true}));
+      const configurationValid =
+        journalMode.toLowerCase() === "wal" && foreignKeys && busyTimeout === 30_000;
+      const migrationsComplete =
+        currentVersion === RELAY_SCHEMA_VERSION && pending.length === 0;
+      return {
+        ready: configurationValid && migrationsComplete,
+        reason: !migrationsComplete
+          ? "migration_incomplete"
+          : configurationValid
+            ? null
+            : "database_configuration_invalid",
+        database: {
+          journal_mode: journalMode,
+          foreign_keys: foreignKeys,
+          busy_timeout_ms: busyTimeout,
+        },
+        migrations: {
+          expected_version: RELAY_SCHEMA_VERSION,
+          current_version: currentVersion,
+          expected,
+          applied,
+          pending,
+          uncertain_legacy_broadcast_receipts:
+            Number.isSafeInteger(uncertain) && uncertain >= 0 ? uncertain : null,
+        },
+      };
+    } catch {
+      return {
+        ready: false,
+        reason: "database_unavailable",
+        database: {journal_mode: null, foreign_keys: null, busy_timeout_ms: null},
+        migrations: {
+          expected_version: RELAY_SCHEMA_VERSION,
+          current_version: null,
+          expected,
+          applied: [],
+          pending: expected,
+          uncertain_legacy_broadcast_receipts: null,
+        },
+      };
+    }
+  }
+
   return {
     path,
     journalMode: () => String(database.pragma("journal_mode", {simple: true})),
     foreignKeysEnabled: () => Number(database.pragma("foreign_keys", {simple: true})) === 1,
     busyTimeoutMilliseconds: () => Number(database.pragma("busy_timeout", {simple: true})),
     integrityCheck: () => String(database.pragma("integrity_check", {simple: true})),
+    operationalStatus,
     backup: async (destination) => {
       mkdirSync(dirname(destination), {mode: 0o700, recursive: true});
       await database.backup(destination);

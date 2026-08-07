@@ -1,4 +1,5 @@
 import type {CommonsEnvironment, CommonsPaths} from "../config/index.js";
+import {canonicalJson} from "../core/index.js";
 import {createRelayServer} from "../relay/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
 import type {CliIo} from "./run.js";
@@ -60,6 +61,7 @@ export async function executeRelayCommand(
     paths: context.paths,
     token,
     ...(options["db"] === undefined ? {} : {databasePath: options["db"]}),
+    operationalLog: (record) => context.io.stderr(`${canonicalJson(record)}\n`),
   });
   try {
     const address = await server.listen({

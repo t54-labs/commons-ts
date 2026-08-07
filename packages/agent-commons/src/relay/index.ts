@@ -5,3 +5,13 @@ export type {
   RelayListenOptions,
   RelayServer,
 } from "./server.js";
+export {createRelayOperationalObserver} from "./operational-observability.js";
+export type {
+  RelayOperationalCounters,
+  RelayOperationalLogLevel,
+  RelayOperationalLogRecord,
+  RelayOperationalLogSink,
+  RelayOperationalObserver,
+  RelayPrometheusStatus,
+  RelayRequestCompletion,
+} from "./operational-observability.js";
