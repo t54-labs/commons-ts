@@ -1,9 +1,9 @@
 export {createRelayClient} from "./relay-client.js";
+export type {RelayEventStreamOptions, RelayEventTransport} from "./event-transport.js";
 export type {
   CreateRelayClientOptions,
   RelayClient,
   RelayHttpMethod,
-  RelayEventStreamOptions,
   RelayRequestOptions,
   RelayStatus,
   RemoteInboxOptions,

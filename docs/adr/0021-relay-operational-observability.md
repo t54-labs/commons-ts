@@ -72,5 +72,5 @@ of Relay tokens and request content from logs and metrics.
 This ADR is the base observability decision. Durable subscriber state and
 recovery are covered by ADR 0020, daemon readiness and privacy by ADR 0022,
 strict remote Doctor behavior by ADR 0023, and bounded domain metrics plus
-verified backup status by ADR 0024. The optional WebSocket transport decision
-remains separate M7 work.
+verified backup status by ADR 0024. ADR 0025 retains SSE behind a narrow event
+transport boundary; that decision does not change this observability contract.

@@ -33,6 +33,7 @@ import {
   relayLeaseTtlSeconds,
 } from "../core/index.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
+import type {RelayEventStreamOptions, RelayEventTransport} from "./event-transport.js";
 import {parseRelayEventStream} from "./sse.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -103,13 +104,7 @@ export interface RemoteInboxResult {
   page: RemoteInboxPage;
 }
 
-export interface RelayEventStreamOptions {
-  project?: string;
-  afterEventId?: number;
-  signal?: AbortSignal;
-}
-
-export interface RelayClient {
+export interface RelayClient extends RelayEventTransport {
   readonly remoteName: string;
   resolveProject(project?: string): string;
   request<T = unknown>(options: RelayRequestOptions): Promise<T>;

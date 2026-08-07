@@ -6,6 +6,7 @@ import {
   createRemoteReconciliationService,
   runRemoteSubscription,
   type RelayClient,
+  type RelayEventTransport,
 } from "../src/client/index.js";
 import {createCommonsPaths, createEventCursorStore} from "../src/config/index.js";
 import {openRemoteSubscriptionStore} from "../src/storage/index.js";
@@ -76,14 +77,19 @@ describe("remote reconciliation service", () => {
       }),
       listTasks: vi.fn().mockResolvedValue([]),
       listLeases: vi.fn().mockResolvedValue([]),
+    } as unknown as RelayClient;
+    const transport: RelayEventTransport = {
+      remoteName: "default",
+      resolveProject: () => "platform",
       streamEvents: async function* () {
         yield event;
       },
-    } as unknown as RelayClient;
+    };
     const cursorStore = createEventCursorStore({paths});
     try {
       await runRemoteSubscription({
         client,
+        transport,
         cursorStore,
         store,
         subscriber: "agent_reader",

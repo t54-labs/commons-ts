@@ -1,7 +1,7 @@
 import type {EventCursorStore} from "../config/index.js";
 import {RemoteClientError} from "../contracts/index.js";
 import type {RelayEvent} from "../contracts/index.js";
-import type {RelayClient} from "./relay-client.js";
+import type {RelayEventTransport} from "./event-transport.js";
 
 const DEFAULT_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 5_000, 10_000] as const;
 const DEFAULT_HEALTHY_STREAM_MINIMUM_MS = 1_000;
@@ -16,7 +16,7 @@ const RETRYABLE_ERROR_CODES = new Set([
 export type ReconciliationReason = "startup" | "reconnect" | "event";
 
 export interface RunEventSubscriberOptions {
-  client: RelayClient;
+  transport: RelayEventTransport;
   cursorStore: EventCursorStore;
   subscriber: string;
   project?: string;
@@ -65,8 +65,8 @@ async function defaultSleep(milliseconds: number, signal: AbortSignal): Promise<
 }
 
 export async function runEventSubscriber(options: RunEventSubscriberOptions): Promise<void> {
-  const project = options.client.resolveProject(options.project);
-  const remote = options.client.remoteName;
+  const project = options.transport.resolveProject(options.project);
+  const remote = options.transport.remoteName;
   const retryDelays = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const healthyStreamMinimumMs =
     options.healthyStreamMinimumMs ?? DEFAULT_HEALTHY_STREAM_MINIMUM_MS;
@@ -133,7 +133,7 @@ export async function runEventSubscriber(options: RunEventSubscriberOptions): Pr
       let streamObservedEvent = false;
       let streamFailure: RemoteClientError | null = null;
       try {
-        for await (const event of options.client.streamEvents({
+        for await (const event of options.transport.streamEvents({
           project,
           afterEventId: eventId,
           signal: options.signal,

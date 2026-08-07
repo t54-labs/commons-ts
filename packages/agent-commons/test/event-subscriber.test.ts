@@ -2,7 +2,12 @@ import {mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
-import {createRelayClient, runEventSubscriber, type RelayClient} from "../src/client/index.js";
+import {
+  createRelayClient,
+  runEventSubscriber,
+  type RelayClient,
+  type RelayEventTransport,
+} from "../src/client/index.js";
 import {
   createCommonsPaths,
   createEventCursorStore,
@@ -87,7 +92,7 @@ describe("durable reconnecting event subscriber", () => {
     const firstEvents: RelayEvent[] = [];
     let firstApplied: RelayEvent | null = null;
     await runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal: firstController.signal,
@@ -116,7 +121,7 @@ describe("durable reconnecting event subscriber", () => {
     const secondEvents: RelayEvent[] = [];
     let secondApplied: RelayEvent | null = null;
     await runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal: secondController.signal,
@@ -142,7 +147,7 @@ describe("durable reconnecting event subscriber", () => {
     const controller = new AbortController();
     const reasons: string[] = [];
     await runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -165,7 +170,7 @@ describe("durable reconnecting event subscriber", () => {
     const delays: number[] = [];
     let reconnects = 0;
     await runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -193,7 +198,7 @@ describe("durable reconnecting event subscriber", () => {
     const controller = new AbortController();
     const delays: number[] = [];
     let failures = 0;
-    const client = {
+    const transport: RelayEventTransport = {
       remoteName: "default",
       resolveProject: () => "fixture",
       streamEvents: async function* () {
@@ -202,10 +207,10 @@ describe("durable reconnecting event subscriber", () => {
           details: {http_status: 503},
         });
       },
-    } as unknown as RelayClient;
+    };
 
     await runEventSubscriber({
-      client,
+      transport,
       cursorStore: createEventCursorStore({paths}),
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -232,13 +237,16 @@ describe("durable reconnecting event subscriber", () => {
     const controller = new AbortController();
     const delays: number[] = [];
     let reconciliationAttempts = 0;
-    const client = {
+    const transport: RelayEventTransport = {
       remoteName: "default",
       resolveProject: () => "fixture",
-    } as unknown as RelayClient;
+      streamEvents: async function* () {
+        return;
+      },
+    };
 
     await runEventSubscriber({
-      client,
+      transport,
       cursorStore: createEventCursorStore({paths}),
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -270,16 +278,16 @@ describe("durable reconnecting event subscriber", () => {
     const controller = new AbortController();
     const delays: number[] = [];
     let failures = 0;
-    const client = {
+    const transport: RelayEventTransport = {
       remoteName: "default",
       resolveProject: () => "fixture",
       streamEvents: async function* () {
         return;
       },
-    } as unknown as RelayClient;
+    };
 
     await runEventSubscriber({
-      client,
+      transport,
       cursorStore: createEventCursorStore({paths}),
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -312,7 +320,7 @@ describe("durable reconnecting event subscriber", () => {
 
     await expect(
       runEventSubscriber({
-        client,
+        transport: client,
         cursorStore,
         subscriber: "agent_reader",
         signal: new AbortController().signal,
@@ -333,7 +341,7 @@ describe("durable reconnecting event subscriber", () => {
     const controller = new AbortController();
     const replayed: RelayEvent[] = [];
     await runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal: controller.signal,
@@ -360,7 +368,7 @@ describe("durable reconnecting event subscriber", () => {
       resolveFirstEvent = resolve;
     });
     const subscriber = runEventSubscriber({
-      client,
+      transport: client,
       cursorStore,
       subscriber: "agent_reader",
       signal,

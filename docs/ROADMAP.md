@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M6 | Complete: frozen contracts, architecture, domain, storage, local application, CLI, daemon, Skills, diagnostics, compatibility, and exact-package lifecycle gates pass |
-| M7 | In progress: durable subscription and process supervision are implemented; operational hardening and the optional WebSocket decision remain |
+| M7 | In progress: durable subscription, supervision, operational hardening, and the SSE transport decision are complete; the final four-way gate remains |
 | M8-M13 | Not started: runtime wake adapters, Console/tool migration, hardening, release candidate, staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1008,8 +1008,11 @@ diagnosis fails automation on degraded state. Human subscription status and
 daemon logs are terminal-safe and no longer collapse into a generic `ok`.
 Fixed-cardinality database transaction timing, Agent heartbeat counts, both
 lease-conflict classes, and verified backup freshness are now exposed through
-authenticated operations and Prometheus surfaces. The optional WebSocket
-decision remains open; M7 is not complete yet.
+authenticated operations and Prometheus surfaces. ADR 0025 retains SSE behind
+a narrow `RelayEventTransport` boundary because a second live protocol would
+not wake a stopped Agent runtime. State reconciliation can now use an
+independently supplied event transport without coupling cursor durability to
+`RelayClient`. The final M7.14 four-way gate remains; M7 is not complete yet.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 

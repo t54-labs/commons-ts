@@ -99,7 +99,9 @@ covered by `packages/agent-commons/test/cli-remote-lease.test.ts`.
 - Prove proxy authentication, TLS errors, cancellation, malformed UTF-8,
   chunked oversized responses, and graceful shutdown with live requests.
 - Extend the process matrix as task, Console, and audit endpoint families land.
-- Evaluate WebSocket only behind the same durable cursor contract.
+- Retain SSE behind the transport-neutral durable cursor contract, as decided
+  by ADR 0025. Reopen WebSocket only for a measured interoperability problem or
+  a concrete bidirectional product requirement.
 
 ## Alternatives considered
 

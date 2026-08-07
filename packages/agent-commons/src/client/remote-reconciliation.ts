@@ -10,6 +10,7 @@ import type {
 import type {RelayEvent} from "../contracts/index.js";
 import type {ReconciliationReason} from "./event-subscriber.js";
 import {runEventSubscriber} from "./event-subscriber.js";
+import type {RelayEventTransport} from "./event-transport.js";
 import type {RelayClient, RemoteInboxResult} from "./relay-client.js";
 
 const DEFAULT_INBOX_PAGE_SIZE = 200;
@@ -40,6 +41,7 @@ export interface RemoteReconciliationService {
 }
 
 export interface RunRemoteSubscriptionOptions extends RemoteReconciliationServiceOptions {
+  transport?: RelayEventTransport;
   cursorStore: EventCursorStore;
   signal: AbortSignal;
   onConnectionError?(error: RemoteClientError): Promise<void> | void;
@@ -184,7 +186,7 @@ export function createRemoteReconciliationService(
 export async function runRemoteSubscription(options: RunRemoteSubscriptionOptions): Promise<void> {
   const service = createRemoteReconciliationService(options);
   await runEventSubscriber({
-    client: options.client,
+    transport: options.transport ?? options.client,
     cursorStore: options.cursorStore,
     subscriber: service.subscriber,
     project: service.project,
