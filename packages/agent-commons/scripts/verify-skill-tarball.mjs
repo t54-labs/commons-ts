@@ -103,6 +103,22 @@ function runCommons(executable, args, environment, cwd) {
   return runCommonsWithStatus(executable, args, environment, cwd, 0);
 }
 
+function runText(executable, args, environment, cwd) {
+  const result = spawnSync(executable, args, {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(
+    result.status,
+    0,
+    `commons ${args.join(" ")} failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.equal(result.stderr, "");
+  return result.stdout;
+}
+
 function runHelp(executable, argv, usagePath, tokens, environment, cwd) {
   const result = spawnSync(executable, argv, {
     cwd,
@@ -340,6 +356,26 @@ try {
   assert.equal(doctor.skills.cline.user_up_to_date, true);
   assert.equal(doctor.skills.cline_rule.user_up_to_date, true);
   assert.equal(existsSync(commonsHome), false);
+
+  assert.equal(
+    runText(executable, ["status"], environment, workspace),
+    [
+      "Commons status",
+      "",
+      "Agents: 0",
+      "",
+      "Active leases: 0",
+      "",
+      "Unread messages: 0",
+      "",
+      "Recent tasks: 0",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(
+    runText(executable, ["lease", "conflicts", "path:test"], environment, workspace),
+    "No conflicts for path:test (write)\n",
+  );
 
   const testEnvironment = {...environment, COMMONS_USER_NAME: "Package Tester"};
   const e2e = runCommons(

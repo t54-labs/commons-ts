@@ -880,6 +880,10 @@ coverage remains in progress. Manifest-driven help is complete across source,
 frozen Python/TypeScript process comparison, and exact-tarball modes; the
 installed tarball covers root, every effective group, canonical leaves,
 aliases, TypeScript extensions, and global JSON placement.
+Python-compatible human rendering is also complete for status summaries,
+paginated inbox envelopes, conflict reports, success acknowledgements, and the
+stable JSON fallback; real Python/TypeScript processes and the exact npm
+tarball exercise the public status and conflict forms.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

@@ -53,5 +53,11 @@ spellings in ordinary, JSON-prefix, and JSON-suffix forms, including the
 TypeScript `msg get` extension. Every layer checks exit status, stderr,
 semantic usage tokens, and the absence of Commons state writes.
 
+Human-output compatibility is centralized rather than duplicated per command.
+The renderer matches Python's status, inbox-envelope, conflict, and `ok`
+formats, then falls back to stable sorted JSON. Real Python and TypeScript
+processes compare the public status and conflict output byte-for-byte, and the
+exact npm tarball repeats those checks after isolated installation.
+
 No production module loads Python code. Python remains an external oracle only
 during the migration support window.
