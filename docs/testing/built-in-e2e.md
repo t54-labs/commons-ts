@@ -89,7 +89,8 @@ Required checks:
 
 ```bash
 npm run check
-COMMONS_PYTHON_CLI="$HOME/.commons/bin/commons" \
+COMMONS_PYTHON_CLI=/path/to/agent-commons-0.4.0-venv/bin/commons \
+COMMONS_PYTHON_BIN=/path/to/agent-commons-0.4.0-venv/bin/python \
   npm run test:compat:python --workspace agent-commons
 ```
 

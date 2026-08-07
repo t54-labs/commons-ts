@@ -918,6 +918,15 @@ browser, and server rows from both runtimes with fixed harmless child
 processes. It binds unique operation and lease IDs to resource-scoped audit
 events, verifies child exit results, fencing epochs, newest-first history, and
 durable `released` terminal states after automatic and manual release.
+A complete remote command lifecycle now executes all 19 frozen `remote` rows
+for every Python/TypeScript client and Python/TypeScript Relay pairing. It
+compares complete normalized JSON object graphs and real SQLite side effects
+after first proving raw Agent, task, dependency, message, receipt, lease, and
+ordering relationships. Lifecycle timestamp fields remain present and are
+shape-checked; only their dynamic values, ports, generated IDs, versions, and
+bounded timing metrics are normalized. The TypeScript Relay's separately
+asserted durable event and SSE capability flags remain intentional protocol-
+compatible extensions.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

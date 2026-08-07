@@ -43,6 +43,14 @@ the external `commons.cli.build_parser`, captures all rows, and requires an
 exact structural match with the packaged JSON. It never writes into the Python
 source tree.
 
+Process-level differential tests additionally require `COMMONS_PYTHON_CLI` to
+point to an isolated executable from the exact frozen 0.4.0 source and
+`COMMONS_PYTHON_BIN` to its interpreter. The latter may be omitted only when a
+`python` executable is adjacent to the CLI. The matrix checks `commons version
+--json` and a deterministic digest of all 16 installed Python modules, then
+fails if a user-level `pipx` upgrade, modified package, or PATH change replaces
+the oracle.
+
 Manifest-driven help coverage executes root, every frozen command group, all
 95 canonical leaves, and the frozen `remote msg read` alias against both real
 Python and compiled TypeScript processes. Both help flags and help after
@@ -121,6 +129,21 @@ the contract retains canonical resource, lease mode, child stdout/stderr/exit,
 unique operation/lease relationships, browser fencing, resource-scoped audit
 events, newest-first history, and durable `released` states after automatic or
 manual release.
+
+The remote lifecycle executes all 19 frozen `remote` leaves against four real
+process pairings: Python and TypeScript clients each talk to Python and
+TypeScript Relays. It covers configuration/status, Agent registration/list/
+heartbeat, direct and broadcast messaging, both inbox spellings, get/ACK,
+task create/update/list/show, and fenced lease acquire/list/renew/release.
+Before normalizing random IDs, timestamps, ports, and package versions, the
+test proves raw cross-object relationships and newest-first ordering. It then
+shape-checks and retains lifecycle fields while normalizing only dynamic time/
+epoch values, ports, generated IDs, versions, and bounded timing metrics before
+comparing the complete remaining JSON graph and selected durable SQLite rows.
+TypeScript Relay `durable_events` and `sse_events` feature flags are asserted
+separately as intentional extensions rather than silently treated as Python
+0.4 output. Every CLI child and both Relay shutdown phases have explicit
+timeouts.
 
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
