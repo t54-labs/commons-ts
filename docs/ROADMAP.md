@@ -913,6 +913,11 @@ reports.
 Daemon mixed-process coverage now executes `up` and all four daemon rows from
 both runtimes, including byte-identical bounded log reads across the runtime
 boundary.
+Mirrored guarded-command coverage executes `run`, deploy, database, Git,
+browser, and server rows from both runtimes with fixed harmless child
+processes. It binds unique operation and lease IDs to resource-scoped audit
+events, verifies child exit results, fencing epochs, newest-first history, and
+durable `released` terminal states after automatic and manual release.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

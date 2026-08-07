@@ -114,6 +114,14 @@ bounded `daemon logs` response before shutdown. Together with each runtime
 executing `start`, this closes successful mixed-process coverage for `up` and
 all four daemon leaves.
 
+The guarded-command lifecycle mirrors `run`, all four operational wrappers,
+and `browser claim` under isolated local scope. Each wrapper executes a fixed
+Node child instead of a real deployment, migration, push, or restart, while
+the contract retains canonical resource, lease mode, child stdout/stderr/exit,
+unique operation/lease relationships, browser fencing, resource-scoped audit
+events, newest-first history, and durable `released` states after automatic or
+manual release.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript

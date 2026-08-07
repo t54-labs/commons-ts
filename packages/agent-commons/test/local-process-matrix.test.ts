@@ -333,7 +333,7 @@ function normalizedEvidence(value: unknown, home: string, sortArrays = true): un
       .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/gu, "<timestamp>")
       .replace(/\bSergio-(?=(?:codex|claude-code)-[ab]\b)/gu, "")
       .replace(
-        /\b(agent|artifact|lease|msg|operation|plan|runtime|task|thread)_[0-9a-f]{16}\b/gu,
+        /\b(agent|artifact|lease|msg|op|operation|plan|runtime|task|thread)_[0-9a-f]{16}\b/gu,
         "$1_<id>",
       );
   }
@@ -1458,6 +1458,300 @@ function localArtifactAuditExportContract(client: Runtime, home: string): Record
   }, home, false) as Record<string, unknown>;
 }
 
+function localGuardedWrapperContract(client: Runtime, home: string): Record<string, unknown> {
+  const normalizeGuardedCommand = (command: string, expectedScript: string): string => {
+    const prefix = `${process.execPath} -e `;
+    expect(command.startsWith(prefix)).toBe(true);
+    let script = command.slice(prefix.length);
+    if (script.startsWith("'") && script.endsWith("'")) {
+      script = script.slice(1, -1).replaceAll(`'"'"'`, "'");
+    }
+    expect(script).toBe(expectedScript);
+    return `${prefix}${expectedScript}`;
+  };
+  const stableAuditEvidence = (
+    events: Array<Record<string, unknown>>,
+    expectedScript?: string,
+  ): Array<Record<string, unknown>> => events.map((event) => {
+    const payload = JSON.parse(String(event["payload"])) as Record<string, unknown>;
+    if (typeof payload["command"] === "string") {
+      expect(expectedScript).toBeDefined();
+      payload["command"] = normalizeGuardedCommand(payload["command"], expectedScript ?? "");
+    }
+    return {
+      event_type: event["event_type"],
+      payload,
+      resource_id: event["resource_id"],
+    };
+  });
+  const scope = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "scope",
+    "enroll",
+    "--workspace",
+    home,
+    "--mode",
+    "local",
+  );
+  const user = invokeJson<Record<string, unknown>>(client, home, "user", "set", "--name", "Sergio");
+  const agent = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "codex",
+    "--name",
+    "guarded-wrapper",
+  );
+  const agentId = String(agent["agent_id"]);
+  const wrappers: Array<{
+    argv: string[];
+    label: string;
+    mode: string;
+    resource: string;
+  }> = [
+    {
+      argv: ["run", "--resource", "path:fixture/run"],
+      label: "run",
+      mode: "write",
+      resource: "path:fixture/run",
+    },
+    {
+      argv: ["deploy", "staging", "--resource", "deploy-slot:fixture/staging"],
+      label: "deploy",
+      mode: "exclusive",
+      resource: "deploy-slot:fixture/staging",
+    },
+    {
+      argv: ["db", "migrate", "--resource", "db:fixture/staging"],
+      label: "db",
+      mode: "maintenance",
+      resource: "db:fixture/staging",
+    },
+    {
+      argv: ["git", "push", "--resource", "git-branch:fixture/main"],
+      label: "git",
+      mode: "write",
+      resource: "git-branch:fixture/main",
+    },
+    {
+      argv: ["server", "restart", "--resource", "server:fixture/staging"],
+      label: "server",
+      mode: "exclusive",
+      resource: "server:fixture/staging",
+    },
+  ];
+  const results: Array<Record<string, unknown>> = [];
+  const wrapperAudits: Array<Array<Record<string, unknown>>> = [];
+  const operationIds = new Set<string>();
+  const wrapperLeaseIds = new Set<string>();
+  for (const wrapper of wrappers) {
+    const childScript = `process.stdout.write('${wrapper.label}-ok')`;
+    const result = invokeJson<Record<string, unknown>>(
+      client,
+      home,
+      ...wrapper.argv,
+      "--agent",
+      agentId,
+      "--",
+      process.execPath,
+      "-e",
+      childScript,
+    );
+    expect(result).toMatchObject({
+      exit_code: 0,
+      lease: {
+        holder_agent_id: agentId,
+        mode: wrapper.mode,
+        resource_id: wrapper.resource,
+      },
+      stdout: `${wrapper.label}-ok`,
+    });
+    const operationId = String(result["operation_id"]);
+    const lease = result["lease"] as Record<string, unknown>;
+    const leaseId = String(lease["lease_id"]);
+    const fencingEpoch = Number(lease["fencing_epoch"]);
+    expect(operationId).toMatch(/^op_[0-9a-f]{16}$/u);
+    expect(leaseId).toMatch(/^lease_[0-9a-f]{16}$/u);
+    expect(fencingEpoch).toBe(1);
+    expect(operationIds.has(operationId)).toBe(false);
+    expect(wrapperLeaseIds.has(leaseId)).toBe(false);
+    operationIds.add(operationId);
+    wrapperLeaseIds.add(leaseId);
+
+    const events = invokeJson<Array<Record<string, unknown>>>(
+      client,
+      home,
+      "audit",
+      "resource",
+      wrapper.resource,
+    );
+    expect(events.map((event) => event["event_type"])).toEqual([
+      "lease.released",
+      "operation.completed",
+      "operation.started",
+      "lease.granted",
+    ]);
+    for (const event of events) expect(event["resource_id"]).toBe(wrapper.resource);
+    const started = events.find((event) => event["event_type"] === "operation.started");
+    const completed = events.find((event) => event["event_type"] === "operation.completed");
+    expect(JSON.parse(String(started?.["payload"]))).toMatchObject({
+      lease_id: leaseId,
+      operation_id: operationId,
+    });
+    expect(JSON.parse(String(completed?.["payload"]))).toEqual({
+      exit_code: 0,
+      operation_id: operationId,
+    });
+    results.push(result);
+    wrapperAudits.push(stableAuditEvidence(events, childScript));
+    waitForNextClockSecond();
+  }
+  expect(operationIds.size).toBe(wrappers.length);
+  expect(wrapperLeaseIds.size).toBe(wrappers.length);
+  const activeAfterWrappers = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "list",
+    "--active",
+  );
+  expect(activeAfterWrappers).toEqual([]);
+  const leasesAfterWrappers = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "list",
+  );
+  expect(leasesAfterWrappers).toHaveLength(wrappers.length);
+  expect(leasesAfterWrappers.map((lease) => lease["resource_id"])).toEqual(
+    [...wrappers].reverse().map((wrapper) => wrapper.resource),
+  );
+  for (const [index, wrapper] of wrappers.entries()) {
+    const resultLease = results[index]?.["lease"] as Record<string, unknown>;
+    const leaseId = String(resultLease["lease_id"]);
+    expect(leasesAfterWrappers.find((lease) => lease["lease_id"] === leaseId)).toMatchObject({
+      fencing_epoch: resultLease["fencing_epoch"],
+      holder_agent_id: agentId,
+      lease_id: leaseId,
+      mode: wrapper.mode,
+      resource_id: wrapper.resource,
+      state: "released",
+    });
+  }
+
+  const browser = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "browser",
+    "claim",
+    "fixture/default",
+    "--agent",
+    agentId,
+  );
+  expect(browser).toMatchObject({
+    fencing_epoch: 1,
+    holder_agent_id: agentId,
+    mode: "exclusive",
+    resource_id: "browser-profile:fixture/default",
+  });
+  const browserLeaseId = String(browser["lease_id"]);
+  const browserActive = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "active",
+  );
+  expect(browserActive).toEqual([
+    expect.objectContaining({
+      holder_agent_id: agentId,
+      lease_id: browserLeaseId,
+      resource_id: "browser-profile:fixture/default",
+      state: "active",
+    }),
+  ]);
+  const browserReleased = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "release",
+    browserLeaseId,
+    "--agent",
+    agentId,
+    "--fencing-epoch",
+    String(browser["fencing_epoch"]),
+  );
+  expect(browserReleased).toEqual({ok: true, lease_id: browserLeaseId});
+  const browserAudit = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "audit",
+    "resource",
+    "browser-profile:fixture/default",
+  );
+  expect(browserAudit.map((event) => event["event_type"])).toEqual([
+    "lease.released",
+    "lease.granted",
+  ]);
+  for (const event of browserAudit) {
+    expect(event["resource_id"]).toBe("browser-profile:fixture/default");
+    expect(JSON.parse(String(event["payload"]))).toMatchObject({lease_id: browserLeaseId});
+  }
+  const finalActive = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "active",
+  );
+  expect(finalActive).toEqual([]);
+  const finalLeases = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "lease",
+    "list",
+  );
+  expect(finalLeases).toHaveLength(wrappers.length + 1);
+  expect(finalLeases.map((lease) => lease["resource_id"])).toEqual([
+    "browser-profile:fixture/default",
+    ...[...wrappers].reverse().map((wrapper) => wrapper.resource),
+  ]);
+  expect(finalLeases.find((lease) => lease["lease_id"] === browserLeaseId)).toMatchObject({
+    fencing_epoch: browser["fencing_epoch"],
+    holder_agent_id: agentId,
+    lease_id: browserLeaseId,
+    mode: "exclusive",
+    resource_id: "browser-profile:fixture/default",
+    state: "released",
+  });
+  for (const leaseId of wrapperLeaseIds) {
+    expect(finalLeases.find((lease) => lease["lease_id"] === leaseId)).toMatchObject({
+      lease_id: leaseId,
+      state: "released",
+    });
+  }
+  const audit = invokeJson<Record<string, unknown>>(client, home, "audit", "verify");
+  expect(audit).toMatchObject({errors: [], ok: true});
+
+  return normalizedEvidence({
+    scope,
+    user,
+    agent,
+    wrappers: results,
+    wrapper_audits: wrapperAudits,
+    active_after_wrappers: activeAfterWrappers,
+    leases_after_wrappers: leasesAfterWrappers,
+    browser,
+    browser_active: browserActive,
+    browser_released: browserReleased,
+    browser_audit: stableAuditEvidence(browserAudit),
+    final_active: finalActive,
+    final_leases: finalLeases,
+    audit,
+  }, home, false) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -1467,6 +1761,14 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches all local guarded wrapper contracts", () => {
+    const pythonHome = makeTemporaryDirectory();
+    const typescriptHome = makeTemporaryDirectory();
+    expect(localGuardedWrapperContract(runtime("typescript"), typescriptHome)).toEqual(
+      localGuardedWrapperContract(runtime("python"), pythonHome),
+    );
+  }, 90_000);
+
   it("matches the complete local artifact, audit, and export lifecycle", () => {
     const pythonHome = makeTemporaryDirectory();
     const typescriptHome = makeTemporaryDirectory();
