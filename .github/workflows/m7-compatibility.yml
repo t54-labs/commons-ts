@@ -1,0 +1,65 @@
+name: M7 compatibility
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m7-compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mixed-runtime-gate:
+    name: Mixed runtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.14.0
+          cache: npm
+
+      - name: Install Python oracle runtime
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Activate the declared npm release
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare npm@11.19.0 --activate
+          npm --version
+
+      - name: Install TypeScript dependencies
+        run: npm ci
+
+      - name: Install the frozen Python 0.4 oracle
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/commons-python-oracle"
+          "$RUNNER_TEMP/commons-python-oracle/bin/python" -m pip install \
+            --disable-pip-version-check \
+            agent-commons==0.4.0
+          echo "COMMONS_PYTHON_CLI=$RUNNER_TEMP/commons-python-oracle/bin/commons" >> "$GITHUB_ENV"
+          echo "COMMONS_PYTHON_BIN=$RUNNER_TEMP/commons-python-oracle/bin/python" >> "$GITHUB_ENV"
+
+      - name: Run the M7 compatibility gate
+        run: npm run test:gate:m7
