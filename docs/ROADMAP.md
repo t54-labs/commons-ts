@@ -876,7 +876,10 @@ Complete differential CLI coverage and the full package-install matrix remain
 open. The complete frozen Python command manifest is now packaged as 95
 canonical leaf rows with aliases, arguments, defaults, choices, parser
 metadata, and separately approved TypeScript extensions; M6.12 row execution
-coverage remains in progress.
+coverage remains in progress. Manifest-driven help is complete across source,
+frozen Python/TypeScript process comparison, and exact-tarball modes; the
+installed tarball covers root, every effective group, canonical leaves,
+aliases, TypeScript extensions, and global JSON placement.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 

@@ -56,6 +56,25 @@ export function parseIntegerOption(
   return result;
 }
 
+export function parseFloatOption(
+  value: string | undefined,
+  name: string,
+  usage: string,
+  defaultValue?: number,
+): number {
+  const raw = value ?? (defaultValue === undefined ? "" : String(defaultValue));
+  const pythonFloat = /^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)$/iu;
+  if (!pythonFloat.test(raw.trim())) {
+    throw new CliUsageError(`argument ${name}: invalid float value: '${raw}'`, usage);
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized.includes("nan")) return Number.NaN;
+  if (normalized.includes("inf")) {
+    return normalized.startsWith("-") ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
+  }
+  return Number(raw);
+}
+
 export function parseOptions(
   argv: readonly string[],
   definitions: readonly OptionDefinition[],

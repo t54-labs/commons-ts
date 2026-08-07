@@ -43,5 +43,15 @@ the external `commons.cli.build_parser`, captures all rows, and requires an
 exact structural match with the packaged JSON. It never writes into the Python
 source tree.
 
+Manifest-driven help coverage executes root, every frozen command group, all
+95 canonical leaves, and the frozen `remote msg read` alias against both real
+Python and compiled TypeScript processes. Both help flags and help after
+ordinary positional arguments are covered. Source tests additionally exercise
+global JSON placement and every TypeScript extension. The exact npm tarball
+test executes root, all 29 effective groups, and all 97 effective leaf
+spellings in ordinary, JSON-prefix, and JSON-suffix forms, including the
+TypeScript `msg get` extension. Every layer checks exit status, stderr,
+semantic usage tokens, and the absence of Commons state writes.
+
 No production module loads Python code. Python remains an external oracle only
 during the migration support window.

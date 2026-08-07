@@ -3,7 +3,7 @@ import {ensureDefaultCommonsConfig} from "../config/index.js";
 import type {CommonsPaths} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
-import {CliUsageError, parseOptions} from "./argv.js";
+import {parseFloatOption, parseOptions} from "./argv.js";
 import {localCommand, localUsage} from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
 import {humanize, serializeJson} from "./output.js";
@@ -17,20 +17,7 @@ export interface LocalSystemCommandDependencies {
 }
 
 function interval(value: string | undefined, usage: string): number {
-  const raw = value ?? "2.0";
-  const pythonFloat = /^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?|inf(?:inity)?|nan)$/iu;
-  if (!pythonFloat.test(raw.trim())) {
-    throw new CliUsageError(`argument --interval: invalid float value: '${raw}'`, usage);
-  }
-  const normalized = raw.trim().toLowerCase();
-  const parsed = normalized.includes("nan")
-    ? Number.NaN
-    : normalized.includes("inf")
-      ? normalized.startsWith("-")
-        ? Number.NEGATIVE_INFINITY
-        : Number.POSITIVE_INFINITY
-      : Number(raw);
-  return parsed * 1_000;
+  return parseFloatOption(value, "--interval", usage, 2) * 1_000;
 }
 
 function withLocal<T>(

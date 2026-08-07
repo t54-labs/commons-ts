@@ -74,11 +74,12 @@ describe("Commons doctor", () => {
     const home = join(root, "commons-home");
     const invoke = invocation({COMMONS_HOME: home, PATH: ""}, root);
 
-    expect(await invoke("doctor", "--help")).toEqual({
-      exitCode: 0,
-      stdout: "usage: commons doctor [--fix] [--project-dir PROJECT_DIR]\n",
-      stderr: "",
-    });
+    const result = await invoke("doctor", "--help");
+    expect(result).toMatchObject({exitCode: 0, stderr: ""});
+    expect(result.stdout).toContain(
+      "usage: commons doctor [-h] [--fix] [--project-dir PROJECT_DIR]",
+    );
+    expect(result.stdout).toContain("-h, --help");
     expect(existsSync(home)).toBe(false);
   });
 

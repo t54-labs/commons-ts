@@ -103,6 +103,38 @@ function runCommons(executable, args, environment, cwd) {
   return runCommonsWithStatus(executable, args, environment, cwd, 0);
 }
 
+function runHelp(executable, argv, usagePath, tokens, environment, cwd) {
+  const result = spawnSync(executable, argv, {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(
+    result.status,
+    0,
+    `commons ${argv.join(" ")} failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.equal(result.stderr, "");
+  assert.match(result.stdout, /^usage: commons /u);
+  const normalized = result.stdout.replaceAll(/\s+/gu, " ");
+  assert.ok(normalized.includes("[-h]"), `${argv.join(" ")} omitted [-h]`);
+  if (usagePath.length > 0) assert.match(normalized, new RegExp(`usage: commons ${usagePath.join(" ")}`));
+  for (const token of tokens) assert.ok(result.stdout.includes(token), `${argv.join(" ")} omitted ${token}`);
+}
+
+function runUsageError(executable, argv, error, environment, cwd) {
+  const result = spawnSync(executable, argv, {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.equal(result.status, 2, `commons ${argv.join(" ")} unexpectedly exited ${result.status}`);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes(error), `${argv.join(" ")} omitted ${error}`);
+}
+
 try {
   const packDirectory = join(temporaryRoot, "pack");
   const prefix = join(temporaryRoot, "prefix");
@@ -157,6 +189,123 @@ try {
   environment.USERPROFILE = userHome;
   environment.COMMONS_HOME = commonsHome;
   environment.PATH = minimalPath(binDirectory);
+
+  const rowByPath = new Map(
+    installedCommandManifest.rows.map((row) => [row.path.join("\0"), {
+      path: [...row.path],
+      aliases: [...row.aliases],
+      tokens: row.arguments
+        .filter((argument) => argument.dest !== "json")
+        .map((argument) => argument.flags[0] ?? argument.dest),
+    }]),
+  );
+  for (const extension of installedCommandManifest.extensions) {
+    if (extension.kind === "additional_leaf") {
+      const source = rowByPath.get(extension.cloneOf.join("\0"));
+      assert.ok(source);
+      rowByPath.set(extension.path.join("\0"), {
+        path: [...extension.path],
+        aliases: [],
+        tokens: [...source.tokens],
+      });
+      continue;
+    }
+    const row = rowByPath.get(extension.path.join("\0"));
+    assert.ok(row);
+    if (extension.kind === "additional_choices") row.tokens.push(...extension.values);
+    if (extension.kind === "additional_arguments") {
+      row.tokens.push(...extension.arguments.map((argument) => argument.flags[0] ?? argument.dest));
+    }
+    if (extension.kind === "additional_flag") row.tokens.push(extension.flag);
+  }
+  const leafEntries = [...rowByPath.values()].flatMap((row) => [
+    {path: row.path, usagePath: row.path, tokens: row.tokens},
+    ...row.aliases.map((alias) => ({
+      path: [...row.path.slice(0, -1), alias],
+      usagePath: row.path,
+      tokens: row.tokens,
+    })),
+  ]);
+  assert.equal(leafEntries.length, 97);
+
+  const groups = new Map([["", {path: [], children: []}]]);
+  for (const entry of leafEntries) {
+    for (let length = 0; length < entry.path.length; length += 1) {
+      const path = entry.path.slice(0, length);
+      const key = path.join("\0");
+      const group = groups.get(key) ?? {path, children: []};
+      const child = entry.path[length];
+      if (child !== undefined && !group.children.includes(child)) group.children.push(child);
+      groups.set(key, group);
+    }
+  }
+  const helpEntries = [
+    ...groups.values().map((group) => ({
+      path: group.path,
+      usagePath: group.path,
+      tokens: group.children,
+    })),
+    ...leafEntries,
+  ];
+  assert.equal(helpEntries.length, 127);
+  for (const entry of helpEntries) {
+    for (const argv of [
+      [...entry.path, "--help"],
+      ["--json", ...entry.path, "--help"],
+      [...entry.path, "--help", "--json"],
+    ]) {
+      runHelp(executable, argv, entry.usagePath, entry.tokens, environment, workspace);
+    }
+  }
+  for (const testCase of [
+    {
+      argv: ["task", "update", "task_example", "--status", "--help"],
+      error: "argument --status: expected one argument",
+    },
+    {
+      argv: ["install-skill", "--target", "invalid", "--help"],
+      error: "argument --target: invalid choice: 'invalid'",
+    },
+    {
+      argv: ["daemon", "logs", "--lines", "invalid", "--help"],
+      error: "argument --lines: invalid int value: 'invalid'",
+    },
+    {
+      argv: ["status", "--interval", "invalid", "--help"],
+      error: "argument --interval: invalid float value: 'invalid'",
+    },
+    {
+      argv: ["task", "update", "task_example", "--summary", "-x", "--help"],
+      error: "argument --summary: expected one argument",
+    },
+    {
+      argv: ["status", "--inter", "invalid", "--help"],
+      error: "argument --interval: invalid float value: 'invalid'",
+    },
+    {
+      argv: ["task", "update", "task_example", "--summ", "text", "--help"],
+      error: "ambiguous option: --summ could match --summary, --summary-file",
+    },
+    {
+      argv: ["status", "--wat=1", "--help"],
+      error: "argument --watch: ignored explicit argument '1'",
+    },
+    {
+      argv: ["run", "--re", "path:test", "--help"],
+      error: "ambiguous option: --re could match --resource, --reason",
+    },
+  ]) {
+    runUsageError(executable, testCase.argv, testCase.error, environment, workspace);
+  }
+  runHelp(
+    executable,
+    ["run", "--res", "path:test", "--help"],
+    ["run"],
+    ["--resource"],
+    environment,
+    workspace,
+  );
+  assert.equal(existsSync(commonsHome), false);
 
   const version = runCommons(executable, ["version", "--json"], environment, workspace);
   assert.equal(version.version, manifest.version);
