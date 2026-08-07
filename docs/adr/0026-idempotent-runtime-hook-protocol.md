@@ -47,8 +47,9 @@ be persisted or logged by the shared handler.
 
 Adapters derive `invocation_id` from stable native IDs such as session, turn,
 tool call, task, and native timestamp values. If a native event lacks a unique
-ID, the adapter owns a private persistent sequence. A random per-process ID is
-not sufficient for an event that may be retried after restart.
+ID, the adapter owns either a private persistent sequence or an equivalent
+durable lifecycle-generation transition. A random per-process ID is not
+sufficient for an event that may be retried after restart.
 
 ### Canonical events
 
@@ -69,13 +70,15 @@ The protocol distinguishes these events:
 | `runtime_crash` | A runtime or turn ended abnormally |
 | `session_end` | The host session ended and cleanup is appropriate |
 
-The initial native mapping is intentionally explicit:
+The initial native mapping is intentionally explicit. The table distinguishes
+events the adapter can parse from events the installer is willing to subscribe
+to automatically:
 
-| Runtime | Native events mapped in the adapter |
-| --- | --- |
-| Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` |
-| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `SessionEnd` |
-| Cline | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `TaskComplete`, `TaskCancel` |
+| Runtime | Native events parsed by the adapter | Automatically installed events |
+| --- | --- | --- |
+| Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` | All listed events except `SessionEnd` |
+| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `SessionEnd` | Decided and validated by M8.6 |
+| Cline | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `TaskComplete`, `TaskCancel` | Decided and validated by M8.7 |
 
 An adapter omits events its runtime does not expose. It does not synthesize a
 hook and then claim native lifecycle coverage.
@@ -93,7 +96,29 @@ Runtime-hook replay state lives in a private, WAL-backed SQLite database at
 delivery; an expired claim can be reclaimed after a crashed process. Session
 identity reservation is persisted before local or remote registration so a
 retry reuses the same Agent ID. Reusing a live session after its Commons scope
-or human owner changes is rejected and requires a new Agent session.
+or human owner changes is rejected and requires a new Agent session. Native
+session IDs are also bound to one Workspace; moving one session to another
+Workspace cannot silently create a second Commons identity.
+
+Codex does not expose unique delivery IDs for repeated resume, clear, compact,
+or end notifications. Resume, clear, and compact starts therefore rerun
+desired-state preflight rather than trusting an old neutral replay. A neutral
+`PreToolUse` replay also revalidates the active session, canonical resources,
+lease ownership, and fencing epochs before returning. A previous denial may be
+replayed because it cannot grant authority. A closed Codex session cannot be
+ambiguously revived by a later resume notification; the runtime must start a
+new session with a new native session ID.
+
+Codex `SessionEnd` is advisory, has a maximum three-second execution budget,
+and carries no causal delivery ID that distinguishes a delayed end from an end
+for the current resumed lifecycle. The installer therefore omits it. A valid
+manually supplied `SessionEnd` payload is parsed but produces no destructive
+state change; malformed input fails nonzero. `Stop` marks the Agent idle but
+does not release leases or close the session. Presence staleness, lease TTL,
+explicit Skill-owned cleanup, and the later supervised cleanup-intent work in
+M8.8-M8.10 are the safe fallback. This deliberately gives up automatic Codex
+shutdown cleanup rather than allowing a stale callback to release current
+ownership.
 
 The result contract has a bounded status, optional context and identity, and
 only two permission decisions:
@@ -167,6 +192,19 @@ new run.
   completion broadcast, or treat an unverified runtime task ID as a Commons
   task ID. Unit tests plus real local SQLite and loopback Relay tests exercise
   the production service and gateway, including missing-local-state recovery.
-- M8.5-M8.10 will differential-test native adapters with recorded and real
+- M8.5 adds the opt-in Codex hook adapter and structural `hooks.json` installer.
+  It preserves unrelated configuration, rejects unsafe destinations, maps
+  current native events, strips prompt/transcript/model/tool-response content,
+  and emits only neutral context or native denial. The installer does not
+  subscribe to advisory `SessionEnd`; `Stop` records idle state while leases
+  remain protected by explicit release and TTL. Resume, clear, compact, and
+  cached neutral pre-tool deliveries rerun the bounded desired-state checks,
+  while a closed native session requires a new runtime session. Unit,
+  production-CLI, exact-package, and isolated real Codex process tests cover
+  configuration merge and removal, startup, prompt, guarded mutation, denial,
+  stop, repeated resume, fencing revalidation, and the non-destructive end
+  boundary. Automatic Codex shutdown cleanup and older Codex builds are not
+  part of the M8.5 capability claim.
+- M8.6-M8.10 will differential-test remaining native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

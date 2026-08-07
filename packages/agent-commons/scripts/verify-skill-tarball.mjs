@@ -146,6 +146,31 @@ function runCommons(executable, args, environment, cwd) {
   return runCommonsWithStatus(executable, args, environment, cwd, 0);
 }
 
+function runInstalledHook(command, input, environment, cwd) {
+  const result = spawnSync(
+    command,
+    [],
+    {
+      cwd,
+      encoding: "utf8",
+      env: environment,
+      input: JSON.stringify(input),
+      killSignal: "SIGKILL",
+      maxBuffer: 16 * 1024 * 1024,
+      shell: true,
+      timeout: 30_000,
+    },
+  );
+  if (result.error) throw result.error;
+  assert.equal(
+    result.status,
+    0,
+    `native Codex hook failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.equal(result.stderr, "");
+  return JSON.parse(result.stdout);
+}
+
 function runText(executable, args, environment, cwd) {
   const result = spawnSync(executable, args, {
     cwd,
@@ -241,7 +266,7 @@ try {
   }
   runNpm(["run", "build"], packageRoot);
   const packDirectory = join(temporaryRoot, "pack");
-  const prefix = join(temporaryRoot, "prefix");
+  const prefix = join(temporaryRoot, "prefix with spaces & hook");
   const userHome = join(temporaryRoot, "user-home");
   const commonsHome = join(temporaryRoot, "commons-home");
   const workspace = join(temporaryRoot, "workspace");
@@ -358,8 +383,8 @@ print(digest.hexdigest())`,
       "utf8",
     ),
   );
-  assert.equal(installedTypeScriptCommandManifest.decision, "ADR 0020");
-  assert.equal(installedTypeScriptCommandManifest.rows.length, 4);
+  assert.equal(installedTypeScriptCommandManifest.decision, "ADR 0020 and ADR 0026");
+  assert.equal(installedTypeScriptCommandManifest.rows.length, 8);
 
   const environment = isolatedEnvironment();
   environment.HOME = userHome;
@@ -403,7 +428,7 @@ print(digest.hexdigest())`,
       tokens: row.tokens,
     })),
   ]);
-  assert.equal(leafEntries.length, 101);
+  assert.equal(leafEntries.length, 105);
 
   const groups = new Map([["", {path: [], children: []}]]);
   for (const entry of leafEntries) {
@@ -424,7 +449,7 @@ print(digest.hexdigest())`,
     })),
     ...leafEntries,
   ];
-  assert.equal(helpEntries.length, 132);
+  assert.equal(helpEntries.length, 137);
   for (const entry of helpEntries) {
     for (const argv of [
       [...entry.path, "--help"],
@@ -511,6 +536,44 @@ print(digest.hexdigest())`,
   assert.equal(installed.installed.length, 3);
   assert.equal(existsSync(commonsHome), false);
 
+  const installedHooks = runCommons(
+    executable,
+    ["runtime", "install", "--target", "codex", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(installedHooks.configured, true);
+  assert.equal(installedHooks.up_to_date, true);
+  assert.equal(installedHooks.owned_handler_count, 7);
+  assert.equal(installedHooks.path, join(userHome, ".codex", "hooks.json"));
+  const installedHooksPayload = JSON.parse(readFileSync(installedHooks.path, "utf8"));
+  assert.ok(JSON.stringify(installedHooksPayload).includes(installedPackage));
+  const installedHookCommand = (event) => {
+    const handlers = installedHooksPayload.hooks[event]
+      .flatMap((group) => group.hooks)
+      .filter((handler) => handler.command.includes("commons-runtime-codex-v1"));
+    assert.equal(handlers.length, 1, `missing packaged ${event} handler`);
+    return handlers[0].command;
+  };
+  assert.deepEqual(
+    runCommons(
+      executable,
+      ["runtime", "status", "--target", "codex", "--scope", "user", "--json"],
+      environment,
+      workspace,
+    ),
+    {
+      configured: true,
+      missing_events: [],
+      owned_handler_count: 7,
+      path: installedHooks.path,
+      scope: "user",
+      target: "codex",
+      up_to_date: true,
+    },
+  );
+  assert.equal(existsSync(commonsHome), false);
+
   const packagedSkill = join(installedPackage, "skill", "SKILL.md");
   const packagedRule = join(installedPackage, "skill", "cline-rule.md");
   const packagedSkillHash = sha256(packagedSkill);
@@ -532,6 +595,8 @@ print(digest.hexdigest())`,
   assert.equal(doctor.skills.claude.user_up_to_date, true);
   assert.equal(doctor.skills.cline.user_up_to_date, true);
   assert.equal(doctor.skills.cline_rule.user_up_to_date, true);
+  assert.equal(doctor.runtime_adapters.codex.configured, true);
+  assert.equal(doctor.runtime_adapters.codex.up_to_date, true);
   assert.equal(existsSync(commonsHome), false);
 
   assert.equal(
@@ -555,6 +620,43 @@ print(digest.hexdigest())`,
   );
 
   const testEnvironment = {...environment, COMMONS_USER_NAME: "Package Tester"};
+  runCommons(
+    executable,
+    ["user", "set", "--name", "Package Tester", "--json"],
+    testEnvironment,
+    workspace,
+  );
+  runCommons(
+    executable,
+    [
+      "scope", "enroll", "--workspace", workspace, "--mode", "local", "--scope", "local",
+      "--json",
+    ],
+    testEnvironment,
+    workspace,
+  );
+  const packagedSession = "package_codex_session";
+  const packagedStartup = runInstalledHook(installedHookCommand("SessionStart"), {
+    session_id: packagedSession,
+    transcript_path: null,
+    cwd: workspace,
+    hook_event_name: "SessionStart",
+    source: "startup",
+  }, testEnvironment, workspace);
+  assert.ok(packagedStartup.hookSpecificOutput.additionalContext.includes("Commons preflight complete"));
+  assert.deepEqual(runInstalledHook(installedHookCommand("Stop"), {
+    session_id: packagedSession,
+    transcript_path: null,
+    cwd: workspace,
+    hook_event_name: "Stop",
+    turn_id: "package_codex_turn",
+    stop_hook_active: false,
+    last_assistant_message: "must not persist",
+  }, testEnvironment, workspace), {});
+  assert.ok(
+    runCommons(executable, ["agent", "list", "--json"], testEnvironment, workspace)
+      .some((agent) => agent.status === "idle" && agent.runtime === "codex"),
+  );
   const e2e = runCommons(
     executable,
     [
@@ -997,6 +1099,15 @@ process.exitCode = 97;
   );
   assert.equal(existsSync(join(commonsHome, "remotes.json")), true);
   assert.equal(existsSync(join(commonsHome, "state", "commons.db")), true);
+  const uninstalledHooks = runCommons(
+    executable,
+    ["runtime", "uninstall", "--target", "codex", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(uninstalledHooks.removed_handler_count, 7);
+  assert.equal(uninstalledHooks.configured, false);
+  assert.equal(readFileSync(installedHooks.path, "utf8").includes("commons-runtime-codex-v1"), false);
   const commonsStateBeforeUninstall = fileTreeSnapshot(commonsHome);
   const userSkillsBeforeUninstall = fileTreeSnapshot(userHome);
   runNpm(
@@ -1034,6 +1145,8 @@ process.exitCode = 97;
       python_path_coexistence: "agent-commons==0.4.0",
       path_shadow_detected: true,
       skills_refreshed: true,
+      codex_hooks_exercised: true,
+      codex_hooks_uninstalled: true,
       virtualenv_isolated: true,
       uninstall_preserved_user_state: true,
     })}\n`,

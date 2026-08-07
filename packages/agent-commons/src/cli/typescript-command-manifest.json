@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "decision": "ADR 0020",
+  "decision": "ADR 0020 and ADR 0026",
   "rows": [
     {
       "path": ["remote", "subscribe", "add"],
@@ -41,6 +41,49 @@
       "aliases": [],
       "arguments": [
         {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null}
+      ],
+      "parserDefaults": {}
+    },
+    {
+      "path": ["runtime", "install"],
+      "aliases": [],
+      "arguments": [
+        {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
+        {"choices": ["codex"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
+      ],
+      "parserDefaults": {}
+    },
+    {
+      "path": ["runtime", "status"],
+      "aliases": [],
+      "arguments": [
+        {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
+        {"choices": ["codex"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
+      ],
+      "parserDefaults": {}
+    },
+    {
+      "path": ["runtime", "uninstall"],
+      "aliases": [],
+      "arguments": [
+        {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
+        {"choices": ["codex"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
+      ],
+      "parserDefaults": {}
+    },
+    {
+      "path": ["runtime", "hook"],
+      "aliases": [],
+      "arguments": [
+        {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
+        {"choices": ["codex"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": null, "default": null, "dest": "managed_by", "flags": ["--managed-by"], "kind": "store", "nargs": null, "required": true, "type": null}
       ],
       "parserDefaults": {}
     }

@@ -107,6 +107,7 @@ export const topLevelCommands = [
   "browser",
   "server",
   "test",
+  "runtime",
 ] as const;
 
 export type TopLevelCommand = (typeof topLevelCommands)[number];

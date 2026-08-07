@@ -30,6 +30,10 @@ import {CommonsError} from "../contracts/index.js";
 import {redactSecrets} from "../core/index.js";
 import {inspectRuntimeAdapterHint} from "../runtime/index.js";
 import {
+  createCodexRuntimeHookCommands,
+  inspectCodexRuntimeHooks,
+} from "../runtime-adapters/index.js";
+import {
   LOCAL_EXTENSION_SCHEMA_COLUMNS,
   LOCAL_EXTENSION_SCHEMA_VERSION,
   LOCAL_SCHEMA_COLUMNS,
@@ -219,14 +223,20 @@ export interface DoctorRuntimeReport {
 }
 
 export interface DoctorRuntimeAdapterReport {
-  configured: false;
-  installed: false;
+  configured: boolean;
+  installed: boolean;
   identity_hint: boolean;
   identity_status: "available" | "invalid" | "not_provided";
   identity_source: "COMMONS_AGENT_RUNTIME" | null;
   runtime: string;
-  status: "not_implemented";
-  enforcement: "skill-only";
+  status: "available" | "not_implemented";
+  enforcement: "configured-lifecycle-hooks" | "skill-only";
+  execution_status: "configured_unverified" | "not_configured";
+  trust_status: "required_unverified" | "not_applicable";
+  hook_scope: "user" | "project" | null;
+  hook_path: string | null;
+  up_to_date: boolean;
+  requires_trust: boolean;
 }
 
 export interface DoctorRuntimeAdaptersReport {
@@ -1457,6 +1467,7 @@ function userReport(options: DoctorOptions, issues: IssueCollector): DoctorUserR
 }
 
 function runtimeAdapters(
+  options: DoctorOptions,
   environment: CommonsEnvironment,
   issues: IssueCollector,
 ): DoctorRuntimeAdaptersReport {
@@ -1481,10 +1492,72 @@ function runtimeAdapters(
       runtime,
       status: "not_implemented",
       enforcement: "skill-only",
+      execution_status: "not_configured",
+      trust_status: "not_applicable",
+      hook_scope: null,
+      hook_path: null,
+      up_to_date: false,
+      requires_trust: false,
     };
   };
+  const home = resolve(
+    options.userHome ?? environment["HOME"] ?? environment["USERPROFILE"] ?? homedir(),
+  );
+  const entrypoint = options.currentExecutable
+    ?? fileURLToPath(new URL("../cli/commons.js", import.meta.url));
+  const commands = createCodexRuntimeHookCommands(
+    options.nodeExecutable ?? process.execPath,
+    entrypoint,
+  );
+  let codex = adapter("codex");
+  try {
+    const user = inspectCodexRuntimeHooks({
+      home,
+      project: options.workspace,
+      scope: "user",
+      ...commands,
+    });
+    const project = inspectCodexRuntimeHooks({
+      home,
+      project: options.workspace,
+      scope: "project",
+      ...commands,
+    });
+    const selected = user.configured ? user : project.configured ? project : null;
+    if (user.configured && project.configured) {
+      issues.warnings.push(
+        "Commons Codex runtime hooks are installed at both user and project scope",
+      );
+    }
+    if (selected?.configured && !selected.up_to_date) {
+      issues.warnings.push(
+        `Commons Codex runtime hooks are stale at ${selected.path}; run commons runtime install --target codex --scope ${selected.scope}`,
+      );
+    }
+    if (selected?.configured) {
+      issues.warnings.push(
+        `Commons Codex hooks are configured at ${selected.path}, but Codex trust, enablement, and execution are not verifiable from hooks.json; review /hooks in Codex`,
+      );
+    }
+    codex = {
+      ...codex,
+      configured: selected !== null,
+      installed: selected !== null,
+      status: "available",
+      enforcement: selected === null ? "skill-only" : "configured-lifecycle-hooks",
+      execution_status: selected === null ? "not_configured" : "configured_unverified",
+      trust_status: selected === null ? "not_applicable" : "required_unverified",
+      hook_scope: selected?.scope ?? null,
+      hook_path: selected?.path ?? null,
+      up_to_date: selected?.up_to_date ?? false,
+      requires_trust: selected !== null,
+    };
+  } catch (error: unknown) {
+    issues.warnings.push(`unable to inspect Codex runtime hooks: ${errorMessage(error)}`);
+    codex = {...codex, status: "available"};
+  }
   return {
-    codex: adapter("codex"),
+    codex,
     claude: adapter("claude-code"),
     cline: adapter("cline"),
   };
@@ -1575,7 +1648,7 @@ export async function diagnoseCommons(options: DoctorOptions): Promise<DoctorRep
     remotes: remote.report,
     skills: skillReport(options, scope.workspace, environment, issues),
     runtimes,
-    runtime_adapters: runtimeAdapters(environment, issues),
+    runtime_adapters: runtimeAdapters(options, environment, issues),
     connectivity: await connectivityReport(options, scope, remote.selected, issues),
     counts: database.counts,
     errors: issues.errors,
@@ -1600,6 +1673,7 @@ export function renderDoctorReport(report: DoctorReport): string {
   const cli = record(report.cli);
   const remote = record(report.remotes);
   const connectivity = record(report.connectivity);
+  const codexAdapter = record(report.runtime_adapters.codex);
   const scopeName = report.scope.mode;
   const lines = [
     `Commons doctor: ${report.ok ? "OK" : "ISSUES FOUND"}`,
@@ -1610,6 +1684,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     `Relay database: ${relayDatabase["exists"] === true ? relayDatabase["compatible"] === true ? `compatible, integrity ${terminalSafe(relayDatabase["integrity_check"] ?? "unknown")}` : "incompatible" : "not present"}`,
     `Relay: ${terminalSafe(remote["selected"] ?? "not selected")}${connectivity["attempted"] === true ? connectivity["ok"] === true ? " (connected)" : " (unreachable)" : ""}`,
     `Remote subscriptions: ${Number(daemon["subscription_targets"] ?? 0) === 0 ? "not configured" : `${terminalSafe(daemon["subscription_targets"])} configured, daemon ${daemon["http_healthy"] === true && daemon["pid_alive"] === true ? daemon["subscriptions_ready"] === true ? "ready" : "not ready" : "unavailable"}`}`,
+    `Codex lifecycle hooks: ${codexAdapter["configured"] === true ? `${terminalSafe(codexAdapter["hook_scope"] ?? "unknown")} scope, ${codexAdapter["up_to_date"] === true ? "current" : "stale"}, trust/enablement/execution unverified` : "not installed (Skill-only)"}`,
   ];
   if (report.repaired.length > 0) {
     lines.push("", "Repaired:", ...report.repaired.map((item) => `- ${terminalSafe(item)}`));

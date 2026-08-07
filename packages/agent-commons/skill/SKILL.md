@@ -90,8 +90,27 @@ Skill refresh.
 
 ## Required Session Start
 
-Every new session with this Skill installed must complete this preflight before
-its first substantial task or shared side effect.
+Every new session with this Skill installed must adopt a completed native
+preflight or complete the manual preflight before its first substantial task
+or shared side effect.
+
+First inspect the current model context for a bounded Commons native-hook
+block:
+
+- If it says `Commons preflight complete.` and includes `Agent ID:`, the native
+  adapter already reserved and registered this session. Adopt that exact Agent
+  ID, handle/contact code, scope, Relay, and Project for later commands. Do not
+  run `agent register` or `remote agent register` again. Tell the user the
+  handle/contact code, then read the actual inbox, broadcasts, leases, and
+  tasks; the injected counts are not message bodies.
+- If it says the Commons preflight is not current or a runtime hook failed,
+  stop before substantial work, inspect `commons doctor --json`, and repair or
+  retry the native lifecycle boundary. Never invoke the internal `commons
+  runtime hook` command manually and never create a second identity as a
+  workaround.
+- If there is no native Commons preflight block, use the manual flow below.
+
+The manual flow is:
 
 1. Set `COMMONS_AGENT_RUNTIME` to the current host runtime: exactly `codex`,
    `claude-code`, or `cline`. The Agent knows which host is running it; do not
@@ -107,7 +126,8 @@ its first substantial task or shared side effect.
 6. Never infer the human owner from an OS account, home directory, Git author,
    email, hostname, or workspace. `COMMONS_USER_NAME` is acceptable only when
    it was explicitly configured by the user or team.
-7. Register the Agent with the explicit runtime.
+7. Register the Agent with the explicit runtime. This step is manual fallback
+   only; skip it when a completed native preflight supplied `Agent ID:`.
 8. Tell the user the returned Commons handle and contact code before starting
    the requested work.
 9. Check unread messages, recent broadcasts, active leases, and shared tasks.

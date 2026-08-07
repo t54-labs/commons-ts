@@ -144,6 +144,53 @@ describe("shared runtime preflight", () => {
     state.close();
   });
 
+  it("revalidates a neutral pre-tool result after disabled scope becomes enrolled", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    let resolved = scope("disabled");
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {agent_id: input.reservation.agent_id, handle: null, contact_code: null},
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const sideEffects = readOnlyGuard();
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => resolved},
+      gateway,
+      sideEffects,
+    });
+    const event = envelope("tool_before");
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "ignored",
+      decision: "neutral",
+      reason_code: "scope_disabled",
+    });
+    expect(gateway.preflight).not.toHaveBeenCalled();
+    expect(sideEffects.guard).not.toHaveBeenCalled();
+
+    resolved = scope("local");
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "applied",
+      decision: "neutral",
+      identity: {agent_id: "agent_0123456789abcdef"},
+    });
+    expect(gateway.preflight).toHaveBeenCalledOnce();
+    expect(sideEffects.guard).toHaveBeenCalledOnce();
+    state.close();
+  });
+
   it("persists one successful registration and reports bounded reconciliation state", async () => {
     const root = temporaryRoot();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
@@ -211,18 +258,22 @@ describe("shared runtime preflight", () => {
         active_lease_count: 0,
       })),
     };
+    let fencingEpoch = 11;
     const sideEffects: RuntimeSideEffectGuard = {
-      guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => ({
-        disposition: "guarded",
-        leases: [{
-          lease_id: "lease_0123456789abcdef",
-          resource_id: "git-branch:commons-team/example/main",
-          mode: "write",
-          holder_agent_id: "agent_0123456789abcdef",
-          fencing_epoch: 12,
-          expires_at: 1_786_124_000,
-        }],
-      })),
+      guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => {
+        fencingEpoch += 1;
+        return {
+          disposition: "guarded",
+          leases: [{
+            lease_id: "lease_0123456789abcdef",
+            resource_id: "git-branch:commons-team/example/main",
+            mode: "write",
+            holder_agent_id: "agent_0123456789abcdef",
+            fencing_epoch: fencingEpoch,
+            expires_at: 1_786_124_000,
+          }],
+        };
+      }),
     };
     const service = createRuntimePreflightService({
       state,
@@ -248,7 +299,29 @@ describe("shared runtime preflight", () => {
       },
     });
     expect(result.context).toContain("1 protected resource lease is current");
-    expect(sideEffects.guard).toHaveBeenCalledOnce();
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "applied",
+      decision: "neutral",
+      resource: {
+        lease_id: "lease_0123456789abcdef",
+        fencing_epoch: 13,
+      },
+    });
+    expect(sideEffects.guard).toHaveBeenCalledTimes(2);
+
+    const key = {
+      runtime: "codex" as const,
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    };
+    state.beginSessionCleanup(key);
+    state.completeSessionCleanup(key);
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "failed",
+      decision: "deny",
+      reason_code: "runtime_session_not_active",
+    });
+    expect(sideEffects.guard).toHaveBeenCalledTimes(2);
     state.close();
   });
 

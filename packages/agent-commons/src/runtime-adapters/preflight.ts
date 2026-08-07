@@ -212,6 +212,7 @@ function successfulContext(
   return [
     "Commons preflight complete.",
     `Identity: ${address}`,
+    `Agent ID: ${snapshot.identity.agent_id}`,
     scopeLine,
     `Unread messages: ${String(snapshot.unread_count)} (${inboxState}).`,
     `Active leases: ${String(snapshot.active_lease_count)}.`,
@@ -336,12 +337,46 @@ export function createRuntimePreflightService(
           user_slug: profile.slug,
           handle: sessionHandle(profile, envelope, activeScope.workspace),
         });
-        if (!terminalCleanupBoundary(envelope.event)) {
-          options.state.assertSessionActive(reservation);
-        }
         const keepClaimAlive = (): void => {
           options.state.renewInvocationClaim(envelope.invocation_id, invocation.claim_id);
         };
+        let resumedAfterCleanup = false;
+        if (envelope.event === "session_resume") {
+          const lifecycleState = options.state.sessionLifecycleState(reservation);
+          if (envelope.runtime === "codex" && lifecycleState !== "active") {
+            throw new CommonsError("closed Codex session cannot be reactivated safely", {
+              code: "codex_session_requires_new_session",
+              details: {lifecycle_state: lifecycleState},
+              remediation:
+                "Start a new Codex session because native resume events have no causal delivery id.",
+            });
+          }
+          if (lifecycleState === "cleaning") {
+            if (!options.lifecycle) {
+              throw new CommonsError("runtime lifecycle adapter is not configured", {
+                code: "runtime_lifecycle_unavailable",
+                remediation:
+                  "Install or repair the Commons runtime adapter before resuming this session.",
+              });
+            }
+            const recovered = await options.lifecycle.transition({
+              envelope: parseRuntimeHookEnvelope({
+                ...envelope,
+                event: "runtime_crash",
+                native_event: `${envelope.native_event}:cleanup-recovery`,
+              }),
+              scope: activeScope,
+              reservation,
+              keepClaimAlive,
+            });
+            lifecycleContext("runtime_crash", recovered);
+            resumedAfterCleanup = true;
+          }
+          options.state.resumeSession(reservation);
+        }
+        if (!terminalCleanupBoundary(envelope.event)) {
+          options.state.assertSessionActive(reservation);
+        }
         keepClaimAlive();
         const snapshot = await options.gateway.preflight({
           envelope,
@@ -422,6 +457,9 @@ export function createRuntimePreflightService(
           retryable: false,
           context: [
             successfulContext(activeScope, snapshot),
+            resumedAfterCleanup
+              ? "Commons recovered an interrupted terminal cleanup before resuming."
+              : null,
             sideEffectContext,
             transitionContext,
           ]

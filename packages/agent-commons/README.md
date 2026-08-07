@@ -34,6 +34,49 @@ covers clean install, upgrade, pipx/npm PATH coexistence, Skill refresh, Python
 virtual-environment isolation, neutral directories, and non-destructive
 uninstall. `test:package:skill` remains as a compatibility alias.
 
+## Codex lifecycle hooks
+
+The shared Skill is instruction-level coordination. Enable the separate native
+Codex adapter explicitly at one scope only:
+
+```bash
+commons runtime install --target codex --scope user --json
+commons runtime status --target codex --scope user --json
+commons doctor --json
+```
+
+Use `--scope project --project-dir <path>` only when the repository should own
+the hook and has been reviewed for Codex trust. The installer preserves
+unrelated hooks. Installing both scopes causes duplicate concurrent delivery,
+which `doctor` warns about.
+
+Doctor reports the installed definition as `configured_unverified`: a JSON
+file cannot prove that Codex trusted, enabled, or executed the hook. Review
+`/hooks` in Codex after installation or any definition change.
+
+Before uninstalling the npm package, remove its owned command handlers with
+`commons runtime uninstall --target codex --scope user`. It preserves unrelated
+Codex configuration.
+
+The adapter performs bounded preflight, neutral-or-deny fenced side-effect
+coordination and turn-idle handling. It never grants host
+permission and never persists prompts, transcripts, model metadata, or tool
+responses. Repeated resume and compaction events reuse one stable Agent
+identity and rerun desired-state preflight. Successful pre-tool delivery always
+revalidates current fencing ownership. See the
+[Codex hook test boundary](../../docs/testing/runtime-codex-hooks.md) for exact
+coverage and limitations.
+
+The installer deliberately omits Codex `SessionEnd`: it is advisory, has a
+three-second budget, and supplies no causal delivery ID, so a delayed old event
+cannot safely release current leases. `Stop` marks the Agent idle; presence and
+leases then rely on heartbeat staleness, TTL, or explicit Skill-owned cleanup
+until the supervised cleanup-intent milestone lands.
+
+Successful native context includes the stable Agent ID. The bundled Skill
+adopts it and skips manual registration, preventing duplicate Agents for one
+Codex session.
+
 ## Built-in verification
 
 Run deterministic local coordination scenarios or prepare a two-runtime Skill

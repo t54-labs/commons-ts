@@ -12,6 +12,33 @@ export type {
   RuntimeHookResult,
 } from "./protocol.js";
 export {
+  renderCodexHookFailure,
+  renderCodexHookOutput,
+  translateCodexHookInput,
+} from "./codex-adapter.js";
+export type {
+  CodexHookEventName,
+  CodexHookTranslation,
+  TranslateCodexHookOptions,
+} from "./codex-adapter.js";
+export {
+  CODEX_RUNTIME_HOOK_EVENTS,
+  CODEX_RUNTIME_HOOK_MARKER,
+  createCodexRuntimeHookCommands,
+  inspectCodexRuntimeHooks,
+  installCodexRuntimeHooks,
+  mergeCodexRuntimeHooks,
+  uninstallCodexRuntimeHooks,
+} from "./codex-hooks.js";
+export type {
+  CodexRuntimeHookCommands,
+  CodexRuntimeHookInspection,
+  CodexRuntimeHookInstallResult,
+  CodexRuntimeHookLocation,
+  CodexRuntimeHookScope,
+  CodexRuntimeHookUninstallResult,
+} from "./codex-hooks.js";
+export {
   openRuntimeHookStateStore,
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,
 } from "./state-store.js";

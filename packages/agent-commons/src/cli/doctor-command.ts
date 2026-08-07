@@ -25,6 +25,7 @@ export interface DoctorCommandDependencies {
   scope: ScopeManager;
   version: string;
   jsonRequested: boolean;
+  cliEntrypoint?: string;
   local(): {coordinator: LocalCoordinator; close(): void};
 }
 
@@ -95,7 +96,7 @@ export async function executeDoctorCommand(
     version: dependencies.version,
     workspace,
     environment: dependencies.environment,
-    currentExecutable: process.argv[1] ?? null,
+    currentExecutable: dependencies.cliEntrypoint ?? process.argv[1] ?? null,
     repaired,
     backups,
     checkRemote: async (remote, project) => {

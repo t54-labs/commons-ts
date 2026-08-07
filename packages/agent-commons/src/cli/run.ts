@@ -40,6 +40,7 @@ import {executeLocalTaskCommand} from "./local-task-command.js";
 import {executeRelayCommand} from "./relay-command.js";
 import {executeRemoteCommand} from "./remote-command.js";
 import {executeTestCommand} from "./test-command.js";
+import {executeRuntimeCommand} from "./runtime-command.js";
 import {
   executeDeployCommand,
   executeBrowserCommand,
@@ -71,6 +72,7 @@ export interface RunCliOptions {
   environment?: CommonsEnvironment;
   cwd?: string;
   dependencies?: CliDependencies;
+  stdin?: () => Promise<string>;
   signal?: AbortSignal;
 }
 
@@ -412,6 +414,7 @@ async function execute(
   io: CliIo,
   jsonRequested: boolean,
   signal?: AbortSignal,
+  readStdin?: () => Promise<string>,
 ): Promise<CommandResult> {
   const command = argv[0];
   if (!command) {
@@ -442,6 +445,7 @@ async function execute(
       scope: dependencies.scope,
       version: dependencies.version,
       jsonRequested,
+      cliEntrypoint: fileURLToPath(new URL("./commons.js", import.meta.url)),
       local: dependencies.local,
     });
   }
@@ -503,6 +507,21 @@ async function execute(
       paths: dependencies.paths,
       identity: dependencies.identity,
       local: dependencies.local,
+    });
+  }
+  if (command === "runtime") {
+    return executeRuntimeCommand(rest, {
+      cwd,
+      environment,
+      version: dependencies.version,
+      paths: dependencies.paths,
+      identity: dependencies.identity,
+      remotes: dependencies.remotes,
+      scope: dependencies.scope,
+      local: dependencies.local,
+      cliEntrypoint: fileURLToPath(new URL("./commons.js", import.meta.url)),
+      nodeExecutable: process.execPath,
+      ...(readStdin === undefined ? {} : {readStdin}),
     });
   }
   if (
@@ -585,6 +604,7 @@ export async function runCli(
       io,
       jsonRequested,
       options.signal,
+      options.stdin,
     );
     io.stdout(jsonRequested ? serializeJson(result.value) : humanize(result.value));
     return result.exitCode;

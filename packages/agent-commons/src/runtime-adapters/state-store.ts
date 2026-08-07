@@ -157,6 +157,7 @@ export interface RuntimeHookStateStore {
   saveSessionIdentity(input: SaveRuntimeSessionIdentityInput): RuntimeSessionReservation;
   sessionLifecycleState(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
   assertSessionActive(input: RuntimeSessionKey): void;
+  resumeSession(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
   beginSessionCleanup(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
   completeSessionCleanup(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
   saveSessionLease(input: SaveRuntimeSessionLeaseInput): RuntimeSessionLeaseRecord;
@@ -249,7 +250,11 @@ function sessionFromRow(row: RuntimeSessionRow, created: boolean): RuntimeSessio
 }
 
 function digestEnvelope(envelope: RuntimeHookEnvelope): string {
-  return createHash("sha256").update(canonicalJson(envelope)).digest("hex");
+  // Native hooks do not provide a stable delivery timestamp. Observation time
+  // is diagnostic metadata, not part of an invocation's semantic identity.
+  return createHash("sha256")
+    .update(canonicalJson({...envelope, occurred_at: "1970-01-01T00:00:00Z"}))
+    .digest("hex");
 }
 
 function persistedResult(row: RuntimeInvocationRow): RuntimeHookResult {
@@ -363,12 +368,20 @@ export function openRuntimeHookStateStore(
           code: "runtime_hook_state_invalid",
         });
       }
-      const existing = database
+      const sessions = database
         .prepare(
           `SELECT * FROM runtime_sessions
-           WHERE runtime = ? AND session_id = ? AND workspace = ?`,
+           WHERE runtime = ? AND session_id = ?`,
         )
-        .get(input.runtime, sessionId, workspace) as RuntimeSessionRow | undefined;
+        .all(input.runtime, sessionId) as RuntimeSessionRow[];
+      if (sessions.some((session) => session.workspace !== workspace)) {
+        throw new CommonsError("runtime session workspace changed after Agent reservation", {
+          code: "runtime_session_workspace_changed",
+          details: {runtime: input.runtime, session_id: sessionId, workspace},
+          remediation: "Start a new Agent session in the new workspace.",
+        });
+      }
+      const existing = sessions[0];
       if (existing) {
         if (
           existing.mode !== input.mode
@@ -545,6 +558,51 @@ export function openRuntimeHookStateStore(
           session.workspace,
         );
       return "cleaning";
+    },
+  );
+
+  const resumeSessionTransaction = database.transaction(
+    (input: RuntimeSessionKey): RuntimeSessionLifecycleState => {
+      const session = sessionRow(input);
+      if (session.lifecycle_state === "active") return "active";
+      if (session.lifecycle_state === "cleaning") {
+        throw new CommonsError("runtime session cleanup is still in progress", {
+          code: "runtime_session_cleanup_in_progress",
+          details: {
+            runtime: session.runtime,
+            session_id: session.session_id,
+            workspace: session.workspace,
+          },
+          remediation: "Retry the resume after terminal cleanup completes.",
+        });
+      }
+      const persisted = database
+        .prepare(
+          `SELECT COUNT(*) FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ?`,
+        )
+        .pluck()
+        .get(session.runtime, session.session_id, session.workspace) as number;
+      if (persisted !== 0) {
+        throw new CommonsError("closed runtime session still has persisted ownership", {
+          code: "runtime_session_resume_unsafe",
+          details: {persisted_lease_count: persisted},
+          remediation: "Reconcile the session's fenced leases before resuming it.",
+        });
+      }
+      database
+        .prepare(
+          `UPDATE runtime_sessions SET lifecycle_state = 'active', updated_at = ?
+           WHERE runtime = ? AND session_id = ? AND workspace = ?
+             AND lifecycle_state = 'closed'`,
+        )
+        .run(
+          utcTimestamp(now),
+          session.runtime,
+          session.session_id,
+          session.workspace,
+        );
+      return "active";
     },
   );
 
@@ -743,6 +801,28 @@ export function openRuntimeHookStateStore(
           code: "invalid_clock",
         });
       }
+      if (envelope.event === "session_resume") {
+        const sessions = database
+          .prepare(
+            `SELECT * FROM runtime_sessions
+             WHERE runtime = ? AND session_id = ?`,
+          )
+          .all(envelope.runtime, envelope.session_id) as RuntimeSessionRow[];
+        if (sessions.length === 1 && sessions[0]?.lifecycle_state === "cleaning") {
+          const cleanupClaimExpiresAt = database
+            .prepare(
+              `SELECT MAX(claim_expires_at) FROM runtime_hook_invocations
+               WHERE runtime = ? AND session_id = ?
+                 AND event IN ('task_complete', 'task_cancel', 'runtime_crash', 'session_end')
+                 AND state = 'processing' AND claim_expires_at > ?`,
+            )
+            .pluck()
+            .get(envelope.runtime, envelope.session_id, seconds) as number | null;
+          if (cleanupClaimExpiresAt !== null) {
+            return {kind: "in_progress", claim_expires_at: cleanupClaimExpiresAt};
+          }
+        }
+      }
       const existing = database
         .prepare("SELECT * FROM runtime_hook_invocations WHERE invocation_id = ?")
         .get(envelope.invocation_id) as RuntimeInvocationRow | undefined;
@@ -754,7 +834,37 @@ export function openRuntimeHookStateStore(
           });
         }
         if (existing.state === "completed") {
-          return {kind: "replay", result: persistedResult(existing)};
+          const completedResult = persistedResult(existing);
+          const requiresFreshDecision = (
+            (
+              envelope.event === "session_resume"
+              && envelope.runtime === "codex"
+            )
+            || (
+              envelope.event === "session_start"
+              && (envelope.trigger === "clear" || envelope.trigger === "compact")
+            )
+            || (envelope.event === "tool_before" && completedResult.decision === "neutral")
+          );
+          if (!requiresFreshDecision) {
+            return {kind: "replay", result: completedResult};
+          }
+          const claimId = nonEmpty(makeClaimId(), "claim_id");
+          const claimExpiresAt = seconds + claimTtlSeconds;
+          database
+            .prepare(
+              `UPDATE runtime_hook_invocations
+               SET state = 'processing', claim_id = ?, claim_expires_at = ?,
+                   result_json = NULL, updated_at = ?
+               WHERE invocation_id = ? AND state = 'completed'`,
+            )
+            .run(claimId, claimExpiresAt, utcTimestamp(now), envelope.invocation_id);
+          return {
+            kind: "claimed",
+            claim_id: claimId,
+            claim_expires_at: claimExpiresAt,
+            reclaimed: true,
+          };
         }
         if (
           existing.claim_expires_at !== null
@@ -901,6 +1011,11 @@ export function openRuntimeHookStateStore(
     sessionLifecycleState: (input) => sessionRow(input).lifecycle_state,
     assertSessionActive: (input) => {
       activeSession(input);
+    },
+    resumeSession: (input) => {
+      const result = resumeSessionTransaction.immediate(input);
+      protectDatabaseFiles();
+      return result;
     },
     beginSessionCleanup: (input) => {
       const result = beginSessionCleanupTransaction.immediate(input);

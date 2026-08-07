@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, and shared lifecycle cleanup are complete; native Codex, Claude Code, and Cline adapters remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex adapter are complete; Claude Code, Cline, passive wake, and cross-runtime gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1035,8 +1035,8 @@ retryability while user input is missing, registers or resumes one stable
 local/remote Agent, heartbeats it, reconciles a bounded inbox window, inspects
 active leases, and reports identity without injecting message bodies. Real
 loopback Relay tests cover handle-conflict suggestions and prove later hooks do
-not append duplicate registration audits. Guarded side effects, cleanup,
-native configuration, and real-runtime verification remain.
+not append duplicate registration audits. At the M8.2 boundary, guarded side
+effects, cleanup, native configuration, and real-runtime verification remained.
 M8.3 now classifies structured workspace writes, Git mutations, guarded
 Commons wrappers, and browser-profile control into deterministic canonical
 resources. It keeps recognized reads outside the lease path, rejects paths
@@ -1058,6 +1058,23 @@ an acquire interrupted before local persistence is rolled back exactly. Cleanup
 remains retryable after partial failures and does not fabricate task completion
 or summary messages. Real local SQLite and loopback Relay tests cover the
 complete path.
+M8.5 now installs one opt-in Codex hook set at user or project scope without
+overwriting unrelated configuration. The adapter maps the current native
+lifecycle surface into the shared protocol, drops prompt/transcript/model/tool
+response content, and emits only neutral context or native pre-tool denial.
+Private state binds one Codex session to one Workspace and Agent identity,
+reruns indistinguishable resume/clear/compact desired-state preflight, refuses
+ambiguous revival of a closed Codex session, and revalidates every cached
+neutral pre-tool result against current session and fencing state. The
+installer deliberately omits advisory `SessionEnd`: its three-second budget
+and missing causal delivery ID cannot safely authorize destructive cleanup.
+`Stop` remains idle, while heartbeat staleness, lease TTL, and explicit
+Skill-owned cleanup preserve the safe fallback until supervised cleanup
+intents land. Unit, production-CLI, exact-tarball, and isolated real Codex
+process tests cover installation, trust-required configuration, startup,
+prompt, guarded mutation, stop, repeated resume, fencing revalidation, and
+marker-scoped uninstall. Older Codex builds and automatic shutdown are not
+covered by the current capability claim.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1071,6 +1088,7 @@ complete path.
   keep meaningful Commons task completion and summaries Skill-owned. Complete.
 - **M8.5:** Add Codex canonical Skill path and opt-in lifecycle hooks without
   overwriting unrelated configuration; exercise startup/resume/compact.
+  Complete.
 - **M8.6:** Add Claude Code Skill and opt-in hook/plugin integration without
   overwriting unrelated settings; exercise startup/resume and pre-tool denial.
 - **M8.7:** Add Cline Skill, unique always-on rule, diagnostics, and plugin or

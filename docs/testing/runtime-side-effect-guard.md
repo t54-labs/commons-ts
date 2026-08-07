@@ -51,4 +51,6 @@ enrolled workspace, and missing guard configuration fail closed.
 M8.4 now owns task/session completion, cancellation, crash cleanup, final inbox
 reconciliation, fenced release of persisted grants, and the offline transition.
 See `runtime-lifecycle-cleanup.md`. Native runtime configuration and wake
-behavior remain M8.5-M8.10 work.
+behavior for Claude Code, Cline, passive wake, and cross-runtime recovery remain
+M8.6-M8.10 work. The Codex native boundary is covered separately in
+`runtime-codex-hooks.md`.

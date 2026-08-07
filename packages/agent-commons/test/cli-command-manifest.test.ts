@@ -18,9 +18,9 @@ describe("frozen Python CLI command manifest", () => {
 
     const canonicalPaths = commandManifest.rows.map((row) => row.path.join(" "));
     expect(new Set(canonicalPaths).size).toBe(canonicalPaths.length);
-    expect([...new Set(commandManifest.rows.map((row) => row.path[0]))]).toEqual([
-      ...topLevelCommands,
-    ]);
+    expect([...new Set(commandManifest.rows.map((row) => row.path[0]))]).toEqual(
+      topLevelCommands.filter((command) => command !== "runtime"),
+    );
     expect(
       commandManifest.rows.find((row) => row.path.join(" ") === "remote msg get"),
     ).toMatchObject({aliases: ["read"]});
@@ -157,16 +157,20 @@ describe("frozen Python CLI command manifest", () => {
     ]);
   });
 
-  it("records the ADR-approved durable subscription leaves separately", () => {
+  it("records ADR-approved TypeScript-only leaves separately", () => {
     expect(typeScriptCommandManifest).toMatchObject({
       schemaVersion: 1,
-      decision: "ADR 0020",
+      decision: "ADR 0020 and ADR 0026",
     });
     expect(typeScriptCommandManifest.rows.map((row) => row.path.join(" "))).toEqual([
       "remote subscribe add",
       "remote subscribe list",
       "remote subscribe remove",
       "remote subscribe status",
+      "runtime install",
+      "runtime status",
+      "runtime uninstall",
+      "runtime hook",
     ]);
     for (const row of typeScriptCommandManifest.rows) {
       expect(row.arguments[0]).toMatchObject({

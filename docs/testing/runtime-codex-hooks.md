@@ -1,0 +1,149 @@
+# Codex Lifecycle Hook Boundary
+
+Commons provides an opt-in Codex lifecycle adapter in addition to the shared
+Skill. The Skill tells the model how to coordinate. The adapter runs bounded,
+deterministic Commons preflight, fencing checks, and idle transitions at native
+Codex hook boundaries. Installing the Skill alone does not enable lifecycle
+hooks, and the Codex installer does not claim automatic shutdown cleanup.
+
+When a native hook succeeds, it injects a bounded identity block containing
+the stable Agent ID and, for Relay scopes, the handle/contact code. The
+canonical Skill adopts that identity and must not register a second Agent.
+Without a native block, the Skill retains its manual preflight fallback.
+
+## Install and inspect
+
+Install the hook at exactly one scope:
+
+```bash
+commons runtime install --target codex --scope user --json
+commons runtime status --target codex --scope user --json
+commons doctor --json
+```
+
+For repository-owned configuration, run the same command with `--scope
+project --project-dir <path>`. Codex requires the project to be trusted before
+project hooks run. Do not install the Commons hook at both user and project
+scope: Codex runs both matching handlers concurrently, and `doctor` reports
+that duplicate configuration.
+
+`doctor` can verify only that the owned definition is present and current. It
+cannot prove that Codex trusted it, left it enabled, or executed it; the report
+uses `configured_unverified` and directs the user to review `/hooks` in Codex.
+
+The installer merges `hooks.json` structurally, removes only handlers carrying
+the `commons-runtime-codex-v1` marker, preserves unrelated hooks and unknown
+top-level fields, rejects unsafe symlink destinations, and replaces the file
+atomically. Re-running the installer upgrades the owned handlers in place.
+Before removing the npm package, run `commons runtime uninstall --target codex
+--scope user`; it removes only marker-owned handlers and preserves unrelated
+configuration.
+
+Commons writers are serialized by an exclusive marker lock and reject a
+destination digest change immediately before the atomic rename. A
+non-cooperating local editor can still race the final check-to-rename syscall
+window because POSIX does not expose a portable content-conditional rename.
+Run installation while hook configuration is otherwise quiescent and inspect
+the resulting diff. M8.9 and M10 own the wider concurrent-editor, stale-lock,
+and hostile local-filesystem matrix.
+
+## Native event mapping
+
+| Codex event | Commons event | Behavior |
+| --- | --- | --- |
+| `SessionStart(startup)` | `session_start` | Stable identity, heartbeat, inbox and lease snapshot |
+| `SessionStart(resume)` | `session_resume` | Refreshes the same active identity; a closed session is rejected |
+| `SessionStart(clear/compact)` | `session_start` | Runs a fresh desired-state preflight |
+| `UserPromptSubmit` | `prompt_submit` | Refreshes bounded coordination context |
+| `PreToolUse` | `tool_before` | Maps side effects, acquires or validates fenced leases, denies on uncertainty |
+| `PostToolUse` | `tool_after` | Refreshes state without persisting tool output |
+| `PreCompact` / `PostCompact` | compaction boundaries | Refreshes state around compaction |
+| `Stop` | `turn_stop` | Marks the Agent idle but keeps task/session leases |
+
+Commons never emits an `allow` decision. A successful `PreToolUse` result is
+neutral and Codex still applies its own permission policy. A malformed,
+unmapped, conflicting, or unavailable protected operation returns Codex's
+native `deny` output.
+
+## Privacy boundary
+
+The adapter ignores prompt text, assistant messages, transcript content,
+transcript paths, model names, permission metadata, tool responses, and
+environment snapshots. It retains only stable lifecycle identifiers, the
+canonical working directory, and a small allowlist of tool fields needed for
+resource mapping. Native input is capped at 1 MiB and model-visible context is
+bounded.
+
+## Advisory session end boundary
+
+The installer intentionally does not add a Codex `SessionEnd` handler. Codex
+documents that event as advisory, limits it to three seconds, and does not
+provide a causal delivery ID. A delayed event from an older connection is
+indistinguishable from the current lifecycle and therefore cannot safely
+release every lease owned by the stable Agent identity.
+
+`Stop` marks the Agent idle without releasing ownership. Presence becomes
+inactive through heartbeat staleness, and leases remain protected by TTL or
+explicit Skill-owned completion/release. A durable, supervised cleanup intent
+that can be cancelled by newer activity belongs to M8.8-M8.10; Commons does not
+pretend immediate native shutdown cleanup exists before that gate.
+
+The adapter still validates a directly supplied `SessionEnd` payload for
+compatibility, but a valid one is a no-op and malformed input exits non-zero.
+
+## Replay and revalidation
+
+Runtime state is stored in private WAL-backed SQLite under
+`~/.commons/state/runtime-hooks.db`. One Codex session ID is bound to one
+Commons Workspace and one stable Agent identity. Moving the same native
+session to another Workspace is rejected; start a new Codex session instead.
+
+Turn and tool events use deterministic native identifiers. Codex does not
+provide a unique delivery ID for repeated resume, clear, or compact session
+events, so those boundaries rerun desired-state preflight. A delayed duplicate
+may add bounded Relay load but cannot release ownership or acknowledge
+messages. A Codex session explicitly closed by a future supervised cleanup is
+not reactivated from an ambiguous resume; the user must start a new session.
+
+A completed denied `PreToolUse` result may replay because it remains
+conservative. A completed neutral result never acts as cached permission:
+Commons reruns active-session checks, resource mapping, and exact fencing lease
+validation before Codex may continue. Revalidation does not require a prior
+session row, so a protected call first observed while the Workspace was
+disabled cannot bypass registration and fencing after later enrollment.
+
+## Verification performed
+
+The automated boundary includes:
+
+- recorded native payload tests for all mapped events and redaction rules;
+- structural merge, upgrade, unrelated-hook preservation, symlink rejection,
+  user/project scope, and status tests;
+- production CLI tests covering startup, guarded file mutation, exact fenced
+  revalidation including a changed epoch, disabled-to-enrolled replay, idle,
+  repeated resume, explicit release, and refusal to revive a closed Codex
+  session;
+- exact npm tarball installation, hook installation, native stdin execution,
+  Doctor inspection, and retained user configuration after package uninstall;
+  and
+- a real interactive Codex `0.147.0-alpha.1.2` process using isolated
+  `CODEX_HOME`, `COMMONS_HOME`, and project state. The installed seven-event
+  hook set exercised startup, prompt, fenced file mutation, post-tool, stop,
+  and resume. Both turns reused one Agent and one epoch-1 lease, stopped at
+  idle, and persisted no `session_end` invocation. That isolated automation
+  used `--dangerously-bypass-hook-trust`; M8.9 still owns the real trust,
+  disablement, definition-change, and re-trust matrix.
+
+The older local Codex `0.135.0` build exercised startup and duplicate-scope
+behavior. Commons claims only the current tested non-terminal Codex hook
+surface, not universal behavior for older clients or automatic shutdown.
+
+## What this does not prove
+
+- A hook does not wake a stopped Codex process. Passive wake belongs to M8.8.
+- Local hook receipt is not durable remote message delivery; the inbox and
+  supervised subscriber remain authoritative.
+- Native lifecycle integration does not prove model compliance with the
+  Skill's higher-level planning and handoff rules.
+- Production cutover remains blocked by the later cross-runtime, hardening,
+  packaging, and release gates.

@@ -53,9 +53,14 @@ The completed vertical slices currently include:
 - persisted remote subscription targets with supervised `commonsd` workers,
   exact event journals, reconciliation snapshots, legacy-daemon replacement,
   and Relay restart, machine suspend/resume, and daemon restart recovery.
+- an opt-in native Codex lifecycle adapter that preserves unrelated hooks,
+  binds one stable Agent identity to each session, performs fail-closed
+  pre-tool fencing, refreshes repeated resume/compact events, keeps `Stop`
+  non-destructive, and has been exercised through a real current Codex process.
 
-Automatic host lifecycle adapters, Console completion, the remaining
-operational-hardening signals, and production cutover gates remain open.
+Claude Code and Cline lifecycle adapters, passive wake, Console completion,
+the remaining operational-hardening signals, and production cutover gates
+remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
@@ -68,6 +73,7 @@ operational-hardening signals, and production cutover gates remain open.
 - [Relay operational observability](docs/testing/relay-operational-observability.md)
 - [Runtime side-effect guard](docs/testing/runtime-side-effect-guard.md)
 - [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
+- [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)
 
 ## Non-negotiable outcomes
 

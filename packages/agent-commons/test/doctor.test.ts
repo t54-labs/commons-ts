@@ -194,7 +194,7 @@ describe("Commons doctor", () => {
         identity_hint: true,
         identity_status: "available",
         identity_source: "COMMONS_AGENT_RUNTIME",
-        status: "not_implemented",
+        status: "available",
       },
     });
   });
@@ -218,12 +218,44 @@ describe("Commons doctor", () => {
       configured: false,
       identity_hint: false,
       identity_status: "invalid",
-      status: "not_implemented",
+      status: "available",
     });
     expect(report.warnings).toContain(
       "COMMONS_AGENT_RUNTIME is not a supported adapter identity; automatic registration will use custom",
     );
     expect(JSON.stringify(report)).not.toContain("private-unknown-runtime");
+  });
+
+  it("reports an installed Codex lifecycle adapter separately from the Skill", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const userHome = join(root, "user-home");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {COMMONS_HOME: join(root, "commons-home"), HOME: userHome, PATH: ""},
+      workspace,
+    );
+
+    expect((await invoke(
+      "runtime", "install", "--target", "codex", "--scope", "user", "--json",
+    )).exitCode).toBe(0);
+    const report = parseReport((await invoke("doctor", "--json")).stdout);
+
+    expect(report.runtime_adapters.codex).toMatchObject({
+      configured: true,
+      installed: true,
+      status: "available",
+      enforcement: "configured-lifecycle-hooks",
+      execution_status: "configured_unverified",
+      trust_status: "required_unverified",
+      hook_scope: "user",
+      hook_path: join(userHome, ".codex", "hooks.json"),
+      up_to_date: true,
+      requires_trust: true,
+    });
+    expect(report.warnings).toContain(
+      `Commons Codex hooks are configured at ${join(userHome, ".codex", "hooks.json")}, but Codex trust, enablement, and execution are not verifiable from hooks.json; review /hooks in Codex`,
+    );
   });
 
   it("validates scope before --fix writes or migrates state", async () => {

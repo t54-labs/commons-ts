@@ -179,6 +179,241 @@ describe("runtime-hook state store", () => {
     store.close();
   });
 
+  it("reactivates a fully cleaned shared runtime session but never interrupts cleanup", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const key = {
+      runtime: "cline" as const,
+      session_id: "session_resume",
+      workspace: "/workspace/example",
+    };
+    const reservation = store.reserveSession({
+      ...key,
+      mode: "remote",
+      remote: "default",
+      project: "commons-team",
+      user_slug: "sergio",
+      handle: "sergio-codex-example-resume",
+    });
+
+    expect(store.beginSessionCleanup(key)).toBe("cleaning");
+    expect(() => store.resumeSession(key)).toThrowError(/cleanup is still in progress/u);
+    expect(store.completeSessionCleanup(key)).toBe("closed");
+    expect(store.resumeSession(key)).toBe("active");
+    expect(store.reserveSession({
+      ...key,
+      mode: "remote",
+      remote: "default",
+      project: "commons-team",
+      user_slug: "sergio",
+      handle: "sergio-codex-example-resume",
+    })).toMatchObject({
+      agent_id: reservation.agent_id,
+      lifecycle_state: "active",
+      created: false,
+    });
+    store.close();
+  });
+
+  it("reruns Codex resume preflight without rearming an indistinguishable end", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let nextClaim = 0;
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+      makeClaimId: () => `claim_${String(++nextClaim)}`,
+      nowSeconds: () => 100,
+    });
+    const key = {
+      runtime: "codex" as const,
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    };
+    store.reserveSession({
+      ...key,
+      mode: "remote",
+      remote: "default",
+      project: "commons-team",
+      user_slug: "sergio",
+      handle: "sergio-codex-example-1234",
+    });
+    const ended = {
+      ...envelope("codex:session_123:end"),
+      event: "session_end" as const,
+      native_event: "SessionEnd",
+      trigger: "other" as const,
+    };
+    const resumed = {
+      ...envelope("codex:session_123:resume"),
+      event: "session_resume" as const,
+      trigger: "resume" as const,
+    };
+
+    const firstResume = store.beginInvocation(resumed);
+    if (firstResume.kind !== "claimed") throw new Error("expected resume claim");
+    store.completeInvocation(
+      resumed.invocation_id,
+      firstResume.claim_id,
+      appliedResult(resumed.invocation_id),
+    );
+    const secondResume = store.beginInvocation(resumed);
+    expect(secondResume).toMatchObject({kind: "claimed", reclaimed: true});
+    if (secondResume.kind !== "claimed") throw new Error("expected reclaimed resume claim");
+    store.completeInvocation(
+      resumed.invocation_id,
+      secondResume.claim_id,
+      appliedResult(resumed.invocation_id),
+    );
+
+    const firstEnd = store.beginInvocation(ended);
+    if (firstEnd.kind !== "claimed") throw new Error("expected end claim");
+    store.completeInvocation(
+      ended.invocation_id,
+      firstEnd.claim_id,
+      appliedResult(ended.invocation_id),
+    );
+    expect(store.beginInvocation(ended)).toMatchObject({kind: "replay"});
+
+    store.beginSessionCleanup(key);
+    store.completeSessionCleanup(key);
+    expect(store.beginInvocation(resumed)).toMatchObject({kind: "claimed", reclaimed: true});
+    expect(store.beginInvocation(ended)).toMatchObject({kind: "replay"});
+    store.close();
+  });
+
+  it("does not recover cleanup while its terminal invocation still has a live claim", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let seconds = 100;
+    let nextClaim = 0;
+    const store = openRuntimeHookStateStore({
+      paths,
+      claimTtlSeconds: 5,
+      makeClaimId: () => `claim_${String(++nextClaim)}`,
+      nowSeconds: () => seconds,
+    });
+    const key = {
+      runtime: "codex" as const,
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    };
+    store.reserveSession({
+      ...key,
+      mode: "local",
+      remote: null,
+      project: null,
+      user_slug: "sergio",
+      handle: "sergio-codex-example-1234",
+    });
+    const ended = {
+      ...envelope("codex:session_123:end-live"),
+      event: "session_end" as const,
+      native_event: "SessionEnd",
+      trigger: "other" as const,
+    };
+    const resumed = {
+      ...envelope("codex:session_123:resume-after-timeout"),
+      event: "session_resume" as const,
+      trigger: "resume" as const,
+    };
+    expect(store.beginInvocation(ended)).toMatchObject({kind: "claimed"});
+    expect(store.beginSessionCleanup(key)).toBe("cleaning");
+    expect(store.beginInvocation(resumed)).toEqual({kind: "in_progress", claim_expires_at: 105});
+
+    seconds = 106;
+    expect(store.beginInvocation(resumed)).toMatchObject({kind: "claimed"});
+    store.close();
+  });
+
+  it("reruns indistinguishable compact starts while replaying ordinary startup retries", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let nextClaim = 0;
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeClaimId: () => `claim_${String(++nextClaim)}`,
+      nowSeconds: () => 100,
+    });
+    store.reserveSession({
+      runtime: "codex",
+      session_id: "session_123",
+      workspace: "/workspace/example",
+      mode: "local",
+      remote: null,
+      project: null,
+      user_slug: "sergio",
+      handle: "sergio-codex-example-1234",
+    });
+    const startup = envelope("codex:session_123:startup");
+    const startupClaim = store.beginInvocation(startup);
+    if (startupClaim.kind !== "claimed") throw new Error("expected startup claim");
+    store.completeInvocation(
+      startup.invocation_id,
+      startupClaim.claim_id,
+      appliedResult(startup.invocation_id),
+    );
+    expect(store.beginInvocation(startup)).toMatchObject({kind: "replay"});
+
+    const compact = {...startup, invocation_id: "codex:session_123:compact", trigger: "compact" as const};
+    const compactClaim = store.beginInvocation(compact);
+    if (compactClaim.kind !== "claimed") throw new Error("expected compact claim");
+    store.completeInvocation(
+      compact.invocation_id,
+      compactClaim.claim_id,
+      appliedResult(compact.invocation_id),
+    );
+    expect(store.beginInvocation(compact)).toMatchObject({kind: "claimed", reclaimed: true});
+    store.close();
+  });
+
+  it("reclaims neutral guarded and compact results even before a session is reserved", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let nextClaim = 0;
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeClaimId: () => `claim_${String(++nextClaim)}`,
+      nowSeconds: () => 100,
+    });
+    const tool: RuntimeHookEnvelope = {
+      protocol_version: 1,
+      runtime: "codex",
+      event: "tool_before",
+      invocation_id: "codex:session_123:tool-before-disabled",
+      session_id: "session_123",
+      native_event: "PreToolUse",
+      occurred_at: "2026-08-07T16:00:00Z",
+      workspace: {cwd: "/workspace/example", roots: ["/workspace/example"]},
+      turn_id: "turn_1",
+      tool: {name: "Bash", call_id: "tool_1", input: {command: "git push origin main"}},
+    };
+    const toolClaim = store.beginInvocation(tool);
+    if (toolClaim.kind !== "claimed") throw new Error("expected tool claim");
+    store.completeInvocation(
+      tool.invocation_id,
+      toolClaim.claim_id,
+      appliedResult(tool.invocation_id),
+    );
+    const reclaimedTool = store.beginInvocation(tool);
+    expect(reclaimedTool).toMatchObject({kind: "claimed", reclaimed: true});
+    if (reclaimedTool.kind !== "claimed") throw new Error("expected reclaimed tool claim");
+    store.abandonInvocation(tool.invocation_id, reclaimedTool.claim_id);
+
+    const compact: RuntimeHookEnvelope = {
+      ...envelope("codex:session_123:compact-disabled"),
+      trigger: "compact",
+    };
+    const compactClaim = store.beginInvocation(compact);
+    if (compactClaim.kind !== "claimed") throw new Error("expected compact claim");
+    store.completeInvocation(
+      compact.invocation_id,
+      compactClaim.claim_id,
+      appliedResult(compact.invocation_id),
+    );
+    expect(store.beginInvocation(compact)).toMatchObject({kind: "claimed", reclaimed: true});
+    store.close();
+  });
+
   it("reserves one stable Agent identity across crash and reopen", () => {
     const home = temporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});
@@ -323,6 +558,25 @@ describe("runtime-hook state store", () => {
     store.close();
   });
 
+  it("treats observation time as non-semantic during native hook replay", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeClaimId: () => "claim_time",
+    });
+    const firstEnvelope = envelope("codex:session_123:stable-native-event");
+    const claim = store.beginInvocation(firstEnvelope);
+    if (claim.kind !== "claimed") throw new Error("expected invocation claim");
+    const result = appliedResult(firstEnvelope.invocation_id);
+    store.completeInvocation(firstEnvelope.invocation_id, claim.claim_id, result);
+
+    expect(store.beginInvocation({
+      ...firstEnvelope,
+      occurred_at: "2026-08-07T16:01:00Z",
+    })).toEqual({kind: "replay", result: {...result, status: "replayed"}});
+    store.close();
+  });
+
   it("renews an active invocation claim without reviving a stolen claim", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     let seconds = 100;
@@ -399,6 +653,8 @@ describe("runtime-hook state store", () => {
       .toThrowError(/scope changed/u);
     expect(() => store.reserveSession({...input, user_slug: "someone-else"}))
       .toThrowError(/human owner changed/u);
+    expect(() => store.reserveSession({...input, workspace: "/workspace/other"}))
+      .toThrowError(/workspace changed/u);
     store.close();
   });
 });
