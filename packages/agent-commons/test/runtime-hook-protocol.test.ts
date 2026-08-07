@@ -113,6 +113,12 @@ describe("canonical runtime-hook protocol", () => {
 
     expect(RuntimeHookResultValidator.Check(neutral)).toBe(true);
     expect(RuntimeHookResultValidator.Check(denied)).toBe(true);
+    expect(
+      RuntimeHookResultValidator.Check({
+        ...neutral,
+        identity: {agent_id: "agent_123", handle: null, contact_code: null},
+      }),
+    ).toBe(true);
     expect(RuntimeHookResultValidator.Check({...neutral, decision: "allow"})).toBe(false);
     expect(parseRuntimeHookResult(neutral)).toEqual(neutral);
     expect(parseRuntimeHookResult(denied)).toEqual(denied);

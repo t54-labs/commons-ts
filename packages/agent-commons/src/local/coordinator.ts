@@ -68,6 +68,7 @@ export interface CreateLocalCoordinatorOptions {
 }
 
 export interface RegisterLocalAgentInput {
+  agentId?: string;
   runtime?: string;
   workspace?: string;
   name?: string;
@@ -514,7 +515,31 @@ export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): 
       const workspace = canonicalWorkspace(input.workspace ?? system.cwd());
       const workspaceLabel = basename(workspace);
       const name = qualifyName(profile, input.name || `${runtime}-${workspaceLabel}`);
-      const agentId = system.makeId("agent");
+      const agentId = input.agentId ?? system.makeId("agent");
+      if (!/^agent_[0-9a-f]{16}$/u.test(agentId)) {
+        throw new CommonsError("invalid explicit local Agent id", {
+          code: "invalid_agent_id",
+          details: {field: "agent_id"},
+        });
+      }
+      const existing = input.agentId ? options.store.findAgent(agentId) : null;
+      if (existing) {
+        if (existing.runtime !== runtime || existing.workspace !== workspace) {
+          throw new CommonsError("local Agent id is already reserved for another runtime session", {
+            code: "runtime_session_identity_conflict",
+            details: {agent_id: agentId},
+          });
+        }
+        return {
+          agent_id: existing.agent_id,
+          task_id: existing.task_id,
+          runtime: existing.runtime,
+          workspace: existing.workspace,
+          name: existing.name ?? name,
+          user_name: profile.name,
+          user_slug: profile.slug,
+        };
+      }
       const taskId = input.task ? system.makeId("task") : null;
       const registeredAt = utcTimestamp(system.now);
       const agent: LocalAgentRecord = {

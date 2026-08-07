@@ -1029,8 +1029,13 @@ the closed, TypeBox-validated protocol in `src/runtime-adapters`, with the
 event, privacy, idempotency, permission, and wake boundaries recorded in ADR
 0026. Its private SQLite state now reserves stable session identities before
 registration and provides content-bound invocation replay, concurrent claims,
-and crash reclamation. Shared preflight, guarded side effects, cleanup, native
-configuration, and real-runtime verification remain.
+and crash reclamation. M8.2 shared preflight now resolves scope, preserves
+retryability while user input is missing, registers or resumes one stable
+local/remote Agent, heartbeats it, reconciles a bounded inbox window, inspects
+active leases, and reports identity without injecting message bodies. Real
+loopback Relay tests cover handle-conflict suggestions and prove later hooks do
+not append duplicate registration audits. Guarded side effects, cleanup,
+native configuration, and real-runtime verification remain.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and

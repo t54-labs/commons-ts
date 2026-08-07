@@ -136,7 +136,11 @@ new run.
   behavior, bounded model-visible output, and absence of an `allow` decision.
 - M8.2a adds private replay persistence, stable session identity reservation,
   concurrent claims, crash reclamation, and content-conflict tests.
-- M8.2b-M8.4 will add the shared handler and lifecycle behavior tests.
+- M8.2b adds the shared preflight handler plus real local and Relay tests for
+  scope, human identity, stable registration, heartbeat, inbox completeness,
+  active leases, registration conflict recovery, replay, and retry after
+  failure. Message bodies are not injected automatically.
+- M8.3-M8.4 will add guarded-side-effect and cleanup behavior tests.
 - M8.5-M8.10 will differential-test native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

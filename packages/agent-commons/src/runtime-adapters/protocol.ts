@@ -95,8 +95,8 @@ export const RuntimeHookEnvelopeSchema = Type.Object(
 const RuntimeHookIdentitySchema = Type.Object(
   {
     agent_id: IdentifierSchema,
-    handle: Type.String({minLength: 1, maxLength: 128}),
-    contact_code: Type.String({minLength: 1, maxLength: 32}),
+    handle: Type.Union([Type.String({minLength: 1, maxLength: 128}), Type.Null()]),
+    contact_code: Type.Union([Type.String({minLength: 1, maxLength: 32}), Type.Null()]),
   },
   {additionalProperties: false},
 );
