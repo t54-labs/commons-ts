@@ -138,7 +138,7 @@ function invokeJson(
       COMMONS_DAEMON_PORT: String(daemonPort),
       COMMONS_RELAY_TOKEN: token,
       COMMONS_SUBSCRIBER_REFRESH_MS: "25",
-      COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS: "500",
+      COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS: "60000",
     },
     timeout: 10_000,
   });

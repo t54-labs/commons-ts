@@ -7,13 +7,12 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {spawnSync} from "node:child_process";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath, pathToFileURL} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
 import {runCli, type CliIo} from "../src/cli/index.js";
 import {createCommonsPaths} from "../src/config/index.js";
@@ -622,7 +621,12 @@ describe("Commons doctor", () => {
       chmodSync(legacy, 0o755);
       const compiledCli = join(packageRoot, "dist", "cli", "commons.js");
       const npmCli = join(npmBin, "commons");
-      symlinkSync(compiledCli, npmCli);
+      writeFileSync(
+        npmCli,
+        `#!/usr/bin/env node\nimport(${JSON.stringify(pathToFileURL(compiledCli).href)}).catch((error) => { console.error(error); process.exitCode = 1; });\n`,
+        "utf8",
+      );
+      chmodSync(npmCli, 0o755);
 
       const result = spawnSync(
         process.execPath,
