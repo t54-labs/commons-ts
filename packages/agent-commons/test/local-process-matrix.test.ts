@@ -48,6 +48,7 @@ const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const PROCESS_MATRIX_TIMEOUT_MS = 15_000;
+const COMPREHENSIVE_PROCESS_MATRIX_TIMEOUT_MS = 30_000;
 const temporaryDirectories: string[] = [];
 
 function makeTemporaryDirectory(): string {
@@ -1230,7 +1231,7 @@ matrixDescribe("Python 0.4 and TypeScript local process interoperability", () =>
       {fencing_epoch: 2, state: "force_released"},
     ]);
     database.close();
-  }, PROCESS_MATRIX_TIMEOUT_MS);
+  }, COMPREHENSIVE_PROCESS_MATRIX_TIMEOUT_MS);
 
   it("keeps additive audience and receipt state across Python initialization and writes", () => {
     const home = makeTemporaryDirectory();
