@@ -29,6 +29,12 @@ export type {
   CreateRuntimePreflightGatewayOptions,
   RuntimePreflightLocalSession,
 } from "./coordination-gateway.js";
+export {mapRuntimeToolResources} from "./resource-mapping.js";
+export type {
+  RuntimeProtectedResource,
+  RuntimeResourceMapping,
+  RuntimeResourceMappingContext,
+} from "./resource-mapping.js";
 export type {
   OpenRuntimeHookStateStoreOptions,
   ReserveRuntimeSessionInput,

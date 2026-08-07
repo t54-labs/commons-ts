@@ -140,7 +140,13 @@ new run.
   scope, human identity, stable registration, heartbeat, inbox completeness,
   active leases, registration conflict recovery, replay, and retry after
   failure. Message bodies are not injected automatically.
-- M8.3-M8.4 will add guarded-side-effect and cleanup behavior tests.
+- M8.3a maps structured workspace writes, Git mutations, explicit Commons
+  wrappers, and browser control to canonical resources. Unit tests prove
+  deterministic ordering, workspace containment, read-only bypass, delegated
+  wrapper handling, and fail-closed treatment of ambiguous or unmapped side
+  effects. Mapping never authorizes the host tool call.
+- M8.3b-M8.4 will add fenced acquisition, conflict, rollback, renewal, and
+  cleanup behavior tests.
 - M8.5-M8.10 will differential-test native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

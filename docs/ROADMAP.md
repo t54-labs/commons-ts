@@ -1036,6 +1036,13 @@ active leases, and reports identity without injecting message bodies. Real
 loopback Relay tests cover handle-conflict suggestions and prove later hooks do
 not append duplicate registration audits. Guarded side effects, cleanup,
 native configuration, and real-runtime verification remain.
+M8.3a now classifies structured workspace writes, Git mutations, guarded
+Commons wrappers, and browser-profile control into deterministic canonical
+resources. It keeps recognized reads outside the lease path, rejects paths
+outside the enrolled workspace, and fails closed for compound or external
+side effects that cannot be mapped safely. This classifier does not acquire a
+lease or authorize a tool call; M8.3b still owns fenced acquisition, conflict
+reporting, renewal, and rollback of partial acquisition.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1043,7 +1050,8 @@ native configuration, and real-runtime verification remain.
 - **M8.2:** Implement shared preflight: resolve scope, verify user, register,
   heartbeat, reconcile inbox, inspect leases, and report identity.
 - **M8.3:** Implement shared pre-side-effect guard with resource mapping, lease
-  check/acquisition, policy result, and fail-closed response.
+  check/acquisition, policy result, and fail-closed response. M8.3a resource
+  mapping is complete; M8.3b fenced lease enforcement remains.
 - **M8.4:** Implement shared completion/cancellation cleanup, task/status report,
   final inbox reconciliation, lease release, and offline transition.
 - **M8.5:** Add Codex canonical Skill path and opt-in lifecycle hooks without
