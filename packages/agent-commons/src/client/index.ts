@@ -15,3 +15,12 @@ export type {
   ReconciliationReason,
   RunEventSubscriberOptions,
 } from "./event-subscriber.js";
+export {
+  createRemoteReconciliationService,
+  runRemoteSubscription,
+} from "./remote-reconciliation.js";
+export type {
+  RemoteReconciliationService,
+  RemoteReconciliationServiceOptions,
+  RunRemoteSubscriptionOptions,
+} from "./remote-reconciliation.js";

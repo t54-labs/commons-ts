@@ -1,0 +1,356 @@
+import Database from "better-sqlite3";
+import {chmodSync, existsSync} from "node:fs";
+import type {CommonsPaths} from "../config/index.js";
+import {ensureBaseDirectories} from "../config/index.js";
+import {isPermissionError} from "../config/filesystem.js";
+import type {RelayEvent} from "../contracts/index.js";
+import {CommonsError, RelayEventValidator} from "../contracts/index.js";
+import {canonicalJson} from "../core/index.js";
+
+const REMOTE_SUBSCRIPTION_SCHEMA_VERSION = 1;
+
+const REMOTE_SUBSCRIPTION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS subscription_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS subscription_events (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  event_type TEXT NOT NULL,
+  actor_agent_id TEXT,
+  actor_handle TEXT,
+  actor_runtime TEXT,
+  resource_id TEXT,
+  payload TEXT NOT NULL,
+  event_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_subscription_events_received
+  ON subscription_events(remote_name, project_id, subscriber_id, received_at, event_id);
+
+CREATE TABLE IF NOT EXISTS subscription_snapshots (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reconciled_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
+`;
+
+export interface RemoteSubscriptionScope {
+  remote: string;
+  project: string;
+  subscriber: string;
+}
+
+export interface RemoteSubscriptionEventRecord extends RemoteSubscriptionScope {
+  event: RelayEvent;
+  received_at: string;
+}
+
+export interface RemoteSubscriptionSnapshot extends RemoteSubscriptionScope {
+  agent_id: string;
+  event_id: number;
+  reason: "startup" | "reconnect" | "event";
+  state: Record<string, unknown>;
+  reconciled_at: string;
+}
+
+export interface RecordRemoteSubscriptionEventResult {
+  inserted: boolean;
+  event_id: number;
+}
+
+export interface RemoteSubscriptionStore {
+  readonly path: string;
+  recordEvent(record: RemoteSubscriptionEventRecord): RecordRemoteSubscriptionEventResult;
+  saveSnapshot(snapshot: RemoteSubscriptionSnapshot): void;
+  getSnapshot(scope: RemoteSubscriptionScope): RemoteSubscriptionSnapshot | null;
+  listEvents(scope: RemoteSubscriptionScope, afterEventId?: number): RemoteSubscriptionEventRecord[];
+  close(): void;
+}
+
+interface EventRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
+  event_id: number;
+  event_type: string;
+  actor_agent_id: string | null;
+  actor_handle: string | null;
+  actor_runtime: string | null;
+  resource_id: string | null;
+  payload: string;
+  event_json: string;
+  created_at: string;
+  received_at: string;
+}
+
+interface SnapshotRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
+  agent_id: string;
+  event_id: number;
+  reason: "startup" | "reconnect" | "event";
+  state: string;
+  reconciled_at: string;
+}
+
+function requireScope(scope: RemoteSubscriptionScope): void {
+  for (const [field, value] of [
+    ["remote", scope.remote],
+    ["project", scope.project],
+    ["subscriber", scope.subscriber],
+  ] as const) {
+    if (!value.trim()) {
+      throw new CommonsError(`remote subscription ${field} is required`, {
+        code: "remote_subscription_scope_required",
+      });
+    }
+  }
+}
+
+function requireEventId(eventId: number, allowZero: boolean): void {
+  if (!Number.isSafeInteger(eventId) || eventId < (allowZero ? 0 : 1)) {
+    throw new CommonsError("remote subscription event id is invalid", {
+      code: "invalid_event_cursor",
+      details: {event_id: eventId},
+    });
+  }
+}
+
+function setPrivateMode(path: string): void {
+  try {
+    chmodSync(path, 0o600);
+  } catch (error: unknown) {
+    if (!isPermissionError(error)) throw error;
+  }
+}
+
+function parseObject(value: string, label: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch (error: unknown) {
+    throw new CommonsError(`invalid ${label} JSON in remote subscription state`, {
+      code: "invalid_remote_subscription_state",
+      cause: error,
+    });
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new CommonsError(`invalid ${label} JSON in remote subscription state`, {
+      code: "invalid_remote_subscription_state",
+    });
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function eventFromRow(row: EventRow): RemoteSubscriptionEventRecord {
+  const event = parseObject(row.event_json, "event");
+  if (!RelayEventValidator.Check(event)) {
+    throw new CommonsError("invalid event JSON in remote subscription state", {
+      code: "invalid_remote_subscription_state",
+    });
+  }
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    event: event as RelayEvent,
+    received_at: row.received_at,
+  };
+}
+
+function snapshotFromRow(row: SnapshotRow): RemoteSubscriptionSnapshot {
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    agent_id: row.agent_id,
+    event_id: row.event_id,
+    reason: row.reason,
+    state: parseObject(row.state, "snapshot"),
+    reconciled_at: row.reconciled_at,
+  };
+}
+
+export function openRemoteSubscriptionStore(options: {
+  paths: CommonsPaths;
+}): RemoteSubscriptionStore {
+  ensureBaseDirectories(options.paths);
+  const path = options.paths.remoteSubscriptionDatabase;
+  const database = new Database(path, {timeout: 30_000});
+  try {
+    database.pragma("journal_mode = WAL");
+    database.pragma("busy_timeout = 5000");
+    database.exec(REMOTE_SUBSCRIPTION_SCHEMA);
+    const version = database
+      .prepare("SELECT value FROM subscription_meta WHERE key = 'schema_version'")
+      .pluck()
+      .get();
+    if (version === undefined) {
+      database
+        .prepare("INSERT INTO subscription_meta(key, value) VALUES('schema_version', ?)")
+        .run(String(REMOTE_SUBSCRIPTION_SCHEMA_VERSION));
+    } else if (Number(version) !== REMOTE_SUBSCRIPTION_SCHEMA_VERSION) {
+      throw new CommonsError(`unsupported remote subscription schema version: ${String(version)}`, {
+        code: "unsupported_schema_version",
+        details: {path, expected: REMOTE_SUBSCRIPTION_SCHEMA_VERSION, actual: version},
+      });
+    }
+    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
+      if (existsSync(privatePath)) setPrivateMode(privatePath);
+    }
+  } catch (error: unknown) {
+    database.close();
+    throw error;
+  }
+
+  const recordEventTransaction = database.transaction(
+    (record: RemoteSubscriptionEventRecord): RecordRemoteSubscriptionEventResult => {
+      requireScope(record);
+      requireEventId(record.event.event_id, false);
+      if (!RelayEventValidator.Check(record.event)) {
+        throw new CommonsError("remote subscription event is invalid", {
+          code: "invalid_relay_event",
+        });
+      }
+      if (record.event.project_id !== record.project) {
+        throw new CommonsError("Relay event Project does not match the subscription", {
+          code: "remote_subscription_project_mismatch",
+          details: {expected_project: record.project, event_project: record.event.project_id},
+        });
+      }
+      const payload = canonicalJson(record.event.payload);
+      const eventJson = canonicalJson(record.event);
+      const existing = database
+        .prepare(
+          `SELECT * FROM subscription_events
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND event_id = ?`,
+        )
+        .get(record.remote, record.project, record.subscriber, record.event.event_id) as
+        | EventRow
+        | undefined;
+      if (existing) {
+        if (existing.event_json !== eventJson) {
+          throw new CommonsError("Relay event id was replayed with different content", {
+            code: "remote_event_conflict",
+            details: {
+              remote: record.remote,
+              project: record.project,
+              subscriber: record.subscriber,
+              event_id: record.event.event_id,
+            },
+          });
+        }
+        return {inserted: false, event_id: record.event.event_id};
+      }
+      database
+        .prepare(
+          `INSERT INTO subscription_events(
+             remote_name, project_id, subscriber_id, event_id, event_type,
+             actor_agent_id, actor_handle, actor_runtime, resource_id, payload, event_json,
+             created_at, received_at
+           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          record.remote,
+          record.project,
+          record.subscriber,
+          record.event.event_id,
+          record.event.event_type,
+          record.event.actor_agent_id,
+          record.event.actor_handle ?? null,
+          record.event.actor_runtime ?? null,
+          record.event.resource_id,
+          payload,
+          eventJson,
+          record.event.created_at,
+          record.received_at,
+        );
+      return {inserted: true, event_id: record.event.event_id};
+    },
+  );
+
+  const saveSnapshotTransaction = database.transaction((snapshot: RemoteSubscriptionSnapshot) => {
+    requireScope(snapshot);
+    if (!snapshot.agent_id.trim()) {
+      throw new CommonsError("remote subscription Agent id is required", {
+        code: "remote_subscription_agent_required",
+      });
+    }
+    requireEventId(snapshot.event_id, true);
+    const existing = database
+      .prepare(
+        `SELECT event_id FROM subscription_snapshots
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+      )
+      .pluck()
+      .get(snapshot.remote, snapshot.project, snapshot.subscriber);
+    const persistedEventId =
+      existing === undefined ? snapshot.event_id : Math.max(Number(existing), snapshot.event_id);
+    database
+      .prepare(
+        `INSERT INTO subscription_snapshots(
+           remote_name, project_id, subscriber_id, agent_id, event_id, reason, state, reconciled_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+           agent_id = excluded.agent_id,
+           event_id = excluded.event_id,
+           reason = excluded.reason,
+           state = excluded.state,
+           reconciled_at = excluded.reconciled_at`,
+      )
+      .run(
+        snapshot.remote,
+        snapshot.project,
+        snapshot.subscriber,
+        snapshot.agent_id,
+        persistedEventId,
+        snapshot.reason,
+        canonicalJson(snapshot.state),
+        snapshot.reconciled_at,
+      );
+  });
+
+  return {
+    path,
+    recordEvent: (record) => recordEventTransaction(record),
+    saveSnapshot: (snapshot) => saveSnapshotTransaction(snapshot),
+    getSnapshot: (scope) => {
+      requireScope(scope);
+      const row = database
+        .prepare(
+          `SELECT * FROM subscription_snapshots
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(scope.remote, scope.project, scope.subscriber) as SnapshotRow | undefined;
+      return row ? snapshotFromRow(row) : null;
+    },
+    listEvents: (scope, afterEventId = 0) => {
+      requireScope(scope);
+      requireEventId(afterEventId, true);
+      const rows = database
+        .prepare(
+          `SELECT * FROM subscription_events
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND event_id > ?
+           ORDER BY event_id ASC`,
+        )
+        .all(scope.remote, scope.project, scope.subscriber, afterEventId) as EventRow[];
+      return rows.map(eventFromRow);
+    },
+    close: () => database.close(),
+  };
+}

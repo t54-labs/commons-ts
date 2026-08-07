@@ -1,0 +1,111 @@
+import {existsSync, mkdtempSync, rmSync, statSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach, describe, expect, it} from "vitest";
+import {createCommonsPaths} from "../src/config/index.js";
+import {CommonsError} from "../src/contracts/index.js";
+import {openRemoteSubscriptionStore} from "../src/storage/index.js";
+
+const directories: string[] = [];
+
+function fixture() {
+  const directory = mkdtempSync(join(tmpdir(), "commons-remote-subscription-store-"));
+  directories.push(directory);
+  const paths = createCommonsPaths({COMMONS_HOME: directory});
+  const store = openRemoteSubscriptionStore({paths});
+  const scope = {remote: "default", project: "platform", subscriber: "agent_reader"};
+  const event = {
+    event_id: 7,
+    project_id: "platform",
+    event_type: "message.sent",
+    actor_agent_id: "agent_writer",
+    actor_handle: "sergio-writer",
+    actor_runtime: "codex",
+    resource_id: "msg_7",
+    payload: {message_id: "msg_7", body: "ready"},
+    created_at: "2026-08-07T09:30:00Z",
+  } as const;
+  return {paths, store, scope, event};
+}
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, {recursive: true, force: true});
+});
+
+describe("remote subscription store", () => {
+  it("persists idempotent events and monotonic reconciliation snapshots privately", () => {
+    const {paths, store, scope, event} = fixture();
+    try {
+      expect(
+        store.recordEvent({...scope, event, received_at: "2026-08-07T09:30:01Z"}),
+      ).toEqual({inserted: true, event_id: 7});
+      expect(
+        store.recordEvent({...scope, event, received_at: "2026-08-07T09:30:02Z"}),
+      ).toEqual({inserted: false, event_id: 7});
+      expect(store.listEvents(scope)).toEqual([
+        {...scope, event, received_at: "2026-08-07T09:30:01Z"},
+      ]);
+
+      store.saveSnapshot({
+        ...scope,
+        agent_id: "agent_reader",
+        event_id: 7,
+        reason: "event",
+        state: {inbox: {messages: [{message_id: "msg_7"}]}},
+        reconciled_at: "2026-08-07T09:30:03Z",
+      });
+      expect(store.getSnapshot(scope)).toEqual({
+        ...scope,
+        agent_id: "agent_reader",
+        event_id: 7,
+        reason: "event",
+        state: {inbox: {messages: [{message_id: "msg_7"}]}},
+        reconciled_at: "2026-08-07T09:30:03Z",
+      });
+      expect(statSync(paths.remoteSubscriptionDatabase).mode & 0o777).toBe(0o600);
+      for (const suffix of ["-wal", "-shm"]) {
+        const sidecar = `${paths.remoteSubscriptionDatabase}${suffix}`;
+        if (existsSync(sidecar)) expect(statSync(sidecar).mode & 0o777).toBe(0o600);
+      }
+
+      store.saveSnapshot({
+        ...scope,
+        agent_id: "agent_reader",
+        event_id: 6,
+        reason: "reconnect",
+        state: {recovered_after_cursor_loss: true},
+        reconciled_at: "2026-08-07T09:30:04Z",
+      });
+      expect(store.getSnapshot(scope)).toEqual(expect.objectContaining({
+        event_id: 7,
+        reason: "reconnect",
+        state: {recovered_after_cursor_loss: true},
+      }));
+    } finally {
+      store.close();
+    }
+  });
+
+  it("rejects cross-Project and conflicting event replays", () => {
+    const {store, scope, event} = fixture();
+    try {
+      expect(() =>
+        store.recordEvent({
+          ...scope,
+          event: {...event, project_id: "other"},
+          received_at: "2026-08-07T09:30:01Z",
+        }),
+      ).toThrowError(expect.objectContaining({code: "remote_subscription_project_mismatch"}));
+      store.recordEvent({...scope, event, received_at: "2026-08-07T09:30:01Z"});
+      expect(() =>
+        store.recordEvent({
+          ...scope,
+          event: {...event, payload: {message_id: "msg_7", body: "changed"}},
+          received_at: "2026-08-07T09:30:02Z",
+        }),
+      ).toThrowError(expect.objectContaining<Partial<CommonsError>>({code: "remote_event_conflict"}));
+    } finally {
+      store.close();
+    }
+  });
+});

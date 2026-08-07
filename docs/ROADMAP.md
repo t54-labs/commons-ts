@@ -976,6 +976,18 @@ implied by guarded-operation reconciliation.
 **Exit gate:** mixed clients pass all protocol tests, subscriptions recover
 without message loss, and the Relay is ready for shadow operation.
 
+**Implementation status (2026-08-07): in progress.** M7.3's durable application
+boundary is implemented behind the existing SSE subscriber. Exact Relay events
+are journaled idempotently in a private, Project-scoped SQLite database before
+the transport cursor advances. Startup, reconnect, and event reconciliation
+persist explicit Agent inbox, task, active-lease, discovery, and status
+snapshots; bounded inbox and task windows report incompleteness instead of
+silently truncating. Transport retry, cursor locking, duplicate suppression,
+and real Relay restart replay remain covered by the existing subscriber suite.
+M7.4 is still open: the subscription must be wired into an independently
+supervised process and prove daemon restart plus machine suspend/resume recovery
+against real Relay and SQLite processes.
+
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 
 **Objective:** make coordination deterministic at lifecycle and side-effect

@@ -17,6 +17,7 @@ export interface CommonsPaths {
   config: string;
   localDatabase: string;
   relayDatabase: string;
+  remoteSubscriptionDatabase: string;
   remotes: string;
   eventCursors: string;
   user: string;
@@ -45,6 +46,7 @@ export function createCommonsPaths(environment: CommonsEnvironment = process.env
     config: join(home, "config.toml"),
     localDatabase: join(state, "commons.db"),
     relayDatabase: expandHome(environment["COMMONS_RELAY_DB"] ?? join(relay, "relay.db")),
+    remoteSubscriptionDatabase: join(state, "remote-subscriptions.db"),
     remotes: join(home, "remotes.json"),
     eventCursors: join(state, "event-cursors.json"),
     user: join(home, "user.json"),
