@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, and fenced pre-side-effect guard are complete; completion cleanup and native Codex, Claude Code, and Cline adapters remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, and shared lifecycle cleanup are complete; native Codex, Claude Code, and Cline adapters remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1046,7 +1046,18 @@ persisted ownership, recovers crash-orphaned grants, renews near-expiry leases,
 acquires sorted resources, reports conflicts, and rolls back partial acquisition
 with exact fencing epochs. Real local SQLite and loopback Relay tests cover
 conflict and rollback paths. A successful guard remains neutral and never
-authorizes the host tool call. Completion cleanup remains M8.4 work.
+authorizes the host tool call. M8.4 now keeps turn-level `Stop` events idle
+without releasing task or session ownership. Completion, cancellation, crash,
+and session-end events perform a final bounded inbox reconciliation, compare
+persisted leases with the authoritative active set, release exact matching
+ownership with fencing epochs, recover same-Agent grants missing from local
+state, reconcile already-inactive records, and report the Agent offline only
+after a second authoritative ownership check. Private schema v3 serializes
+active pre-tool hooks against `active -> cleaning -> closed` session cleanup;
+an acquire interrupted before local persistence is rolled back exactly. Cleanup
+remains retryable after partial failures and does not fabricate task completion
+or summary messages. Real local SQLite and loopback Relay tests cover the
+complete path.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1055,8 +1066,9 @@ authorizes the host tool call. Completion cleanup remains M8.4 work.
   heartbeat, reconcile inbox, inspect leases, and report identity.
 - **M8.3:** Implement shared pre-side-effect guard with resource mapping, lease
   check/acquisition, policy result, and fail-closed response. Complete.
-- **M8.4:** Implement shared completion/cancellation cleanup, task/status report,
-  final inbox reconciliation, lease release, and offline transition.
+- **M8.4:** Implement shared completion/cancellation cleanup, bounded lifecycle
+  status, final inbox reconciliation, lease release, and offline transition;
+  keep meaningful Commons task completion and summaries Skill-owned. Complete.
 - **M8.5:** Add Codex canonical Skill path and opt-in lifecycle hooks without
   overwriting unrelated configuration; exercise startup/resume/compact.
 - **M8.6:** Add Claude Code Skill and opt-in hook/plugin integration without

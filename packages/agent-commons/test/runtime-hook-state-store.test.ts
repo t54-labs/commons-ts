@@ -61,7 +61,7 @@ describe("runtime-hook state store", () => {
       paths,
       makeAgentId: () => "agent_0123456789abcdef",
     });
-    expect(store.schemaVersion()).toBe(2);
+    expect(store.schemaVersion()).toBe(3);
     const reservation = store.reserveSession({
       runtime: "codex",
       session_id: "session_legacy",
@@ -81,6 +81,101 @@ describe("runtime-hook state store", () => {
       fencing_epoch: 1,
       expires_at: 1_786_124_000,
     })).toMatchObject({lease_id: "lease_legacy", fencing_epoch: 1});
+    store.close();
+  });
+
+  it("migrates version 2 sessions into an active lifecycle state", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    mkdirSync(dirname(paths.runtimeHookDatabase), {recursive: true});
+    const legacy = new Database(paths.runtimeHookDatabase);
+    legacy.exec(`
+      CREATE TABLE runtime_hook_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', '2');
+      CREATE TABLE runtime_sessions (
+        runtime TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        workspace TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        remote_name TEXT,
+        project_id TEXT,
+        user_slug TEXT NOT NULL,
+        agent_id TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        contact_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(runtime, session_id, workspace)
+      );
+      INSERT INTO runtime_sessions(
+        runtime, session_id, workspace, mode, remote_name, project_id,
+        user_slug, agent_id, handle, contact_code, created_at, updated_at
+      ) VALUES(
+        'codex', 'session_v2', '/workspace/example', 'remote', 'default',
+        'commons-team', 'sergio', 'agent_0123456789abcdef',
+        'sergio-codex-example-v2', 'A7K2Q9',
+        '2026-08-07T16:00:00Z', '2026-08-07T16:00:00Z'
+      );
+    `);
+    legacy.close();
+
+    const store = openRuntimeHookStateStore({paths});
+    expect(store.schemaVersion()).toBe(3);
+    const key = {
+      runtime: "codex" as const,
+      session_id: "session_v2",
+      workspace: "/workspace/example",
+    };
+    expect(store.sessionLifecycleState(key)).toBe("active");
+    expect(store.beginSessionCleanup(key)).toBe("cleaning");
+    expect(store.sessionLifecycleState(key)).toBe("cleaning");
+    expect(() => store.saveSessionLease({
+      ...key,
+      resource_id: "path:commons-team/example/src/index.ts",
+      lease_id: "lease_after_cleanup",
+      mode: "write",
+      holder_agent_id: "agent_0123456789abcdef",
+      fencing_epoch: 1,
+      expires_at: 1_786_124_000,
+    })).toThrowError(/not active/u);
+    store.completeSessionCleanup(key);
+    expect(store.sessionLifecycleState(key)).toBe("closed");
+    store.close();
+  });
+
+  it("does not start cleanup while a live pre-tool invocation is processing", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+      makeClaimId: () => "claim_tool",
+      nowSeconds: () => 100,
+    });
+    const key = {
+      runtime: "codex" as const,
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    };
+    store.reserveSession({
+      ...key,
+      mode: "remote",
+      remote: "default",
+      project: "commons-team",
+      user_slug: "sergio",
+      handle: "sergio-codex-example-1234",
+    });
+    const tool = {
+      ...envelope("codex:session_123:tool_123:before"),
+      event: "tool_before" as const,
+      native_event: "PreToolUse",
+      tool: {name: "Write", call_id: "tool_123", input: {file_path: "src/index.ts"}},
+    };
+    const claim = store.beginInvocation(tool);
+    if (claim.kind !== "claimed") throw new Error("expected tool invocation claim");
+
+    expect(() => store.beginSessionCleanup(key)).toThrowError(/operation is still running/u);
+    expect(store.sessionLifecycleState(key)).toBe("active");
+    store.abandonInvocation(tool.invocation_id, claim.claim_id);
+    expect(store.beginSessionCleanup(key)).toBe("cleaning");
     store.close();
   });
 

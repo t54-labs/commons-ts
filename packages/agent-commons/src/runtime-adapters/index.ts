@@ -30,6 +30,25 @@ export type {
   CreateRuntimePreflightGatewayOptions,
   RuntimePreflightLocalSession,
 } from "./coordination-gateway.js";
+export {createRuntimeLifecycleService} from "./lifecycle.js";
+export type {
+  CreateRuntimeLifecycleServiceOptions,
+  RuntimeFinalInboxSnapshot,
+  RuntimeLifecycleGateway,
+  RuntimeLifecycleGatewayInput,
+  RuntimeLifecycleGatewaySession,
+  RuntimeLifecycleInput,
+  RuntimeLifecycleLeaseGrant,
+  RuntimeLifecycleLeaseMode,
+  RuntimeLifecycleOwnedLeaseGrant,
+  RuntimeLifecycleOutcome,
+  RuntimeLifecycleService,
+} from "./lifecycle.js";
+export {createRuntimeLifecycleGateway} from "./lifecycle-gateway.js";
+export type {
+  CreateRuntimeLifecycleGatewayOptions,
+  RuntimeLifecycleLocalSession,
+} from "./lifecycle-gateway.js";
 export {createRuntimeSideEffectGateway} from "./side-effect-gateway.js";
 export type {
   CreateRuntimeSideEffectGatewayOptions,
@@ -62,6 +81,7 @@ export type {
   RuntimeSessionKey,
   RuntimeSessionLeaseRecord,
   RuntimeSessionLeaseMode,
+  RuntimeSessionLifecycleState,
   RuntimeSessionMode,
   RuntimeSessionReservation,
   SaveRuntimeSessionLeaseInput,

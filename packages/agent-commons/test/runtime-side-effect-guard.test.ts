@@ -501,6 +501,39 @@ describe("shared runtime side-effect guard", () => {
     state.close();
   });
 
+  it("rolls back an exact grant when cleanup starts before the grant is persisted", async () => {
+    const state = openRuntimeHookStateStore({
+      paths: createCommonsPaths({COMMONS_HOME: temporaryHome()}),
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const reservation = reserve(state);
+    const acquired = {
+      lease_id: "lease_interrupted",
+      resource_id: "path:commons-team/example/src/index.ts",
+      mode: "write" as const,
+      holder_agent_id: reservation.agent_id,
+      fencing_epoch: 16,
+      expires_at: 1_000,
+    };
+    const session = gatewaySession({
+      acquire: vi.fn(async () => {
+        state.beginSessionCleanup(reservation);
+        return acquired;
+      }),
+    });
+    const {guard} = guardOptions(state, session);
+
+    await expect(guard.guard({
+      envelope: toolEnvelope("Write", {file_path: "src/index.ts", content: "x"}),
+      scope: remoteScope(),
+      reservation,
+    })).rejects.toMatchObject({code: "runtime_session_not_active"});
+    expect(session.release).toHaveBeenCalledWith(acquired);
+    expect(state.listSessionLeases(reservation)).toEqual([]);
+    expect(state.sessionLifecycleState(reservation)).toBe("cleaning");
+    state.close();
+  });
+
   it("never opens a lease session for read-only or explicitly delegated work", async () => {
     const state = openRuntimeHookStateStore({
       paths: createCommonsPaths({COMMONS_HOME: temporaryHome()}),

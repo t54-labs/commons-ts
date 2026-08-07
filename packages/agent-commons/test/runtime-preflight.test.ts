@@ -9,11 +9,15 @@ import {
 } from "../src/config/index.js";
 import type {ResolvedScope} from "../src/config/index.js";
 import {
+  createRuntimeLifecycleService,
   createRuntimePreflightService,
   openRuntimeHookStateStore,
 } from "../src/runtime-adapters/index.js";
 import type {
   RuntimeHookEnvelope,
+  RuntimeLifecycleGatewaySession,
+  RuntimeLifecycleOutcome,
+  RuntimeLifecycleService,
   RuntimePreflightGateway,
   RuntimeSideEffectGuard,
   RuntimeSideEffectGuardOutcome,
@@ -25,6 +29,10 @@ function temporaryRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "commons-runtime-preflight-"));
   temporaryDirectories.push(root);
   return root;
+}
+
+function lifecycleOutcome(outcome: RuntimeLifecycleOutcome): RuntimeLifecycleService {
+  return {transition: vi.fn(async () => outcome)};
 }
 
 function envelope(event: RuntimeHookEnvelope["event"] = "session_start"): RuntimeHookEnvelope {
@@ -341,6 +349,177 @@ describe("shared runtime preflight", () => {
       status: "applied",
       decision: "neutral",
     });
+    state.close();
+  });
+
+  it("commits terminal cleanup once and reports the bounded final state", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 1,
+        inbox_window_complete: false,
+        active_lease_count: 2,
+      })),
+    };
+    const lifecycle = lifecycleOutcome({
+      disposition: "cleaned",
+      event: "task_complete",
+      released_count: 2,
+      reconciled_count: 0,
+      unread_count: 1,
+      inbox_window_complete: false,
+    });
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      lifecycle,
+    });
+    const event = envelope("task_complete");
+
+    const first = await service.preflight(event);
+    expect(first).toMatchObject({status: "applied", decision: "neutral", retryable: false});
+    expect(first.context).toContain("released 2 protected leases");
+    expect(first.context).toContain("1 unread message (partial window)");
+    await expect(service.preflight(event)).resolves.toMatchObject({status: "replayed"});
+    expect(lifecycle.transition).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it("keeps terminal cleanup retryable when the lifecycle adapter is unavailable", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({paths});
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {agent_id: input.reservation.agent_id, handle: null, contact_code: null},
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const event = envelope("session_end");
+    const missing = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+    });
+
+    await expect(missing.preflight(event)).resolves.toMatchObject({
+      status: "failed",
+      decision: "neutral",
+      retryable: true,
+      reason_code: "runtime_lifecycle_unavailable",
+    });
+    const repaired = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      lifecycle: lifecycleOutcome({
+        disposition: "cleaned",
+        event: "session_end",
+        released_count: 0,
+        reconciled_count: 0,
+        unread_count: 0,
+        inbox_window_complete: true,
+      }),
+    });
+    await expect(repaired.preflight(event)).resolves.toMatchObject({status: "applied"});
+    state.close();
+  });
+
+  it("serializes terminal cleanup against a concurrent pre-tool hook", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    let signalGuardEntered: () => void = () => undefined;
+    let releaseGuard: () => void = () => undefined;
+    const guardEntered = new Promise<void>((resolve) => {
+      signalGuardEntered = resolve;
+    });
+    const guardBlocked = new Promise<void>((resolve) => {
+      releaseGuard = resolve;
+    });
+    const sideEffects: RuntimeSideEffectGuard = {
+      guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => {
+        signalGuardEntered();
+        await guardBlocked;
+        return {disposition: "read_only", leases: []};
+      }),
+    };
+    const lifecycleSession: RuntimeLifecycleGatewaySession = {
+      finalInbox: vi.fn(async () => ({
+        unread_count: 0,
+        inbox_window_complete: true,
+      })),
+      listActive: vi.fn(async () => []),
+      release: vi.fn(async () => undefined),
+      idle: vi.fn(async () => undefined),
+      offline: vi.fn(async () => undefined),
+      close: vi.fn(async () => undefined),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      sideEffects,
+      lifecycle: createRuntimeLifecycleService({
+        state,
+        gateway: {open: vi.fn(async () => lifecycleSession)},
+      }),
+    });
+    const toolPromise = service.preflight(envelope("tool_before"));
+    await guardEntered;
+    await expect(service.preflight(envelope("session_end"))).resolves.toMatchObject({
+      status: "failed",
+      retryable: true,
+      reason_code: "runtime_session_operation_in_progress",
+    });
+    releaseGuard();
+    await expect(toolPromise).resolves.toMatchObject({status: "applied"});
+    await expect(service.preflight(envelope("session_end"))).resolves.toMatchObject({
+      status: "applied",
+    });
+    expect(state.sessionLifecycleState({
+      runtime: "codex",
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    })).toBe("closed");
     state.close();
   });
 

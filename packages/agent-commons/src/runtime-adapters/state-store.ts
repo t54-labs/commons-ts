@@ -15,7 +15,7 @@ import {
   type RuntimeHookResult,
 } from "./protocol.js";
 
-export const RUNTIME_HOOK_STATE_SCHEMA_VERSION = 2;
+export const RUNTIME_HOOK_STATE_SCHEMA_VERSION = 3;
 
 const RUNTIME_HOOK_STATE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runtime_hook_meta (
@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS runtime_sessions (
   agent_id TEXT NOT NULL,
   handle TEXT NOT NULL,
   contact_code TEXT,
+  lifecycle_state TEXT NOT NULL DEFAULT 'active'
+    CHECK(lifecycle_state IN ('active', 'cleaning', 'closed')),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   PRIMARY KEY(runtime, session_id, workspace)
@@ -79,6 +81,7 @@ CREATE INDEX IF NOT EXISTS idx_runtime_session_leases_session
 `;
 
 export type RuntimeSessionMode = "local" | "remote";
+export type RuntimeSessionLifecycleState = "active" | "cleaning" | "closed";
 
 export interface ReserveRuntimeSessionInput {
   runtime: CanonicalAgentRuntime;
@@ -95,6 +98,7 @@ export interface RuntimeSessionReservation extends ReserveRuntimeSessionInput {
   created: boolean;
   agent_id: string;
   contact_code: string | null;
+  lifecycle_state: RuntimeSessionLifecycleState;
   created_at: string;
   updated_at: string;
 }
@@ -151,6 +155,10 @@ export interface RuntimeHookStateStore {
   schemaVersion(): number;
   reserveSession(input: ReserveRuntimeSessionInput): RuntimeSessionReservation;
   saveSessionIdentity(input: SaveRuntimeSessionIdentityInput): RuntimeSessionReservation;
+  sessionLifecycleState(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
+  assertSessionActive(input: RuntimeSessionKey): void;
+  beginSessionCleanup(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
+  completeSessionCleanup(input: RuntimeSessionKey): RuntimeSessionLifecycleState;
   saveSessionLease(input: SaveRuntimeSessionLeaseInput): RuntimeSessionLeaseRecord;
   listSessionLeases(input: RuntimeSessionKey): RuntimeSessionLeaseRecord[];
   deleteSessionLease(input: DeleteRuntimeSessionLeaseInput): boolean;
@@ -172,6 +180,7 @@ interface RuntimeSessionRow {
   agent_id: string;
   handle: string;
   contact_code: string | null;
+  lifecycle_state: RuntimeSessionLifecycleState;
   created_at: string;
   updated_at: string;
 }
@@ -232,6 +241,7 @@ function sessionFromRow(row: RuntimeSessionRow, created: boolean): RuntimeSessio
     agent_id: row.agent_id,
     handle: row.handle,
     contact_code: row.contact_code,
+    lifecycle_state: row.lifecycle_state,
     created,
     created_at: row.created_at,
     updated_at: row.updated_at,
@@ -286,6 +296,18 @@ export function openRuntimeHookStateStore(
     }
   }
 
+  function ensureSessionLifecycleColumn(): void {
+    const columns = database
+      .prepare("PRAGMA table_info(runtime_sessions)")
+      .all() as Array<{name: string}>;
+    if (columns.some((column) => column.name === "lifecycle_state")) return;
+    database.exec(`
+      ALTER TABLE runtime_sessions
+      ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'active'
+        CHECK(lifecycle_state IN ('active', 'cleaning', 'closed'));
+    `);
+  }
+
   try {
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
@@ -299,9 +321,10 @@ export function openRuntimeHookStateStore(
       database
         .prepare("INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', ?)")
         .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
-    } else if (Number(version) === 1) {
+    } else if (Number(version) === 1 || Number(version) === 2) {
       database.transaction(() => {
         database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
+        ensureSessionLifecycleColumn();
         database
           .prepare("UPDATE runtime_hook_meta SET value = ? WHERE key = 'schema_version'")
           .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
@@ -460,9 +483,112 @@ export function openRuntimeHookStateStore(
     return row;
   }
 
+  function activeSession(input: RuntimeSessionKey): RuntimeSessionRow {
+    const session = sessionRow(input);
+    if (session.lifecycle_state !== "active") {
+      throw new CommonsError("runtime session is not active", {
+        code: "runtime_session_not_active",
+        details: {
+          runtime: session.runtime,
+          session_id: session.session_id,
+          workspace: session.workspace,
+          lifecycle_state: session.lifecycle_state,
+        },
+        remediation: "Start a new Agent session before performing more work.",
+      });
+    }
+    return session;
+  }
+
+  const beginSessionCleanupTransaction = database.transaction(
+    (input: RuntimeSessionKey): RuntimeSessionLifecycleState => {
+      const session = sessionRow(input);
+      if (session.lifecycle_state !== "active") return session.lifecycle_state;
+      const currentSeconds = nowSeconds();
+      if (!Number.isFinite(currentSeconds)) {
+        throw new CommonsError("runtime session cleanup clock is invalid", {
+          code: "invalid_clock",
+        });
+      }
+      const activeTool = database
+        .prepare(
+          `SELECT invocation_id FROM runtime_hook_invocations
+           WHERE runtime = ? AND session_id = ? AND event = 'tool_before'
+             AND state = 'processing' AND claim_expires_at > ?
+           ORDER BY created_at, invocation_id
+           LIMIT 1`,
+        )
+        .pluck()
+        .get(session.runtime, session.session_id, currentSeconds) as string | undefined;
+      if (activeTool) {
+        throw new CommonsError("a protected runtime operation is still running", {
+          code: "runtime_session_operation_in_progress",
+          details: {
+            runtime: session.runtime,
+            session_id: session.session_id,
+            workspace: session.workspace,
+            invocation_id: activeTool,
+          },
+          remediation: "Retry terminal cleanup after the pre-tool hook completes.",
+        });
+      }
+      database
+        .prepare(
+          `UPDATE runtime_sessions SET lifecycle_state = 'cleaning', updated_at = ?
+           WHERE runtime = ? AND session_id = ? AND workspace = ?
+             AND lifecycle_state = 'active'`,
+        )
+        .run(
+          utcTimestamp(now),
+          session.runtime,
+          session.session_id,
+          session.workspace,
+        );
+      return "cleaning";
+    },
+  );
+
+  const completeSessionCleanupTransaction = database.transaction(
+    (input: RuntimeSessionKey): RuntimeSessionLifecycleState => {
+      const session = sessionRow(input);
+      if (session.lifecycle_state === "closed") return "closed";
+      if (session.lifecycle_state !== "cleaning") {
+        throw new CommonsError("runtime session cleanup has not started", {
+          code: "runtime_session_cleanup_not_started",
+        });
+      }
+      const persisted = database
+        .prepare(
+          `SELECT COUNT(*) FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ?`,
+        )
+        .pluck()
+        .get(session.runtime, session.session_id, session.workspace) as number;
+      if (persisted !== 0) {
+        throw new CommonsError("runtime session cleanup still has persisted ownership", {
+          code: "runtime_cleanup_incomplete",
+          details: {persisted_lease_count: persisted},
+        });
+      }
+      database
+        .prepare(
+          `UPDATE runtime_sessions SET lifecycle_state = 'closed', updated_at = ?
+           WHERE runtime = ? AND session_id = ? AND workspace = ?
+             AND lifecycle_state = 'cleaning'`,
+        )
+        .run(
+          utcTimestamp(now),
+          session.runtime,
+          session.session_id,
+          session.workspace,
+        );
+      return "closed";
+    },
+  );
+
   const saveSessionLeaseTransaction = database.transaction(
     (input: SaveRuntimeSessionLeaseInput): RuntimeSessionLeaseRecord => {
-      const session = sessionRow(input);
+      const session = activeSession(input);
       const resourceId = canonicalResourceId(nonEmpty(input.resource_id, "resource_id"));
       const leaseId = nonEmpty(input.lease_id, "lease_id");
       const holderAgentId = nonEmpty(input.holder_agent_id, "holder_agent_id");
@@ -769,6 +895,20 @@ export function openRuntimeHookStateStore(
     },
     saveSessionIdentity: (input) => {
       const result = saveSessionIdentityTransaction.immediate(input);
+      protectDatabaseFiles();
+      return result;
+    },
+    sessionLifecycleState: (input) => sessionRow(input).lifecycle_state,
+    assertSessionActive: (input) => {
+      activeSession(input);
+    },
+    beginSessionCleanup: (input) => {
+      const result = beginSessionCleanupTransaction.immediate(input);
+      protectDatabaseFiles();
+      return result;
+    },
+    completeSessionCleanup: (input) => {
+      const result = completeSessionCleanupTransaction.immediate(input);
       protectDatabaseFiles();
       return result;
     },

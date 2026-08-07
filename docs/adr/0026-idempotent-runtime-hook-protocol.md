@@ -152,8 +152,21 @@ new run.
   successor may have recovered. Real local SQLite and loopback Relay tests
   exercise the production gateways. Missing guard configuration fails pre-tool
   work closed, and successful coordination remains a neutral host decision.
-- M8.4 will add completion, cancellation, crash, and session cleanup behavior
-  tests.
+- M8.4 treats `turn_stop` as idle without releasing task or session ownership.
+  Completion, cancellation, crash, and session-end events perform a final
+  bounded inbox read, compare persisted leases with the authoritative active
+  set, release exact matching grants with fencing epochs, recover same-Agent
+  grants missing from local state, reconcile inactive records, and repeat the
+  authoritative ownership check before going offline. Private state schema v3
+  adds an `active -> cleaning -> closed` session latch. Cleanup refuses to race
+  a live pre-tool claim, new grants cannot be persisted after cleaning starts,
+  and an acquire interrupted before persistence is rolled back with its exact
+  epoch. Independent releases continue after one fails, unresolved ownership
+  remains retryable, and final inbox failure does not strand leases. The adapter
+  reports bounded counts only; it does not acknowledge messages, fabricate a
+  completion broadcast, or treat an unverified runtime task ID as a Commons
+  task ID. Unit tests plus real local SQLite and loopback Relay tests exercise
+  the production service and gateway, including missing-local-state recovery.
 - M8.5-M8.10 will differential-test native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

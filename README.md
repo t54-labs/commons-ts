@@ -66,6 +66,8 @@ operational-hardening signals, and production cutover gates remain open.
 - [Remote subscription supervision](docs/testing/remote-subscription-supervision.md)
 - [Daemon readiness and privacy](docs/testing/daemon-readiness-privacy.md)
 - [Relay operational observability](docs/testing/relay-operational-observability.md)
+- [Runtime side-effect guard](docs/testing/runtime-side-effect-guard.md)
+- [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
 
 ## Non-negotiable outcomes
 

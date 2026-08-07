@@ -34,18 +34,21 @@ enrolled workspace, and missing guard configuration fail closed.
 
 - `runtime-resource-mapping.test.ts` covers canonical mapping and shell
   evasion cases.
-- `runtime-hook-state-store.test.ts` covers schema v1-to-v2 migration, fenced
-  persistence, crash reopen, claim renewal, and exact-epoch deletion.
+- `runtime-hook-state-store.test.ts` covers schema v1/v2-to-v3 migration,
+  fenced persistence, session cleanup state, crash reopen, claim renewal, and
+  exact-epoch deletion.
 - `runtime-side-effect-guard.test.ts` covers ordered acquisition, reuse,
-  renewal, orphan recovery, conflict rollback, and rollback failure retention.
+  renewal, orphan recovery, conflict rollback, interrupted-persistence rollback,
+  and rollback failure retention.
 - `runtime-preflight.test.ts` covers neutral success, persisted denial, replay,
   and missing-guard failure.
 - `runtime-side-effect-gateway.test.ts` runs real local SQLite and loopback
   Relay HTTP conflicts. Its local case also proves partial acquisition rollback
   through the production coordinator.
 
-## Remaining boundary
+## Adjacent boundary
 
-M8.4 owns task/session completion, cancellation, crash cleanup, final inbox
+M8.4 now owns task/session completion, cancellation, crash cleanup, final inbox
 reconciliation, fenced release of persisted grants, and the offline transition.
-Native runtime configuration and wake behavior remain M8.5-M8.10 work.
+See `runtime-lifecycle-cleanup.md`. Native runtime configuration and wake
+behavior remain M8.5-M8.10 work.

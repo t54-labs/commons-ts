@@ -18,6 +18,10 @@ import type {
   RuntimeSideEffectGuard,
   RuntimeSideEffectGuardOutcome,
 } from "./side-effect-guard.js";
+import type {
+  RuntimeLifecycleOutcome,
+  RuntimeLifecycleService,
+} from "./lifecycle.js";
 
 export type EnrolledRuntimeScope = ResolvedScope & {mode: "local" | "remote"};
 
@@ -60,6 +64,69 @@ export interface CreateRuntimePreflightServiceOptions {
   scope: Pick<ScopeManager, "resolve">;
   gateway: RuntimePreflightGateway;
   sideEffects?: RuntimeSideEffectGuard;
+  lifecycle?: RuntimeLifecycleService;
+}
+
+function lifecycleBoundary(event: RuntimeHookEnvelope["event"]): boolean {
+  return event === "turn_stop"
+    || event === "task_complete"
+    || event === "task_cancel"
+    || event === "runtime_crash"
+    || event === "session_end";
+}
+
+function terminalCleanupBoundary(event: RuntimeHookEnvelope["event"]): boolean {
+  return event === "task_complete"
+    || event === "task_cancel"
+    || event === "runtime_crash"
+    || event === "session_end";
+}
+
+function lifecycleContext(
+  event: RuntimeHookEnvelope["event"],
+  outcome: RuntimeLifecycleOutcome,
+): string | null {
+  if (outcome.disposition === "none") {
+    throw new CommonsError("runtime lifecycle returned no transition at a lifecycle boundary", {
+      code: "runtime_lifecycle_invalid_response",
+      details: {event},
+    });
+  }
+  if (outcome.disposition === "idle") {
+    if (event !== "turn_stop") {
+      throw new CommonsError("runtime lifecycle returned idle for a terminal event", {
+        code: "runtime_lifecycle_invalid_response",
+        details: {event},
+      });
+    }
+    return "Commons lifecycle: turn idle; task and session leases remain held.";
+  }
+  if (outcome.event !== event) {
+    throw new CommonsError("runtime lifecycle result does not match the hook event", {
+      code: "runtime_lifecycle_invalid_response",
+      details: {event, result_event: outcome.event},
+    });
+  }
+  for (const [field, value] of [
+    ["released_count", outcome.released_count],
+    ["reconciled_count", outcome.reconciled_count],
+    ["unread_count", outcome.unread_count],
+  ] as const) {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new CommonsError(`runtime lifecycle returned an invalid ${field}`, {
+        code: "runtime_lifecycle_invalid_response",
+        details: {field},
+      });
+    }
+  }
+  const releasedNoun = outcome.released_count === 1 ? "lease" : "leases";
+  const unreadNoun = outcome.unread_count === 1 ? "message" : "messages";
+  const inboxState = outcome.inbox_window_complete ? "complete window" : "partial window";
+  return [
+    `Commons lifecycle: ${outcome.event}; released ${String(outcome.released_count)} protected ${releasedNoun}`
+      + ` and reconciled ${String(outcome.reconciled_count)} inactive records.`,
+    `${String(outcome.unread_count)} unread ${unreadNoun} (${inboxState}). Agent is offline.`,
+  ].join("\n");
 }
 
 function guardedContext(outcome: RuntimeSideEffectGuardOutcome): string | null {
@@ -269,6 +336,9 @@ export function createRuntimePreflightService(
           user_slug: profile.slug,
           handle: sessionHandle(profile, envelope, activeScope.workspace),
         });
+        if (!terminalCleanupBoundary(envelope.event)) {
+          options.state.assertSessionActive(reservation);
+        }
         const keepClaimAlive = (): void => {
           options.state.renewInvocationClaim(envelope.invocation_id, invocation.claim_id);
         };
@@ -322,7 +392,27 @@ export function createRuntimePreflightService(
             return result;
           }
         }
+        let lifecycle: RuntimeLifecycleOutcome | null = null;
+        if (lifecycleBoundary(envelope.event)) {
+          if (!options.lifecycle) {
+            throw new CommonsError("runtime lifecycle adapter is not configured", {
+              code: "runtime_lifecycle_unavailable",
+              remediation:
+                "Install or repair the Commons runtime adapter before retrying lifecycle cleanup.",
+            });
+          }
+          lifecycle = await options.lifecycle.transition({
+            envelope,
+            scope: activeScope,
+            reservation,
+            keepClaimAlive,
+          });
+          keepClaimAlive();
+        }
         const sideEffectContext = sideEffect ? guardedContext(sideEffect) : null;
+        const transitionContext = lifecycle
+          ? lifecycleContext(envelope.event, lifecycle)
+          : null;
         const resource = sideEffect ? resultResource(sideEffect) : undefined;
         const result = parseRuntimeHookResult({
           protocol_version: 1,
@@ -330,7 +420,11 @@ export function createRuntimePreflightService(
           status: "applied",
           decision: "neutral",
           retryable: false,
-          context: [successfulContext(activeScope, snapshot), sideEffectContext]
+          context: [
+            successfulContext(activeScope, snapshot),
+            sideEffectContext,
+            transitionContext,
+          ]
             .filter((value): value is string => value !== null)
             .join("\n"),
           identity: snapshot.identity,
