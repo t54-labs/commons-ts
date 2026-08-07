@@ -5,7 +5,7 @@ import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
-import {canonicalJson, makeCommonsId, utcTimestamp} from "../core/index.js";
+import {canonicalJson, canonicalResourceId, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CanonicalAgentRuntime} from "../runtime/index.js";
 import {
   parseRuntimeHookEnvelope,
@@ -15,7 +15,7 @@ import {
   type RuntimeHookResult,
 } from "./protocol.js";
 
-export const RUNTIME_HOOK_STATE_SCHEMA_VERSION = 1;
+export const RUNTIME_HOOK_STATE_SCHEMA_VERSION = 2;
 
 const RUNTIME_HOOK_STATE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runtime_hook_meta (
@@ -57,6 +57,27 @@ CREATE INDEX IF NOT EXISTS idx_runtime_hook_invocations_session
   ON runtime_hook_invocations(runtime, session_id, updated_at);
 `;
 
+const RUNTIME_HOOK_LEASE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS runtime_session_leases (
+  runtime TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  workspace TEXT NOT NULL,
+  resource_id TEXT NOT NULL,
+  lease_id TEXT NOT NULL,
+  mode TEXT NOT NULL CHECK(mode IN ('read', 'write', 'exclusive', 'maintenance')),
+  holder_agent_id TEXT NOT NULL,
+  fencing_epoch INTEGER NOT NULL,
+  expires_at REAL NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(runtime, session_id, workspace, resource_id),
+  UNIQUE(lease_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_runtime_session_leases_session
+  ON runtime_session_leases(runtime, session_id, workspace, resource_id);
+`;
+
 export type RuntimeSessionMode = "local" | "remote";
 
 export interface ReserveRuntimeSessionInput {
@@ -87,6 +108,34 @@ export interface SaveRuntimeSessionIdentityInput {
   contact_code: string | null;
 }
 
+export interface RuntimeSessionKey {
+  runtime: CanonicalAgentRuntime;
+  session_id: string;
+  workspace: string;
+}
+
+export type RuntimeSessionLeaseMode = "write" | "exclusive" | "maintenance";
+
+export interface SaveRuntimeSessionLeaseInput extends RuntimeSessionKey {
+  resource_id: string;
+  lease_id: string;
+  mode: RuntimeSessionLeaseMode;
+  holder_agent_id: string;
+  fencing_epoch: number;
+  expires_at: number;
+}
+
+export interface DeleteRuntimeSessionLeaseInput extends RuntimeSessionKey {
+  resource_id: string;
+  lease_id: string;
+  fencing_epoch: number;
+}
+
+export interface RuntimeSessionLeaseRecord extends SaveRuntimeSessionLeaseInput {
+  created_at: string;
+  updated_at: string;
+}
+
 export type RuntimeHookInvocationBegin =
   | {
       kind: "claimed";
@@ -102,7 +151,11 @@ export interface RuntimeHookStateStore {
   schemaVersion(): number;
   reserveSession(input: ReserveRuntimeSessionInput): RuntimeSessionReservation;
   saveSessionIdentity(input: SaveRuntimeSessionIdentityInput): RuntimeSessionReservation;
+  saveSessionLease(input: SaveRuntimeSessionLeaseInput): RuntimeSessionLeaseRecord;
+  listSessionLeases(input: RuntimeSessionKey): RuntimeSessionLeaseRecord[];
+  deleteSessionLease(input: DeleteRuntimeSessionLeaseInput): boolean;
   beginInvocation(envelope: RuntimeHookEnvelope): RuntimeHookInvocationBegin;
+  renewInvocationClaim(invocationId: string, claimId: string): number;
   completeInvocation(invocationId: string, claimId: string, result: RuntimeHookResult): void;
   abandonInvocation(invocationId: string, claimId: string): void;
   close(): void;
@@ -136,6 +189,8 @@ interface RuntimeInvocationRow {
   created_at: string;
   updated_at: string;
 }
+
+type RuntimeSessionLeaseRow = RuntimeSessionLeaseRecord;
 
 export interface OpenRuntimeHookStateStoreOptions {
   paths: CommonsPaths;
@@ -240,15 +295,25 @@ export function openRuntimeHookStateStore(
       .pluck()
       .get();
     if (version === undefined) {
+      database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
       database
         .prepare("INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', ?)")
         .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
+    } else if (Number(version) === 1) {
+      database.transaction(() => {
+        database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
+        database
+          .prepare("UPDATE runtime_hook_meta SET value = ? WHERE key = 'schema_version'")
+          .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
+      }).immediate();
+      schemaVersion = RUNTIME_HOOK_STATE_SCHEMA_VERSION;
     } else if (Number(version) !== RUNTIME_HOOK_STATE_SCHEMA_VERSION) {
       throw new CommonsError(`unsupported runtime hook state schema version: ${String(version)}`, {
         code: "unsupported_schema_version",
         details: {path, expected: RUNTIME_HOOK_STATE_SCHEMA_VERSION, actual: version},
       });
     } else {
+      database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
       schemaVersion = Number(version);
     }
     protectDatabaseFiles();
@@ -377,6 +442,171 @@ export function openRuntimeHookStateStore(
     },
   );
 
+  function sessionRow(input: RuntimeSessionKey): RuntimeSessionRow {
+    const runtime = input.runtime;
+    const sessionId = nonEmpty(input.session_id, "session_id");
+    const workspace = nonEmpty(input.workspace, "workspace");
+    const row = database
+      .prepare(
+        `SELECT * FROM runtime_sessions
+         WHERE runtime = ? AND session_id = ? AND workspace = ?`,
+      )
+      .get(runtime, sessionId, workspace) as RuntimeSessionRow | undefined;
+    if (!row) {
+      throw new CommonsError("runtime session identity was not reserved", {
+        code: "runtime_session_not_reserved",
+      });
+    }
+    return row;
+  }
+
+  const saveSessionLeaseTransaction = database.transaction(
+    (input: SaveRuntimeSessionLeaseInput): RuntimeSessionLeaseRecord => {
+      const session = sessionRow(input);
+      const resourceId = canonicalResourceId(nonEmpty(input.resource_id, "resource_id"));
+      const leaseId = nonEmpty(input.lease_id, "lease_id");
+      const holderAgentId = nonEmpty(input.holder_agent_id, "holder_agent_id");
+      if (holderAgentId !== session.agent_id) {
+        throw new CommonsError("runtime session does not own this lease", {
+          code: "runtime_session_lease_owner_conflict",
+          details: {resource_id: resourceId, lease_id: leaseId},
+        });
+      }
+      if (!new Set<RuntimeSessionLeaseMode>(["write", "exclusive", "maintenance"]).has(input.mode)) {
+        throw new CommonsError("runtime session lease mode is invalid", {
+          code: "runtime_hook_state_invalid",
+          details: {field: "mode"},
+        });
+      }
+      if (!Number.isSafeInteger(input.fencing_epoch) || input.fencing_epoch < 1) {
+        throw new CommonsError("runtime session lease fencing epoch is invalid", {
+          code: "runtime_hook_state_invalid",
+          details: {field: "fencing_epoch"},
+        });
+      }
+      if (!Number.isFinite(input.expires_at)) {
+        throw new CommonsError("runtime session lease expiry is invalid", {
+          code: "runtime_hook_state_invalid",
+          details: {field: "expires_at"},
+        });
+      }
+      const existing = database
+        .prepare(
+          `SELECT * FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ? AND resource_id = ?`,
+        )
+        .get(
+          session.runtime,
+          session.session_id,
+          session.workspace,
+          resourceId,
+        ) as RuntimeSessionLeaseRow | undefined;
+      if (
+        existing
+        && (existing.lease_id !== leaseId || existing.fencing_epoch !== input.fencing_epoch)
+      ) {
+        throw new CommonsError("runtime session lease no longer matches its persisted grant", {
+          code: "runtime_session_lease_conflict",
+          details: {
+            resource_id: resourceId,
+            lease_id: existing.lease_id,
+            fencing_epoch: existing.fencing_epoch,
+          },
+        });
+      }
+      const timestamp = utcTimestamp(now);
+      if (existing) {
+        database
+          .prepare(
+            `UPDATE runtime_session_leases
+             SET mode = ?, holder_agent_id = ?, expires_at = ?, updated_at = ?
+             WHERE runtime = ? AND session_id = ? AND workspace = ? AND resource_id = ?`,
+          )
+          .run(
+            input.mode,
+            holderAgentId,
+            input.expires_at,
+            timestamp,
+            session.runtime,
+            session.session_id,
+            session.workspace,
+            resourceId,
+          );
+      } else {
+        database
+          .prepare(
+            `INSERT INTO runtime_session_leases(
+               runtime, session_id, workspace, resource_id, lease_id, mode,
+               holder_agent_id, fencing_epoch, expires_at, created_at, updated_at
+             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            session.runtime,
+            session.session_id,
+            session.workspace,
+            resourceId,
+            leaseId,
+            input.mode,
+            holderAgentId,
+            input.fencing_epoch,
+            input.expires_at,
+            timestamp,
+            timestamp,
+          );
+      }
+      return database
+        .prepare(
+          `SELECT * FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ? AND resource_id = ?`,
+        )
+        .get(
+          session.runtime,
+          session.session_id,
+          session.workspace,
+          resourceId,
+        ) as RuntimeSessionLeaseRow;
+    },
+  );
+
+  const deleteSessionLeaseTransaction = database.transaction(
+    (input: DeleteRuntimeSessionLeaseInput): boolean => {
+      const session = sessionRow(input);
+      const resourceId = canonicalResourceId(nonEmpty(input.resource_id, "resource_id"));
+      const existing = database
+        .prepare(
+          `SELECT * FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ? AND resource_id = ?`,
+        )
+        .get(
+          session.runtime,
+          session.session_id,
+          session.workspace,
+          resourceId,
+        ) as RuntimeSessionLeaseRow | undefined;
+      if (!existing) return false;
+      if (
+        existing.lease_id !== input.lease_id
+        || existing.fencing_epoch !== input.fencing_epoch
+      ) {
+        throw new CommonsError("runtime session lease no longer matches the expected grant", {
+          code: "runtime_session_lease_conflict",
+          details: {
+            resource_id: resourceId,
+            lease_id: existing.lease_id,
+            fencing_epoch: existing.fencing_epoch,
+          },
+        });
+      }
+      database
+        .prepare(
+          `DELETE FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ? AND resource_id = ?`,
+        )
+        .run(session.runtime, session.session_id, session.workspace, resourceId);
+      return true;
+    },
+  );
+
   const beginInvocationTransaction = database.transaction(
     (rawEnvelope: RuntimeHookEnvelope): RuntimeHookInvocationBegin => {
       const envelope = parseRuntimeHookEnvelope(rawEnvelope);
@@ -485,6 +715,33 @@ export function openRuntimeHookStateStore(
     },
   );
 
+  const renewInvocationClaimTransaction = database.transaction(
+    (invocationId: string, claimId: string): number => {
+      const seconds = nowSeconds();
+      if (!Number.isFinite(seconds)) {
+        throw new CommonsError("runtime hook clock returned an invalid value", {
+          code: "invalid_clock",
+        });
+      }
+      const claimExpiresAt = seconds + claimTtlSeconds;
+      const result = database
+        .prepare(
+          `UPDATE runtime_hook_invocations
+           SET claim_expires_at = ?, updated_at = ?
+           WHERE invocation_id = ? AND state = 'processing' AND claim_id = ?
+             AND claim_expires_at > ?`,
+        )
+        .run(claimExpiresAt, utcTimestamp(now), invocationId, claimId, seconds);
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime-hook claim no longer owns this invocation", {
+          code: "runtime_hook_claim_lost",
+          details: {invocation_id: invocationId},
+        });
+      }
+      return claimExpiresAt;
+    },
+  );
+
   const abandonInvocationTransaction = database.transaction(
     (invocationId: string, claimId: string): void => {
       const result = database
@@ -515,8 +772,33 @@ export function openRuntimeHookStateStore(
       protectDatabaseFiles();
       return result;
     },
+    saveSessionLease: (input) => {
+      const result = saveSessionLeaseTransaction.immediate(input);
+      protectDatabaseFiles();
+      return result;
+    },
+    listSessionLeases: (input) => {
+      const session = sessionRow(input);
+      return database
+        .prepare(
+          `SELECT * FROM runtime_session_leases
+           WHERE runtime = ? AND session_id = ? AND workspace = ?
+           ORDER BY resource_id`,
+        )
+        .all(session.runtime, session.session_id, session.workspace) as RuntimeSessionLeaseRow[];
+    },
+    deleteSessionLease: (input) => {
+      const result = deleteSessionLeaseTransaction.immediate(input);
+      protectDatabaseFiles();
+      return result;
+    },
     beginInvocation: (envelope) => {
       const result = beginInvocationTransaction.immediate(envelope);
+      protectDatabaseFiles();
+      return result;
+    },
+    renewInvocationClaim: (invocationId, claimId) => {
+      const result = renewInvocationClaimTransaction.immediate(invocationId, claimId);
       protectDatabaseFiles();
       return result;
     },

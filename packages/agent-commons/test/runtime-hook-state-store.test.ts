@@ -1,6 +1,7 @@
-import {mkdtempSync, rmSync, statSync} from "node:fs";
+import Database from "better-sqlite3";
+import {mkdtempSync, mkdirSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {dirname, join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths} from "../src/config/index.js";
 import type {RuntimeHookEnvelope, RuntimeHookResult} from "../src/runtime-adapters/index.js";
@@ -46,6 +47,43 @@ afterEach(() => {
 });
 
 describe("runtime-hook state store", () => {
+  it("migrates the private version 1 state database before accepting leases", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    mkdirSync(dirname(paths.runtimeHookDatabase), {recursive: true});
+    const legacy = new Database(paths.runtimeHookDatabase);
+    legacy.exec(`
+      CREATE TABLE runtime_hook_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', '1');
+    `);
+    legacy.close();
+
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    expect(store.schemaVersion()).toBe(2);
+    const reservation = store.reserveSession({
+      runtime: "codex",
+      session_id: "session_legacy",
+      workspace: "/workspace/example",
+      mode: "local",
+      remote: null,
+      project: null,
+      user_slug: "sergio",
+      handle: "sergio-codex-example-legacy",
+    });
+    expect(store.saveSessionLease({
+      ...reservation,
+      resource_id: "path:local/example/src/index.ts",
+      lease_id: "lease_legacy",
+      mode: "write",
+      holder_agent_id: reservation.agent_id,
+      fencing_epoch: 1,
+      expires_at: 1_786_124_000,
+    })).toMatchObject({lease_id: "lease_legacy", fencing_epoch: 1});
+    store.close();
+  });
+
   it("reserves one stable Agent identity across crash and reopen", () => {
     const home = temporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});
@@ -92,6 +130,76 @@ describe("runtime-hook state store", () => {
     reopened.close();
   });
 
+  it("persists fenced session leases across crash and removes only the expected grant", () => {
+    const home = temporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const store = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const session = {
+      runtime: "codex" as const,
+      session_id: "session_123",
+      workspace: "/workspace/example",
+    };
+    const reservation = store.reserveSession({
+      ...session,
+      mode: "remote",
+      remote: "default",
+      project: "commons-team",
+      user_slug: "sergio",
+      handle: "sergio-codex-example-1234",
+    });
+
+    expect(store.saveSessionLease({
+      ...session,
+      resource_id: "path:commons-team/example/src/index.ts",
+      lease_id: "lease_0123456789abcdef",
+      mode: "write",
+      holder_agent_id: reservation.agent_id,
+      fencing_epoch: 7,
+      expires_at: 1_786_124_000,
+    })).toMatchObject({
+      resource_id: "path:commons-team/example/src/index.ts",
+      lease_id: "lease_0123456789abcdef",
+      fencing_epoch: 7,
+    });
+    expect(() => store.saveSessionLease({
+      ...session,
+      resource_id: "path:commons-team/example/src/other.ts",
+      lease_id: "lease_ffffffffffffffff",
+      mode: "write",
+      holder_agent_id: "agent_wrong",
+      fencing_epoch: 1,
+      expires_at: 1_786_124_000,
+    })).toThrowError(/does not own/u);
+    store.close();
+
+    const reopened = openRuntimeHookStateStore({paths});
+    expect(reopened.listSessionLeases(session)).toEqual([
+      expect.objectContaining({
+        resource_id: "path:commons-team/example/src/index.ts",
+        lease_id: "lease_0123456789abcdef",
+        holder_agent_id: reservation.agent_id,
+        fencing_epoch: 7,
+      }),
+    ]);
+    expect(() => reopened.deleteSessionLease({
+      ...session,
+      resource_id: "path:commons-team/example/src/index.ts",
+      lease_id: "lease_0123456789abcdef",
+      fencing_epoch: 6,
+    })).toThrowError(/no longer matches/u);
+    reopened.deleteSessionLease({
+      ...session,
+      resource_id: "path:commons-team/example/src/index.ts",
+      lease_id: "lease_0123456789abcdef",
+      fencing_epoch: 7,
+    });
+    expect(reopened.listSessionLeases(session)).toEqual([]);
+    reopened.close();
+  });
+
   it("serializes concurrent invocations and replays the committed result", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     let nextClaim = 0;
@@ -117,6 +225,35 @@ describe("runtime-hook state store", () => {
     expect(() =>
       store.beginInvocation({...envelope(), native_event: "DifferentEvent"}),
     ).toThrowError(/different content/u);
+    store.close();
+  });
+
+  it("renews an active invocation claim without reviving a stolen claim", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let seconds = 100;
+    const store = openRuntimeHookStateStore({
+      paths,
+      claimTtlSeconds: 30,
+      makeClaimId: () => "claim_1",
+      nowSeconds: () => seconds,
+    });
+    const claimed = store.beginInvocation(envelope());
+    if (claimed.kind !== "claimed") throw new Error("expected invocation claim");
+
+    seconds = 120;
+    expect(store.renewInvocationClaim(envelope().invocation_id, claimed.claim_id)).toBe(150);
+    seconds = 131;
+    expect(store.beginInvocation(envelope())).toMatchObject({
+      kind: "in_progress",
+      claim_expires_at: 150,
+    });
+    expect(() =>
+      store.renewInvocationClaim(envelope().invocation_id, "claim_stolen"),
+    ).toThrowError(/claim no longer owns/u);
+    seconds = 151;
+    expect(() =>
+      store.renewInvocationClaim(envelope().invocation_id, claimed.claim_id),
+    ).toThrowError(/claim no longer owns/u);
     store.close();
   });
 

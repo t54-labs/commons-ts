@@ -18,6 +18,7 @@ export {
 export {createRuntimePreflightService} from "./preflight.js";
 export type {
   CreateRuntimePreflightServiceOptions,
+  EnrolledRuntimeScope,
   RuntimePreflightGateway,
   RuntimePreflightGatewayInput,
   RuntimePreflightIdentity,
@@ -29,18 +30,40 @@ export type {
   CreateRuntimePreflightGatewayOptions,
   RuntimePreflightLocalSession,
 } from "./coordination-gateway.js";
+export {createRuntimeSideEffectGateway} from "./side-effect-gateway.js";
+export type {
+  CreateRuntimeSideEffectGatewayOptions,
+  RuntimeSideEffectLocalSession,
+} from "./side-effect-gateway.js";
 export {mapRuntimeToolResources} from "./resource-mapping.js";
 export type {
   RuntimeProtectedResource,
   RuntimeResourceMapping,
   RuntimeResourceMappingContext,
 } from "./resource-mapping.js";
+export {createRuntimeSideEffectGuard} from "./side-effect-guard.js";
 export type {
+  CreateRuntimeSideEffectGuardOptions,
+  RuntimeLeaseGatewaySession,
+  RuntimeLeaseGrant,
+  RuntimeOwnedLeaseGrant,
+  RuntimeSideEffectGateway,
+  RuntimeSideEffectGatewayInput,
+  RuntimeSideEffectGuard,
+  RuntimeSideEffectGuardInput,
+  RuntimeSideEffectGuardOutcome,
+} from "./side-effect-guard.js";
+export type {
+  DeleteRuntimeSessionLeaseInput,
   OpenRuntimeHookStateStoreOptions,
   ReserveRuntimeSessionInput,
   RuntimeHookInvocationBegin,
   RuntimeHookStateStore,
+  RuntimeSessionKey,
+  RuntimeSessionLeaseRecord,
+  RuntimeSessionLeaseMode,
   RuntimeSessionMode,
   RuntimeSessionReservation,
+  SaveRuntimeSessionLeaseInput,
   SaveRuntimeSessionIdentityInput,
 } from "./state-store.js";

@@ -15,7 +15,8 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8-M13 | Not started: runtime wake adapters, Console/tool migration, hardening, release candidate, staged cutover, and Python retirement remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, and fenced pre-side-effect guard are complete; completion cleanup and native Codex, Claude Code, and Cline adapters remain |
+| M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
 
@@ -1036,13 +1037,16 @@ active leases, and reports identity without injecting message bodies. Real
 loopback Relay tests cover handle-conflict suggestions and prove later hooks do
 not append duplicate registration audits. Guarded side effects, cleanup,
 native configuration, and real-runtime verification remain.
-M8.3a now classifies structured workspace writes, Git mutations, guarded
+M8.3 now classifies structured workspace writes, Git mutations, guarded
 Commons wrappers, and browser-profile control into deterministic canonical
 resources. It keeps recognized reads outside the lease path, rejects paths
 outside the enrolled workspace, and fails closed for compound or external
-side effects that cannot be mapped safely. This classifier does not acquire a
-lease or authorize a tool call; M8.3b still owns fenced acquisition, conflict
-reporting, renewal, and rollback of partial acquisition.
+side effects that cannot be mapped safely. Its pre-side-effect guard reconciles
+persisted ownership, recovers crash-orphaned grants, renews near-expiry leases,
+acquires sorted resources, reports conflicts, and rolls back partial acquisition
+with exact fencing epochs. Real local SQLite and loopback Relay tests cover
+conflict and rollback paths. A successful guard remains neutral and never
+authorizes the host tool call. Completion cleanup remains M8.4 work.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1050,8 +1054,7 @@ reporting, renewal, and rollback of partial acquisition.
 - **M8.2:** Implement shared preflight: resolve scope, verify user, register,
   heartbeat, reconcile inbox, inspect leases, and report identity.
 - **M8.3:** Implement shared pre-side-effect guard with resource mapping, lease
-  check/acquisition, policy result, and fail-closed response. M8.3a resource
-  mapping is complete; M8.3b fenced lease enforcement remains.
+  check/acquisition, policy result, and fail-closed response. Complete.
 - **M8.4:** Implement shared completion/cancellation cleanup, task/status report,
   final inbox reconciliation, lease release, and offline transition.
 - **M8.5:** Add Codex canonical Skill path and opt-in lifecycle hooks without

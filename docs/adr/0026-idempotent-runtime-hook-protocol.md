@@ -145,8 +145,15 @@ new run.
   deterministic ordering, workspace containment, read-only bypass, delegated
   wrapper handling, and fail-closed treatment of ambiguous or unmapped side
   effects. Mapping never authorizes the host tool call.
-- M8.3b-M8.4 will add fenced acquisition, conflict, rollback, renewal, and
-  cleanup behavior tests.
+- M8.3b adds private schema-v2 lease persistence, same-holder crash recovery,
+  renewal, ordered acquisition, persisted conflict denial, and reverse rollback
+  with exact fencing epochs. Invocation claims are refreshed around external
+  operations; a process that loses its claim stops without releasing grants a
+  successor may have recovered. Real local SQLite and loopback Relay tests
+  exercise the production gateways. Missing guard configuration fails pre-tool
+  work closed, and successful coordination remains a neutral host decision.
+- M8.4 will add completion, cancellation, crash, and session cleanup behavior
+  tests.
 - M8.5-M8.10 will differential-test native adapters with recorded and real
   runtime events, including retries, restart, compaction, cancellation, crash,
   and denied side effects.

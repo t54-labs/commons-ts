@@ -14,8 +14,12 @@ import type {
   RuntimeHookStateStore,
   RuntimeSessionReservation,
 } from "./state-store.js";
+import type {
+  RuntimeSideEffectGuard,
+  RuntimeSideEffectGuardOutcome,
+} from "./side-effect-guard.js";
 
-type EnrolledRuntimeScope = ResolvedScope & {mode: "local" | "remote"};
+export type EnrolledRuntimeScope = ResolvedScope & {mode: "local" | "remote"};
 
 function enrolledScope(scope: ResolvedScope): EnrolledRuntimeScope {
   if (scope.mode !== "local" && scope.mode !== "remote") {
@@ -55,6 +59,36 @@ export interface CreateRuntimePreflightServiceOptions {
   identity: IdentityProfileStore;
   scope: Pick<ScopeManager, "resolve">;
   gateway: RuntimePreflightGateway;
+  sideEffects?: RuntimeSideEffectGuard;
+}
+
+function guardedContext(outcome: RuntimeSideEffectGuardOutcome): string | null {
+  if (outcome.disposition === "read_only") return null;
+  if (outcome.disposition === "delegated") {
+    return "Commons guard: lease ownership is delegated to the explicit guarded wrapper.";
+  }
+  if (outcome.disposition !== "guarded") return outcome.context;
+  const count = outcome.leases.length;
+  const noun = count === 1 ? "resource lease is" : "resource leases are";
+  const resources = outcome.leases
+    .slice(0, 4)
+    .map((lease) => `${lease.resource_id.slice(0, 256)} (epoch ${String(lease.fencing_epoch)})`)
+    .join(", ");
+  const remainder = count > 4 ? `, plus ${String(count - 4)} more` : "";
+  return `Commons guard: ${String(count)} protected ${noun} current: ${resources}${remainder}.`;
+}
+
+function resultResource(outcome: RuntimeSideEffectGuardOutcome) {
+  if (outcome.disposition === "deny") return outcome.resource;
+  if (outcome.disposition !== "guarded") return undefined;
+  const lease = outcome.leases[0];
+  return lease
+    ? {
+        resource_id: lease.resource_id,
+        lease_id: lease.lease_id,
+        fencing_epoch: lease.fencing_epoch,
+      }
+    : undefined;
 }
 
 export interface RuntimePreflightService {
@@ -235,12 +269,17 @@ export function createRuntimePreflightService(
           user_slug: profile.slug,
           handle: sessionHandle(profile, envelope, activeScope.workspace),
         });
+        const keepClaimAlive = (): void => {
+          options.state.renewInvocationClaim(envelope.invocation_id, invocation.claim_id);
+        };
+        keepClaimAlive();
         const snapshot = await options.gateway.preflight({
           envelope,
           scope: activeScope,
           profile,
           reservation,
         });
+        keepClaimAlive();
         validateSnapshot(reservation, snapshot);
         options.state.saveSessionIdentity({
           runtime: envelope.runtime,
@@ -250,15 +289,54 @@ export function createRuntimePreflightService(
           handle: snapshot.identity.handle ?? reservation.handle,
           contact_code: snapshot.identity.contact_code,
         });
+        let sideEffect: RuntimeSideEffectGuardOutcome | null = null;
+        if (envelope.event === "tool_before") {
+          if (!options.sideEffects) {
+            throw new CommonsError("runtime side-effect guard is not configured", {
+              code: "runtime_guard_unavailable",
+              remediation:
+                "Install or repair the Commons runtime adapter before retrying this tool call.",
+            });
+          }
+          sideEffect = await options.sideEffects.guard({
+            envelope,
+            scope: activeScope,
+            reservation,
+            keepClaimAlive,
+          });
+          keepClaimAlive();
+          if (sideEffect.disposition === "deny") {
+            const result = parseRuntimeHookResult({
+              protocol_version: 1,
+              invocation_id: envelope.invocation_id,
+              status: "blocked",
+              decision: "deny",
+              retryable: sideEffect.retryable,
+              reason_code: sideEffect.reason_code,
+              reason: sideEffect.reason,
+              context: [successfulContext(activeScope, snapshot), sideEffect.context].join("\n"),
+              identity: snapshot.identity,
+              ...(sideEffect.resource === undefined ? {} : {resource: sideEffect.resource}),
+            });
+            options.state.completeInvocation(envelope.invocation_id, invocation.claim_id, result);
+            return result;
+          }
+        }
+        const sideEffectContext = sideEffect ? guardedContext(sideEffect) : null;
+        const resource = sideEffect ? resultResource(sideEffect) : undefined;
         const result = parseRuntimeHookResult({
           protocol_version: 1,
           invocation_id: envelope.invocation_id,
           status: "applied",
           decision: "neutral",
           retryable: false,
-          context: successfulContext(activeScope, snapshot),
+          context: [successfulContext(activeScope, snapshot), sideEffectContext]
+            .filter((value): value is string => value !== null)
+            .join("\n"),
           identity: snapshot.identity,
+          ...(resource === undefined ? {} : {resource}),
         });
+        keepClaimAlive();
         options.state.completeInvocation(envelope.invocation_id, invocation.claim_id, result);
         return result;
       } catch (error: unknown) {

@@ -15,6 +15,8 @@ import {
 import type {
   RuntimeHookEnvelope,
   RuntimePreflightGateway,
+  RuntimeSideEffectGuard,
+  RuntimeSideEffectGuardOutcome,
 } from "../src/runtime-adapters/index.js";
 
 const temporaryDirectories: string[] = [];
@@ -52,6 +54,15 @@ function scope(mode: ResolvedScope["mode"]): ResolvedScope {
     project: mode === "remote" ? "commons-team" : null,
     scope: mode === "remote" ? "work" : mode === "local" ? "local" : null,
     needs_user_decision: mode === "unknown",
+  };
+}
+
+function readOnlyGuard(): RuntimeSideEffectGuard {
+  return {
+    guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => ({
+      disposition: "read_only",
+      leases: [],
+    })),
   };
 }
 
@@ -151,6 +162,7 @@ describe("shared runtime preflight", () => {
       identity,
       scope: {resolve: () => scope("remote")},
       gateway,
+      sideEffects: readOnlyGuard(),
     });
 
     const result = await service.preflight(envelope());
@@ -167,6 +179,168 @@ describe("shared runtime preflight", () => {
 
     await expect(service.preflight(envelope())).resolves.toMatchObject({status: "replayed"});
     expect(gateway.preflight).toHaveBeenCalledTimes(1);
+    state.close();
+  });
+
+  it("returns a neutral fenced lease result without bypassing host permissions", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const sideEffects: RuntimeSideEffectGuard = {
+      guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => ({
+        disposition: "guarded",
+        leases: [{
+          lease_id: "lease_0123456789abcdef",
+          resource_id: "git-branch:commons-team/example/main",
+          mode: "write",
+          holder_agent_id: "agent_0123456789abcdef",
+          fencing_epoch: 12,
+          expires_at: 1_786_124_000,
+        }],
+      })),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      sideEffects,
+    });
+    const event = {
+      ...envelope("tool_before"),
+      tool: {name: "Bash", call_id: "tool_1", input: {command: "git push origin main"}},
+    };
+
+    const result = await service.preflight(event);
+    expect(result).toMatchObject({
+      status: "applied",
+      decision: "neutral",
+      retryable: false,
+      resource: {
+        resource_id: "git-branch:commons-team/example/main",
+        lease_id: "lease_0123456789abcdef",
+        fencing_epoch: 12,
+      },
+    });
+    expect(result.context).toContain("1 protected resource lease is current");
+    expect(sideEffects.guard).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it("persists a lease conflict denial for the exact native tool invocation", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 1,
+      })),
+    };
+    const sideEffects: RuntimeSideEffectGuard = {
+      guard: vi.fn(async (): Promise<RuntimeSideEffectGuardOutcome> => ({
+        disposition: "deny",
+        leases: [],
+        retryable: true,
+        reason_code: "lease_conflict",
+        reason: "Commons lease denied for git-branch:commons-team/example/main.",
+        context: "@sergio-other-agent currently holds the conflicting lease.",
+        resource: {resource_id: "git-branch:commons-team/example/main"},
+      })),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      sideEffects,
+    });
+    const event = {
+      ...envelope("tool_before"),
+      tool: {name: "Bash", call_id: "tool_1", input: {command: "git push origin main"}},
+    };
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "blocked",
+      decision: "deny",
+      retryable: true,
+      reason_code: "lease_conflict",
+      resource: {resource_id: "git-branch:commons-team/example/main"},
+    });
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "replayed",
+      decision: "deny",
+    });
+    expect(sideEffects.guard).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it("fails pre-tool work closed when no side-effect guard is configured", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({paths});
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {agent_id: input.reservation.agent_id, handle: null, contact_code: null},
+        unread_count: 0,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+    });
+
+    await expect(service.preflight(envelope("tool_before"))).resolves.toMatchObject({
+      status: "failed",
+      decision: "deny",
+      retryable: true,
+      reason_code: "runtime_guard_unavailable",
+    });
+    const repaired = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      sideEffects: readOnlyGuard(),
+    });
+    await expect(repaired.preflight(envelope("tool_before"))).resolves.toMatchObject({
+      status: "applied",
+      decision: "neutral",
+    });
     state.close();
   });
 
@@ -200,6 +374,7 @@ describe("shared runtime preflight", () => {
       identity,
       scope: {resolve: () => scope("remote")},
       gateway,
+      sideEffects: readOnlyGuard(),
     });
     const toolEnvelope = envelope("tool_before");
     const first = service.preflight(toolEnvelope);
