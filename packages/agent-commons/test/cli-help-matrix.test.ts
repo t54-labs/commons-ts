@@ -50,8 +50,8 @@ describe("manifest-driven CLI help", () => {
     const rows = effectiveCommandRows();
     const spellings = effectiveCommandSpellings();
 
-    expect(rows).toHaveLength(96);
-    expect(spellings).toHaveLength(97);
+    expect(rows).toHaveLength(100);
+    expect(spellings).toHaveLength(101);
     for (const spelling of spellings) {
       const label = spelling.path.join(" ");
       const usageLabel = spelling.canonicalPath.join(" ");

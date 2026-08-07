@@ -64,6 +64,7 @@ export interface CreateRelayClientOptions {
   userAgent?: string;
   fetch?: typeof undiciFetch;
   sleep?: (milliseconds: number) => Promise<void>;
+  signal?: AbortSignal;
 }
 
 export interface RelayStatus {
@@ -571,6 +572,33 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
   let closed = false;
   const activeStreamControllers = new Set<AbortController>();
 
+  function cancelledRequest(cause?: unknown): RemoteClientError {
+    return new RemoteClientError("relay request was cancelled", {
+      code: "relay_request_cancelled",
+      ...(cause === undefined ? {} : {cause}),
+    });
+  }
+
+  async function retrySleep(milliseconds: number): Promise<void> {
+    if (!options.signal) {
+      await sleep(milliseconds);
+      return;
+    }
+    if (options.signal.aborted) throw cancelledRequest();
+    let resolveAbort!: () => void;
+    const onAbort = (): void => resolveAbort();
+    const aborted = new Promise<void>((resolve) => {
+      resolveAbort = resolve;
+      options.signal?.addEventListener("abort", onAbort, {once: true});
+    });
+    try {
+      await Promise.race([sleep(milliseconds), aborted]);
+    } finally {
+      options.signal.removeEventListener("abort", onAbort);
+    }
+    if (options.signal.aborted) throw cancelledRequest();
+  }
+
   function dispatcherFor(url: URL): Dispatcher {
     if (isLoopback(url)) return directDispatcher;
     if (remoteDispatcher) return remoteDispatcher;
@@ -650,19 +678,22 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     for (let attempt = 0; ; attempt += 1) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
+      const requestSignal = options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal;
       try {
         const response = await fetch(url, {
           method,
           headers,
           ...(body === undefined ? {} : {body}),
           dispatcher,
-          signal: controller.signal,
+          signal: requestSignal,
           redirect: "error",
         });
         if ([502, 503, 504].includes(response.status) && retry && attempt < retryDelaysMs.length) {
           await response.body?.cancel();
           clearTimeout(timer);
-          await sleep(retryDelaysMs[attempt] ?? 0);
+          await retrySleep(retryDelaysMs[attempt] ?? 0);
           continue;
         }
         if (!response.ok) throw await errorFromHttpResponse(response, maxResponseBytes);
@@ -670,7 +701,9 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
         return responsePayload as T;
       } catch (error: unknown) {
         if (error instanceof RemoteClientError) throw error;
-        const failure = controller.signal.aborted
+        const failure = options.signal?.aborted
+          ? cancelledRequest(error)
+          : controller.signal.aborted
           ? new RemoteClientError(`relay request timed out after ${timeoutMs}ms`, {
               code: "relay_timeout",
               details: {timeout_ms: timeoutMs},
@@ -683,8 +716,9 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
               cause: error,
             });
         if (!retry || attempt >= retryDelaysMs.length) throw failure;
+        if (options.signal?.aborted) throw failure;
         clearTimeout(timer);
-        await sleep(retryDelaysMs[attempt] ?? 0);
+        await retrySleep(retryDelaysMs[attempt] ?? 0);
         continue;
       } finally {
         clearTimeout(timer);
@@ -1261,8 +1295,13 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     const controller = new AbortController();
     let timedOut = false;
     const onExternalAbort = (): void => controller.abort();
-    streamOptions.signal?.addEventListener("abort", onExternalAbort, {once: true});
-    if (streamOptions.signal?.aborted) controller.abort();
+    const externalSignals = [options.signal, streamOptions.signal].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    );
+    for (const signal of externalSignals) {
+      signal.addEventListener("abort", onExternalAbort, {once: true});
+    }
+    if (externalSignals.some((signal) => signal.aborted)) controller.abort();
     activeStreamControllers.add(controller);
     const timer = setTimeout(() => {
       timedOut = true;
@@ -1350,7 +1389,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
         );
       }
     } catch (error: unknown) {
-      if (streamOptions.signal?.aborted || closed) return;
+      if (externalSignals.some((signal) => signal.aborted) || closed) return;
       if (error instanceof RemoteClientError) throw error;
       if (timedOut) {
         throw new RemoteClientError(
@@ -1370,7 +1409,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     } finally {
       clearTimeout(timer);
       activeStreamControllers.delete(controller);
-      streamOptions.signal?.removeEventListener("abort", onExternalAbort);
+      for (const signal of externalSignals) signal.removeEventListener("abort", onExternalAbort);
       controller.abort();
     }
   }

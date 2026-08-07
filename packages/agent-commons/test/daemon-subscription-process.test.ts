@@ -1,0 +1,577 @@
+import {spawn, spawnSync, type ChildProcess} from "node:child_process";
+import {mkdirSync, mkdtempSync, rmSync} from "node:fs";
+import {createServer} from "node:net";
+import {tmpdir} from "node:os";
+import {join, resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {afterEach, describe, expect, it} from "vitest";
+import {createRelayClient, type RelayClient} from "../src/client/index.js";
+import {createCommonsPaths, createRemoteConfigStore} from "../src/config/index.js";
+import {openRemoteSubscriptionStore} from "../src/storage/index.js";
+
+const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const commonsCli = join(packageRoot, "dist", "cli", "commons.js");
+const commonsDaemon = join(packageRoot, "dist", "cli", "commonsd.js");
+const pythonCli = process.env["COMMONS_PYTHON_CLI"];
+const temporaryDirectories: string[] = [];
+const processes: ChildProcess[] = [];
+const clients: RelayClient[] = [];
+const backgroundPids: number[] = [];
+
+function temporaryDirectory(label: string): string {
+  const directory = mkdtempSync(join(tmpdir(), label));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+async function reservePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolvePromise, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolvePromise();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("test socket has no TCP address");
+  await new Promise<void>((resolvePromise, reject) =>
+    server.close((error) => (error ? reject(error) : resolvePromise())),
+  );
+  return address.port;
+}
+
+function capture(child: ChildProcess): {stdout: () => string; stderr: () => string} {
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer | string) => {
+    stdout += String(chunk);
+  });
+  child.stderr?.on("data", (chunk: Buffer | string) => {
+    stderr += String(chunk);
+  });
+  return {stdout: () => stdout, stderr: () => stderr};
+}
+
+async function stopChild(child: ChildProcess): Promise<{forced: boolean}> {
+  if (child.exitCode !== null || child.signalCode !== null) return {forced: false};
+  try {
+    child.kill("SIGCONT");
+  } catch {
+    // The process was not suspended or already stopped.
+  }
+  child.kill("SIGTERM");
+  const stopped = await Promise.race([
+    new Promise<boolean>((resolvePromise) => child.once("exit", () => resolvePromise(true))),
+    new Promise<boolean>((resolvePromise) => setTimeout(() => resolvePromise(false), 3_000)),
+  ]);
+  if (stopped) return {forced: false};
+  child.kill("SIGKILL");
+  await new Promise<void>((resolvePromise) => child.once("exit", () => resolvePromise()));
+  return {forced: true};
+}
+
+async function waitFor(
+  description: string,
+  predicate: () => Promise<boolean> | boolean,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  }
+  throw new Error(`timed out waiting for ${description}`);
+}
+
+function startRelay(home: string, port: number, token: string): ChildProcess {
+  const child = spawn(
+    process.execPath,
+    [commonsCli, "relay", "serve", "--host", "127.0.0.1", "--port", String(port)],
+    {
+      cwd: home,
+      env: {...process.env, COMMONS_HOME: home, COMMONS_RELAY_TOKEN: token},
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  processes.push(child);
+  return child;
+}
+
+function startDaemon(home: string, port: number, token: string): ChildProcess {
+  const child = spawn(process.execPath, [commonsDaemon], {
+    cwd: home,
+    env: {
+      ...process.env,
+      COMMONS_HOME: home,
+      COMMONS_DAEMON_PORT: String(port),
+      COMMONS_RELAY_TOKEN: token,
+      COMMONS_SUBSCRIBER_REFRESH_MS: "25",
+      COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS: "500",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  processes.push(child);
+  return child;
+}
+
+function invokeJson(
+  home: string,
+  daemonPort: number,
+  token: string,
+  ...argv: string[]
+): Record<string, unknown> {
+  const result = spawnSync(process.execPath, [commonsCli, ...argv, "--json"], {
+    cwd: home,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      COMMONS_HOME: home,
+      COMMONS_DAEMON_PORT: String(daemonPort),
+      COMMONS_RELAY_TOKEN: token,
+      COMMONS_SUBSCRIBER_REFRESH_MS: "25",
+      COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS: "500",
+    },
+    timeout: 10_000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`CLI failed (${String(result.status)}): ${result.stdout}\n${result.stderr}`);
+  }
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+function invokePythonJson(home: string, daemonPort: number, ...argv: string[]): Record<string, unknown> {
+  if (!pythonCli) throw new Error("COMMONS_PYTHON_CLI is required");
+  const result = spawnSync(pythonCli, [...argv, "--json"], {
+    cwd: home,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      COMMONS_HOME: home,
+      COMMONS_DAEMON_PORT: String(daemonPort),
+      COMMONS_DAEMON_START_TIMEOUT: "3",
+    },
+    timeout: 10_000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Python CLI failed (${String(result.status)}): ${result.stdout}\n${result.stderr}`);
+  }
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+async function waitForListening(
+  child: ChildProcess,
+  output: ReturnType<typeof capture>,
+  marker: string,
+): Promise<void> {
+  await waitFor(marker, () => {
+    if (output.stdout().includes(marker)) return true;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new Error(
+        `process exited before ${marker}: ${output.stdout()}\n${output.stderr()}`,
+      );
+    }
+    return false;
+  });
+}
+
+function snapshotContains(home: string, body: string): boolean {
+  const paths = createCommonsPaths({COMMONS_HOME: home});
+  const store = openRemoteSubscriptionStore({paths});
+  try {
+    const snapshot = store.getSnapshot({
+      remote: "default",
+      project: "fixture",
+      subscriber: "agent_reader",
+    });
+    const inbox = snapshot?.state["inbox"] as
+      | {messages?: Array<Record<string, unknown>>}
+      | undefined;
+    return Boolean(inbox?.messages?.some((message) => message["body"] === body));
+  } finally {
+    store.close();
+  }
+}
+
+function messageEventCount(home: string): number {
+  const paths = createCommonsPaths({COMMONS_HOME: home});
+  const store = openRemoteSubscriptionStore({paths});
+  try {
+    return store
+      .listEvents({remote: "default", project: "fixture", subscriber: "agent_reader"})
+      .filter((record) => record.event.event_type === "message.sent").length;
+  } finally {
+    store.close();
+  }
+}
+
+function subscriptionEvidenceCaughtUp(home: string, expectedMessageEvents: number): boolean {
+  const paths = createCommonsPaths({COMMONS_HOME: home});
+  const store = openRemoteSubscriptionStore({paths});
+  try {
+    const scope = {remote: "default", project: "fixture", subscriber: "agent_reader"};
+    const events = store.listEvents(scope);
+    const messageEvents = events.filter((record) => record.event.event_type === "message.sent");
+    const snapshot = store.getSnapshot(scope);
+    return (
+      messageEvents.length === expectedMessageEvents &&
+      snapshot?.event_id === events.at(-1)?.event.event_id
+    );
+  } finally {
+    store.close();
+  }
+}
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map(async (client) => client.close()));
+  for (const child of processes.splice(0)) await stopChild(child);
+  for (const pid of backgroundPids.splice(0)) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      continue;
+    }
+    await waitFor(
+      `background daemon ${String(pid)} cleanup`,
+      () => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      },
+      3_000,
+    ).catch(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // The daemon exited between probes.
+      }
+    });
+  }
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
+
+describe("supervised daemon remote subscription", () => {
+  it.skipIf(!pythonCli || process.platform === "win32")(
+    "safely replaces a healthy Python daemon through the product subscription command",
+    async () => {
+      const root = temporaryDirectory("commons-daemon-subscription-upgrade-");
+      const relayHome = join(root, "relay-home");
+      const clientHome = join(root, "client-home");
+      mkdirSync(relayHome, {recursive: true});
+      mkdirSync(clientHome, {recursive: true});
+      const relayPort = await reservePort();
+      const daemonPort = await reservePort();
+      const relayUrl = `http://127.0.0.1:${String(relayPort)}`;
+      const daemonUrl = `http://127.0.0.1:${String(daemonPort)}`;
+      const token = "subscription-upgrade-secret";
+
+      const relay = startRelay(relayHome, relayPort, token);
+      const relayOutput = capture(relay);
+      await waitForListening(relay, relayOutput, "commons relay listening");
+      const paths = createCommonsPaths({COMMONS_HOME: clientHome});
+      const config = createRemoteConfigStore({
+        paths,
+        environment: {COMMONS_RELAY_TOKEN: token},
+      });
+      config.add({name: "default", url: relayUrl, project: "fixture"});
+      const client = createRelayClient({config, environment: {}});
+      clients.push(client);
+      const reader = await client.registerAgent({
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-upgrade-reader",
+      });
+
+      const legacy = invokePythonJson(clientHome, daemonPort, "daemon", "start");
+      backgroundPids.push(Number(legacy["pid"]));
+      const added = invokeJson(
+        clientHome,
+        daemonPort,
+        token,
+        "remote",
+        "subscribe",
+        "add",
+        "--agent",
+        String(reader["agent_id"]),
+      );
+      expect(added).toMatchObject({
+        ok: true,
+        replaced_legacy_daemon: true,
+        previous_daemon: {pid: legacy["pid"], already_running: true},
+        stopped: {ok: true, stopped: true, pid: legacy["pid"]},
+        daemon: {ok: true, pid: expect.any(Number)},
+        subscriptions: {ok: true},
+      });
+      const replacement = added["daemon"] as Record<string, unknown>;
+      expect(replacement["pid"]).not.toBe(legacy["pid"]);
+      backgroundPids.push(Number(replacement["pid"]));
+      await waitFor("replacement subscription worker", async () => {
+        const response = await fetch(`${daemonUrl}/subscriptions`, {
+          signal: AbortSignal.timeout(250),
+        });
+        if (!response.ok) return false;
+        const status = (await response.json()) as {configured?: unknown; workers?: unknown[]};
+        return status.configured === 1 && status.workers?.length === 1;
+      });
+      const stopped = invokeJson(clientHome, daemonPort, token, "daemon", "stop");
+      expect(stopped).toMatchObject({ok: true, stopped: true, pid: replacement["pid"]});
+      expect(stopped["killed"]).not.toBe(true);
+    },
+    25_000,
+  );
+
+  it("registers a target through the CLI and starts commonsd for a fresh user", async () => {
+    const root = temporaryDirectory("commons-daemon-subscription-cli-");
+    const relayHome = join(root, "relay-home");
+    const clientHome = join(root, "client-home");
+    mkdirSync(relayHome, {recursive: true});
+    mkdirSync(clientHome, {recursive: true});
+    const relayPort = await reservePort();
+    const daemonPort = await reservePort();
+    const relayUrl = `http://127.0.0.1:${String(relayPort)}`;
+    const daemonUrl = `http://127.0.0.1:${String(daemonPort)}`;
+    const token = "subscription-cli-secret";
+
+    const relay = startRelay(relayHome, relayPort, token);
+    const relayOutput = capture(relay);
+    await waitForListening(relay, relayOutput, "commons relay listening");
+    const paths = createCommonsPaths({COMMONS_HOME: clientHome});
+    const config = createRemoteConfigStore({
+      paths,
+      environment: {COMMONS_RELAY_TOKEN: token},
+    });
+    config.add({name: "default", url: relayUrl, project: "fixture"});
+    const client = createRelayClient({config, environment: {}});
+    clients.push(client);
+    const reader = await client.registerAgent({
+      runtime: "codex",
+      user_name: "Sergio",
+      handle: "sergio-cli-reader",
+    });
+
+    const added = invokeJson(
+      clientHome,
+      daemonPort,
+      token,
+      "remote",
+      "subscribe",
+      "add",
+      "--agent",
+      String(reader["agent_id"]),
+    );
+    expect(added).toMatchObject({ok: true, target: {agent_id: reader["agent_id"]}});
+    const daemon = added["daemon"] as Record<string, unknown>;
+    expect(daemon["already_running"]).not.toBe(true);
+    expect(daemon["pid"]).toEqual(expect.any(Number));
+    backgroundPids.push(Number(daemon["pid"]));
+    await waitFor("CLI-started subscriber", async () => {
+      const response = await fetch(`${daemonUrl}/subscriptions`, {
+        signal: AbortSignal.timeout(250),
+      });
+      if (!response.ok) return false;
+      const status = (await response.json()) as {running?: unknown};
+      return status.running === 1;
+    });
+    expect(
+      invokeJson(clientHome, daemonPort, token, "remote", "subscribe", "status"),
+    ).toMatchObject({
+      ok: true,
+      subscriptions: {configured: 1, workers: [{agent_id: reader["agent_id"]}]},
+    });
+    const stopped = invokeJson(clientHome, daemonPort, token, "daemon", "stop");
+    expect(stopped).toMatchObject({
+      ok: true,
+      stopped: true,
+      pid: daemon["pid"],
+    });
+    expect(stopped["killed"]).not.toBe(true);
+    const trackedPid = backgroundPids.indexOf(Number(daemon["pid"]));
+    if (trackedPid >= 0) backgroundPids.splice(trackedPid, 1);
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")(
+    "recovers across Relay restart, daemon suspension, and daemon restart",
+    async () => {
+      const root = temporaryDirectory("commons-daemon-subscription-process-");
+      const relayHome = join(root, "relay-home");
+      const clientHome = join(root, "client-home");
+      mkdirSync(relayHome, {recursive: true});
+      mkdirSync(clientHome, {recursive: true});
+      const relayPort = await reservePort();
+      const daemonPort = await reservePort();
+      const relayUrl = `http://127.0.0.1:${String(relayPort)}`;
+      const daemonUrl = `http://127.0.0.1:${String(daemonPort)}`;
+      const token = "subscription-process-secret";
+
+      let relay = startRelay(relayHome, relayPort, token);
+      let relayOutput = capture(relay);
+      await waitForListening(relay, relayOutput, "commons relay listening");
+
+      const paths = createCommonsPaths({COMMONS_HOME: clientHome});
+      const config = createRemoteConfigStore({
+        paths,
+        environment: {COMMONS_RELAY_TOKEN: token},
+      });
+      config.add({name: "default", url: relayUrl, project: "fixture"});
+      const client = createRelayClient({config, environment: {}, eventStreamTimeoutMs: 1_000});
+      clients.push(client);
+      const sender = await client.registerAgent({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-process-sender",
+      });
+      const reader = await client.registerAgent({
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-process-reader",
+      });
+      let daemon = startDaemon(clientHome, daemonPort, token);
+      let daemonOutput = capture(daemon);
+      await waitForListening(daemon, daemonOutput, "commonsd listening");
+      const emptyStatus = (await (await fetch(`${daemonUrl}/subscriptions`)).json()) as {
+        configured?: unknown;
+      };
+      expect(emptyStatus.configured).toBe(0);
+      expect(
+        invokeJson(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "add",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--agent",
+          String(reader["agent_id"]),
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({
+        ok: true,
+        target: {subscriber: "agent_reader", agent_id: reader["agent_id"]},
+        daemon: {ok: true, already_running: true},
+      });
+      expect(
+        invokeJson(clientHome, daemonPort, token, "remote", "subscribe", "list"),
+      ).toMatchObject({count: 1, targets: [{subscriber: "agent_reader"}]});
+      await waitFor("initial subscription reconciliation", async () => {
+        const response = await fetch(`${daemonUrl}/subscriptions`, {
+          signal: AbortSignal.timeout(250),
+        });
+        if (!response.ok) return false;
+        const status = (await response.json()) as {running?: unknown};
+        return status.running === 1;
+      });
+
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "before Relay restart",
+      });
+      await waitFor("message before Relay restart", () =>
+        snapshotContains(clientHome, "before Relay restart"),
+      );
+
+      expect(await stopChild(relay)).toEqual({forced: false});
+      expect(relay.exitCode).toBe(0);
+      relay = startRelay(relayHome, relayPort, token);
+      relayOutput = capture(relay);
+      await waitForListening(relay, relayOutput, "commons relay listening");
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "after Relay restart",
+      });
+      await waitFor("message after Relay restart", () =>
+        snapshotContains(clientHome, "after Relay restart"),
+      );
+
+      if (!daemon.pid) throw new Error("daemon process has no pid");
+      process.kill(daemon.pid, "SIGSTOP");
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "during machine suspension",
+      });
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 750));
+      process.kill(daemon.pid, "SIGCONT");
+      await waitFor("message after daemon resume", () =>
+        snapshotContains(clientHome, "during machine suspension"),
+      );
+
+      expect(await stopChild(daemon)).toEqual({forced: false});
+      expect(daemon.exitCode).toBe(0);
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "while daemon stopped",
+      });
+      daemon = startDaemon(clientHome, daemonPort, token);
+      daemonOutput = capture(daemon);
+      await waitForListening(daemon, daemonOutput, "commonsd listening");
+      await waitFor("message after daemon restart", () =>
+        snapshotContains(clientHome, "while daemon stopped"),
+      );
+      await waitFor("event replay after daemon restart", () => messageEventCount(clientHome) === 4);
+      await waitFor("subscription evidence after daemon restart", () =>
+        subscriptionEvidenceCaughtUp(clientHome, 4),
+      );
+
+      const evidenceStore = openRemoteSubscriptionStore({paths});
+      try {
+        const scope = {remote: "default", project: "fixture", subscriber: "agent_reader"};
+        const events = evidenceStore.listEvents(scope);
+        const snapshot = evidenceStore.getSnapshot(scope);
+        expect(events.filter((record) => record.event.event_type === "message.sent")).toHaveLength(4);
+        expect(snapshot?.event_id).toBe(events.at(-1)?.event.event_id);
+      } finally {
+        evidenceStore.close();
+      }
+      expect(
+        invokeJson(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "remove",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({ok: true, removed: true});
+      await waitFor("dynamic subscription removal", async () => {
+        const response = await fetch(`${daemonUrl}/subscriptions`, {
+          signal: AbortSignal.timeout(250),
+        });
+        if (!response.ok) return false;
+        const status = (await response.json()) as {
+          configured?: unknown;
+          workers?: unknown[];
+        };
+        return status.configured === 0 && status.workers?.length === 0;
+      });
+      expect(
+        invokeJson(clientHome, daemonPort, token, "remote", "subscribe", "status"),
+      ).toMatchObject({ok: true, subscriptions: {configured: 0, workers: []}});
+      expect(await stopChild(daemon)).toEqual({forced: false});
+      expect(daemon.exitCode).toBe(0);
+    },
+    45_000,
+  );
+});

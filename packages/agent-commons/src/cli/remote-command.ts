@@ -6,6 +6,7 @@ import {CliUsageError, parseOptions} from "./argv.js";
 import {executeRemoteInboxAlias, executeRemoteMessageCommand} from "./remote-message-command.js";
 import {executeRemoteLeaseCommand} from "./remote-lease-command.js";
 import {executeRemoteTaskCommand} from "./remote-task-command.js";
+import {executeRemoteSubscriptionCommand} from "./remote-subscription-command.js";
 import {
   remoteCommand as command,
   remoteOption as option,
@@ -150,10 +151,13 @@ export async function executeRemoteCommand(
   argv: readonly string[],
   context: RemoteCommandContext,
 ): Promise<RemoteCommandResult> {
-  const commandUsage = usage(["remote"], "{add,status,agent,msg,inbox,lease,task} ...");
+  const commandUsage = usage(
+    ["remote"],
+    "{add,status,agent,msg,inbox,lease,task,subscribe} ...",
+  );
   const selected = command(
     argv,
-    ["add", "status", "agent", "msg", "inbox", "lease", "task"],
+    ["add", "status", "agent", "msg", "inbox", "lease", "task", "subscribe"],
     "remote_cmd",
     commandUsage,
   );
@@ -217,5 +221,8 @@ export async function executeRemoteCommand(
   if (selected.command === "inbox") return executeRemoteInboxAlias(selected.rest, context);
   if (selected.command === "lease") return executeRemoteLeaseCommand(selected.rest, context);
   if (selected.command === "task") return executeRemoteTaskCommand(selected.rest, context);
+  if (selected.command === "subscribe") {
+    return executeRemoteSubscriptionCommand(selected.rest, context);
+  }
   return executeAgent(selected.rest, context);
 }

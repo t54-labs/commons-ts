@@ -4,6 +4,7 @@ import type {
   IdentityProfileStore,
   RemoteConfigStore,
   ScopeManager,
+  CommonsPaths,
 } from "../config/index.js";
 import {CliUsageError} from "./argv.js";
 
@@ -14,6 +15,7 @@ export interface RemoteCommandContext {
   remotes: RemoteConfigStore;
   scope: ScopeManager;
   version: string;
+  paths: CommonsPaths;
 }
 
 export interface RemoteCommandResult {

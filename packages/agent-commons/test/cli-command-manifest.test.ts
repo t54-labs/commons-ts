@@ -1,5 +1,9 @@
 import {describe, expect, it} from "vitest";
-import {commandManifest, topLevelCommands} from "../src/cli/manifest.js";
+import {
+  commandManifest,
+  topLevelCommands,
+  typeScriptCommandManifest,
+} from "../src/cli/manifest.js";
 
 describe("frozen Python CLI command manifest", () => {
   it("contains every canonical leaf command and alias from Python 0.4", () => {
@@ -144,5 +148,28 @@ describe("frozen Python CLI command manifest", () => {
         decision: "ADR 0019",
       },
     ]);
+  });
+
+  it("records the ADR-approved durable subscription leaves separately", () => {
+    expect(typeScriptCommandManifest).toMatchObject({
+      schemaVersion: 1,
+      decision: "ADR 0020",
+    });
+    expect(typeScriptCommandManifest.rows.map((row) => row.path.join(" "))).toEqual([
+      "remote subscribe add",
+      "remote subscribe list",
+      "remote subscribe remove",
+      "remote subscribe status",
+    ]);
+    for (const row of typeScriptCommandManifest.rows) {
+      expect(row.arguments[0]).toMatchObject({
+        dest: "json",
+        flags: ["--json"],
+        kind: "storetrue",
+        default: false,
+      });
+      const destinations = row.arguments.map((argument) => argument.dest);
+      expect(new Set(destinations).size, row.path.join(" ")).toBe(destinations.length);
+    }
   });
 });

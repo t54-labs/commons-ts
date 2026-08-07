@@ -38,9 +38,27 @@ from authoritative Relay APIs.
 6. Message acknowledgement remains an explicit Agent action. Journaling an
    event or reconciling an inbox never marks a message read or acknowledged.
 7. Keep runtime attention separate from transport delivery. This state layer
-   provides a durable queue and current snapshot; M7.4 supervises the process,
-   and M8 adapters decide whether a runtime can be notified, resumed, or only
-   receive the context at its next lifecycle boundary.
+   provides a durable queue and current snapshot; `commonsd` supervises the
+   subscriber workers, and M8 adapters decide whether a runtime can be
+   notified, resumed, or only receive the context at its next lifecycle
+   boundary.
+8. Persist enabled subscription targets in the same SQLite database. The
+   daemon polls that registry, adds or removes workers without restart, and
+   retries unexpected worker exits with bounded backoff. Each worker owns one
+   Relay/Project/subscriber cursor and one Agent-specific reconciliation view.
+9. Preserve the frozen daemon health contract. `GET /subscriptions` returns
+   only redacted phases, event high-water marks, timestamps, counters, and
+   error codes. It never returns Relay credentials or inbox content.
+10. Expose target lifecycle through the TypeScript-only
+    `commons remote subscribe add/list/remove/status` command family. `add`
+    verifies that the Agent exists, persists the target, and starts or reuses
+    `commonsd`. These leaves are recorded separately from the frozen Python
+    manifest and do not change Python 0.4 command behavior.
+11. A reused daemon must prove `GET /subscriptions`. When a healthy Python 0.4
+    daemon returns 404, stop it through the existing PID/identity guard, start
+    the current TypeScript daemon, and verify the endpoint. Do not replace a
+    daemon for timeouts, malformed responses, authentication failures, or an
+    unsafe PID identity.
 
 The required write order is:
 
@@ -67,8 +85,9 @@ its recorded high-water mark.
   backup documentation must include it.
 - Reconciliation has bounded network and storage cost and reports incomplete
   windows instead of silently truncating them.
-- A supervised process and runtime-specific wake behavior remain separate
-  acceptance gates; this ADR does not claim either one is complete.
+- Runtime-specific wake behavior remains a separate M8 acceptance gate. A live
+  subscriber proves delivery into a durable local queue, not that an idle or
+  terminated model loop consumed it.
 
 ## Evidence
 
@@ -78,3 +97,7 @@ idempotency, conflicting replay, Project isolation, and monotonic snapshots.
 continuation, and persisted inbox/task/lease snapshots. The existing event
 subscriber and cursor-store suites prove write ordering, duplicate suppression,
 single-subscriber ownership, retry, and Relay restart replay.
+`daemon-subscription-process.test.ts` runs real Relay and daemon child processes
+against real SQLite files. It proves dynamic registration and removal, Relay
+restart, daemon `SIGSTOP`/`SIGCONT`, daemon restart, missed-event replay, and
+final snapshot/event high-water agreement.

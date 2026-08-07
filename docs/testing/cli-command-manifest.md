@@ -18,10 +18,13 @@ aliases, positional and optional arguments, parser action, required state,
 `remote msg get` row records the Python `read` alias.
 
 Intentional TypeScript additions are separate from the frozen rows and require
-an ADR. They include Relay Console-token configuration from ADR 0006, durable
+an ADR. The four complete subscription leaves live in
+`typescript-command-manifest.json`; argument-level extensions remain in the
+frozen manifest's extension ledger. They include Relay Console-token configuration from ADR 0006, durable
 local inbox/archive/receipt arguments from ADR 0008, Cline/all Skill targets
 from ADR 0016, adapter-provided runtime identity from ADR 0018, and opt-in E2E
-`--isolated`/`--strict` flags from ADR 0019. Keeping extensions separate
+`--isolated`/`--strict` flags from ADR 0019, plus durable subscription control
+from ADR 0020. Keeping extensions separate
 prevents a new feature from silently rewriting the compatibility baseline.
 
 `cli-command-manifest.test.ts` verifies row uniqueness, top-level ordering,
@@ -56,10 +59,11 @@ Manifest-driven help coverage executes root, every frozen command group, all
 Python and compiled TypeScript processes. Both help flags and help after
 ordinary positional arguments are covered. Source tests additionally exercise
 global JSON placement and every TypeScript extension. The exact npm tarball
-test executes root, all 29 effective groups, and all 97 effective leaf
+test executes root, all 30 effective groups, and all 101 effective leaf
 spellings in ordinary, JSON-prefix, and JSON-suffix forms, including the
 TypeScript `msg get` extension. Every layer checks exit status, stderr,
-semantic usage tokens, and the absence of Commons state writes.
+semantic usage tokens, and the absence of Commons state writes. The four
+subscription leaves are `add`, `list`, `remove`, and `status`.
 
 Ordinary parser-failure coverage also executes all 95 frozen canonical leaves
 against real Python and compiled TypeScript processes. Each command receives a

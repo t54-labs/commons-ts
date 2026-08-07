@@ -6,6 +6,8 @@ import {isPermissionError} from "../config/filesystem.js";
 import type {RelayEvent} from "../contracts/index.js";
 import {CommonsError, RelayEventValidator} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
+import type {DateFactory} from "../core/index.js";
+import {utcTimestamp} from "../core/index.js";
 
 const REMOTE_SUBSCRIPTION_SCHEMA_VERSION = 1;
 
@@ -46,6 +48,16 @@ CREATE TABLE IF NOT EXISTS subscription_snapshots (
   reconciled_at TEXT NOT NULL,
   PRIMARY KEY(remote_name, project_id, subscriber_id)
 );
+
+CREATE TABLE IF NOT EXISTS subscription_targets (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
 `;
 
 export interface RemoteSubscriptionScope {
@@ -67,6 +79,17 @@ export interface RemoteSubscriptionSnapshot extends RemoteSubscriptionScope {
   reconciled_at: string;
 }
 
+export interface RemoteSubscriptionTarget extends RemoteSubscriptionScope {
+  agent_id: string;
+  enabled: boolean;
+  updated_at: string;
+}
+
+export interface UpsertRemoteSubscriptionTarget extends RemoteSubscriptionScope {
+  agent_id: string;
+  enabled?: boolean;
+}
+
 export interface RecordRemoteSubscriptionEventResult {
   inserted: boolean;
   event_id: number;
@@ -78,6 +101,9 @@ export interface RemoteSubscriptionStore {
   saveSnapshot(snapshot: RemoteSubscriptionSnapshot): void;
   getSnapshot(scope: RemoteSubscriptionScope): RemoteSubscriptionSnapshot | null;
   listEvents(scope: RemoteSubscriptionScope, afterEventId?: number): RemoteSubscriptionEventRecord[];
+  upsertTarget(target: UpsertRemoteSubscriptionTarget): RemoteSubscriptionTarget;
+  removeTarget(scope: RemoteSubscriptionScope): boolean;
+  listTargets(enabledOnly?: boolean): RemoteSubscriptionTarget[];
   close(): void;
 }
 
@@ -106,6 +132,15 @@ interface SnapshotRow {
   reason: "startup" | "reconnect" | "event";
   state: string;
   reconciled_at: string;
+}
+
+interface TargetRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
+  agent_id: string;
+  enabled: 0 | 1;
+  updated_at: string;
 }
 
 function requireScope(scope: RemoteSubscriptionScope): void {
@@ -186,12 +221,25 @@ function snapshotFromRow(row: SnapshotRow): RemoteSubscriptionSnapshot {
   };
 }
 
+function targetFromRow(row: TargetRow): RemoteSubscriptionTarget {
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    agent_id: row.agent_id,
+    enabled: row.enabled === 1,
+    updated_at: row.updated_at,
+  };
+}
+
 export function openRemoteSubscriptionStore(options: {
   paths: CommonsPaths;
+  now?: DateFactory;
 }): RemoteSubscriptionStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.remoteSubscriptionDatabase;
   const database = new Database(path, {timeout: 30_000});
+  const now = options.now ?? (() => new Date());
   try {
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
@@ -350,6 +398,63 @@ export function openRemoteSubscriptionStore(options: {
         )
         .all(scope.remote, scope.project, scope.subscriber, afterEventId) as EventRow[];
       return rows.map(eventFromRow);
+    },
+    upsertTarget: (target) => {
+      requireScope(target);
+      const agentId = target.agent_id.trim();
+      if (!agentId) {
+        throw new CommonsError("remote subscription Agent id is required", {
+          code: "remote_subscription_agent_required",
+        });
+      }
+      const enabled = target.enabled ?? true;
+      const updatedAt = utcTimestamp(now);
+      database
+        .prepare(
+          `INSERT INTO subscription_targets(
+             remote_name, project_id, subscriber_id, agent_id, enabled, updated_at
+           ) VALUES(?, ?, ?, ?, ?, ?)
+           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+             agent_id = excluded.agent_id,
+             enabled = excluded.enabled,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          target.remote,
+          target.project,
+          target.subscriber,
+          agentId,
+          enabled ? 1 : 0,
+          updatedAt,
+        );
+      return {
+        remote: target.remote,
+        project: target.project,
+        subscriber: target.subscriber,
+        agent_id: agentId,
+        enabled,
+        updated_at: updatedAt,
+      };
+    },
+    removeTarget: (scope) => {
+      requireScope(scope);
+      const result = database
+        .prepare(
+          `DELETE FROM subscription_targets
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .run(scope.remote, scope.project, scope.subscriber);
+      return result.changes > 0;
+    },
+    listTargets: (enabledOnly = false) => {
+      const rows = database
+        .prepare(
+          `SELECT * FROM subscription_targets
+           ${enabledOnly ? "WHERE enabled = 1" : ""}
+           ORDER BY remote_name, project_id, subscriber_id`,
+        )
+        .all() as TargetRow[];
+      return rows.map(targetFromRow);
     },
     close: () => database.close(),
   };

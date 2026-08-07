@@ -67,6 +67,7 @@ export async function executeLocalDaemonCommand(
       await runCommonsDaemonUntilSignal({
         paths: dependencies.paths,
         port: daemonPort(dependencies.environment),
+        environment: dependencies.environment,
       });
       return {value: {ok: true}, exitCode: 0};
     }

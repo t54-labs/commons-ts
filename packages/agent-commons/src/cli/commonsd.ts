@@ -7,6 +7,7 @@ try {
   await runCommonsDaemonUntilSignal({
     paths: createCommonsPaths(process.env),
     port: daemonPort(process.env),
+    environment: process.env,
   });
 } catch (error: unknown) {
   const message = error instanceof Error ? error.message : String(error);

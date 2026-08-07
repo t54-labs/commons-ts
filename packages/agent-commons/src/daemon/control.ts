@@ -155,6 +155,40 @@ export async function daemonStatus(options: DaemonControlOptions): Promise<Daemo
   };
 }
 
+export async function daemonSubscriptions(
+  options: DaemonControlOptions,
+): Promise<Record<string, unknown>> {
+  const environment = options.environment ?? process.env;
+  const daemon = await daemonStatus({paths: options.paths, environment});
+  if (!daemon.http_healthy) {
+    return {ok: false, daemon, error: "commonsd is not healthy"};
+  }
+  try {
+    const response = await fetch(daemonUrl(environment, "/subscriptions"), {
+      signal: AbortSignal.timeout(1_000),
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        daemon,
+        error: "commonsd subscription status request failed",
+        http_status: response.status,
+      };
+    }
+    const subscriptions: unknown = await response.json();
+    if (
+      subscriptions === null ||
+      typeof subscriptions !== "object" ||
+      Array.isArray(subscriptions)
+    ) {
+      return {ok: false, daemon, error: "commonsd returned invalid subscription status"};
+    }
+    return {ok: true, daemon, subscriptions};
+  } catch {
+    return {ok: false, daemon, error: "commonsd subscription status request failed"};
+  }
+}
+
 export function daemonLogs(
   paths: CommonsPaths,
   lines = 100,
@@ -256,6 +290,66 @@ export async function startDaemonBackground(
     log: logPath,
     log_tail: daemonLogs(options.paths, 20).lines,
     error: "daemon did not become healthy",
+  };
+}
+
+export async function startSubscriptionDaemon(
+  options: DaemonControlOptions,
+): Promise<Record<string, unknown>> {
+  const daemon = await startDaemonBackground(options);
+  if (daemon["ok"] !== true) {
+    return {ok: false, daemon, error: "Commons daemon did not start"};
+  }
+  const subscriptions = await daemonSubscriptions(options);
+  if (subscriptions["ok"] === true) {
+    return {ok: true, daemon, subscriptions, replaced_legacy_daemon: false};
+  }
+  if (subscriptions["http_status"] !== 404 || daemon["already_running"] !== true) {
+    return {
+      ok: false,
+      daemon,
+      subscriptions,
+      error: "commonsd does not provide durable subscription supervision",
+    };
+  }
+  const stopped = await stopDaemon(options);
+  if (stopped["ok"] !== true) {
+    return {
+      ok: false,
+      daemon,
+      subscriptions,
+      stopped,
+      error: "legacy Commons daemon could not be replaced safely",
+    };
+  }
+  const replacement = await startDaemonBackground(options);
+  if (replacement["ok"] !== true) {
+    return {
+      ok: false,
+      daemon: replacement,
+      previous_daemon: daemon,
+      stopped,
+      error: "TypeScript subscription daemon did not start",
+    };
+  }
+  const verified = await daemonSubscriptions(options);
+  if (verified["ok"] !== true) {
+    return {
+      ok: false,
+      daemon: replacement,
+      previous_daemon: daemon,
+      stopped,
+      subscriptions: verified,
+      error: "TypeScript subscription daemon failed capability verification",
+    };
+  }
+  return {
+    ok: true,
+    daemon: replacement,
+    previous_daemon: daemon,
+    stopped,
+    subscriptions: verified,
+    replaced_legacy_daemon: true,
   };
 }
 

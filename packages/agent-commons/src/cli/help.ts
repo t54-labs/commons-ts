@@ -1,5 +1,10 @@
 import type {CliArgumentManifest, CliCommandManifestRow} from "./manifest.js";
-import {commandManifest, topLevelCommands, topLevelUsage} from "./manifest.js";
+import {
+  commandManifest,
+  topLevelCommands,
+  topLevelUsage,
+  typeScriptCommandManifest,
+} from "./manifest.js";
 import {CliUsageError, parseFloatOption, parseIntegerOption} from "./argv.js";
 
 export interface EffectiveCommandSpelling {
@@ -26,7 +31,7 @@ function cloneRow(row: CliCommandManifestRow): CliCommandManifestRow {
 }
 
 export function effectiveCommandRows(): CliCommandManifestRow[] {
-  const rows = commandManifest.rows.map(cloneRow);
+  const rows = [...commandManifest.rows, ...typeScriptCommandManifest.rows].map(cloneRow);
   const rowFor = (path: readonly string[]): CliCommandManifestRow => {
     const row = rows.find((candidate) => candidate.path.join("\0") === path.join("\0"));
     if (!row) throw new Error(`CLI manifest extension references an unknown path: ${path.join(" ")}`);

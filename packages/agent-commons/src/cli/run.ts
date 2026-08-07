@@ -544,6 +544,7 @@ async function execute(
       remotes: dependencies.remotes,
       scope: dependencies.scope,
       version: dependencies.version,
+      paths: dependencies.paths,
     });
   }
   throw new CommonsError(`command not implemented in TypeScript yet: ${command}`, {

@@ -36,6 +36,8 @@ export type {
   RemoteSubscriptionScope,
   RemoteSubscriptionSnapshot,
   RemoteSubscriptionStore,
+  RemoteSubscriptionTarget,
+  UpsertRemoteSubscriptionTarget,
 } from "./remote-subscription-store.js";
 export {createLocalOperationOperations} from "./local-operations.js";
 export type {

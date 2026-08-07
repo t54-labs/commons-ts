@@ -2,16 +2,21 @@ import {chmodSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {createServer, type Server, type ServerResponse} from "node:http";
 import {fileURLToPath} from "node:url";
 import {ensureDefaultCommonsConfig} from "../config/index.js";
-import type {CommonsPaths} from "../config/index.js";
+import type {CommonsEnvironment, CommonsPaths} from "../config/index.js";
 import {canonicalJson} from "../core/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {openLocalStore} from "../storage/index.js";
+import {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
 
 export interface CommonsDaemonServerOptions {
   paths: CommonsPaths;
   host?: string;
   port?: number;
   version?: string;
+  environment?: CommonsEnvironment;
+  subscriptionRefreshIntervalMs?: number;
+  subscriptionEventStreamTimeoutMs?: number;
+  subscriptionRestartDelaysMs?: readonly number[];
   stdout?(value: string): void;
 }
 
@@ -30,6 +35,20 @@ function packageVersion(): string {
     throw new Error(`package metadata has no version: ${path}`);
   }
   return payload.version;
+}
+
+function configuredMilliseconds(
+  environment: CommonsEnvironment,
+  name: string,
+  fallback: number,
+): number {
+  const raw = environment[name];
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return value;
 }
 
 function writeJson(response: ServerResponse, status: number, payload: unknown): void {
@@ -71,9 +90,24 @@ export async function startCommonsDaemonServer(
   const port = options.port ?? 8765;
   const version = options.version ?? packageVersion();
   const stdout = options.stdout ?? ((value: string) => process.stdout.write(value));
+  const environment = options.environment ?? process.env;
   ensureDefaultCommonsConfig(options.paths);
   const initializedStore = openLocalStore({paths: options.paths});
   initializedStore.close();
+  const subscriptions = await startRemoteSubscriptionSupervisor({
+    paths: options.paths,
+    environment,
+    version,
+    refreshIntervalMs:
+      options.subscriptionRefreshIntervalMs ??
+      configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_REFRESH_MS", 1_000),
+    eventStreamTimeoutMs:
+      options.subscriptionEventStreamTimeoutMs ??
+      configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS", 35_000),
+    ...(options.subscriptionRestartDelaysMs === undefined
+      ? {}
+      : {restartDelaysMs: options.subscriptionRestartDelaysMs}),
+  });
 
   const server = createServer((request, response) => {
     if (request.method !== "GET") {
@@ -83,6 +117,10 @@ export async function startCommonsDaemonServer(
     const pathname = new URL(request.url ?? "/", `http://${host}:${String(port)}`).pathname;
     if (pathname === "/health") {
       writeJson(response, 200, {ok: true, pid: process.pid});
+      return;
+    }
+    if (pathname === "/subscriptions") {
+      writeJson(response, 200, subscriptions.status());
       return;
     }
     if (pathname !== "/status" && pathname !== "/events") {
@@ -106,13 +144,18 @@ export async function startCommonsDaemonServer(
     }
   });
 
-  await new Promise<void>((resolvePromise, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolvePromise();
+  try {
+    await new Promise<void>((resolvePromise, reject) => {
+      server.once("error", reject);
+      server.listen(port, host, () => {
+        server.off("error", reject);
+        resolvePromise();
+      });
     });
-  });
+  } catch (error: unknown) {
+    await subscriptions.close();
+    throw error;
+  }
   try {
     writeFileSync(options.paths.daemonPid, String(process.pid), {encoding: "utf8", mode: 0o600});
     try {
@@ -122,6 +165,7 @@ export async function startCommonsDaemonServer(
     }
   } catch (error: unknown) {
     await closeServer(server);
+    await subscriptions.close();
     throw error;
   }
   const url = `http://${host}:${String(port)}`;
@@ -135,6 +179,7 @@ export async function startCommonsDaemonServer(
     closePromise ??= (async () => {
       try {
         await closeServer(server);
+        await subscriptions.close();
         removeOwnedPid(options.paths.daemonPid, process.pid);
       } finally {
         resolveWait?.();

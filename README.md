@@ -61,6 +61,7 @@ open.
 - [Built-in E2E and runtime smoke boundary](docs/testing/built-in-e2e.md)
 - [CLI command manifest](docs/testing/cli-command-manifest.md)
 - [Package install lifecycle](docs/testing/package-install-lifecycle.md)
+- [Remote subscription supervision](docs/testing/remote-subscription-supervision.md)
 
 ## Non-negotiable outcomes
 

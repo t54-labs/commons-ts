@@ -312,6 +312,9 @@ print(digest.hexdigest())`,
   assert.ok(
     manifest.files.some((file) => file.path === "dist/cli/command-manifest.json"),
   );
+  assert.ok(
+    manifest.files.some((file) => file.path === "dist/cli/typescript-command-manifest.json"),
+  );
   const tarball = join(packDirectory, manifest.filename);
 
   runNpm(
@@ -336,6 +339,14 @@ print(digest.hexdigest())`,
   );
   assert.equal(installedCommandManifest.rows.length, 95);
   assert.equal(installedCommandManifest.extensions.length, 10);
+  const installedTypeScriptCommandManifest = JSON.parse(
+    readFileSync(
+      join(installedPackage, "dist", "cli", "typescript-command-manifest.json"),
+      "utf8",
+    ),
+  );
+  assert.equal(installedTypeScriptCommandManifest.decision, "ADR 0020");
+  assert.equal(installedTypeScriptCommandManifest.rows.length, 4);
 
   const environment = isolatedEnvironment();
   environment.HOME = userHome;
@@ -344,7 +355,7 @@ print(digest.hexdigest())`,
   environment.PATH = minimalPath(binDirectory);
 
   const rowByPath = new Map(
-    installedCommandManifest.rows.map((row) => [row.path.join("\0"), {
+    [...installedCommandManifest.rows, ...installedTypeScriptCommandManifest.rows].map((row) => [row.path.join("\0"), {
       path: [...row.path],
       aliases: [...row.aliases],
       tokens: row.arguments
@@ -379,7 +390,7 @@ print(digest.hexdigest())`,
       tokens: row.tokens,
     })),
   ]);
-  assert.equal(leafEntries.length, 97);
+  assert.equal(leafEntries.length, 101);
 
   const groups = new Map([["", {path: [], children: []}]]);
   for (const entry of leafEntries) {
@@ -400,7 +411,7 @@ print(digest.hexdigest())`,
     })),
     ...leafEntries,
   ];
-  assert.equal(helpEntries.length, 127);
+  assert.equal(helpEntries.length, 132);
   for (const entry of helpEntries) {
     for (const argv of [
       [...entry.path, "--help"],

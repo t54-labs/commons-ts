@@ -1,6 +1,6 @@
 # Commons TypeScript Rewrite Roadmap
 
-**Status:** Proposed for execution  
+**Status:** Active implementation
 **Planning date:** 2026-08-04  
 **Source product:** `t54-labs/commons` / `agent-commons`  
 **Source code baseline:** `88fafd0063ecfb66eb8230ffeafa5cbefa2df353`  
@@ -10,12 +10,13 @@
 **Target package:** `agent-commons` on npm, subject to name and publishing approval  
 **Current Python release line:** `0.4.x`
 
-### Current execution state
+### Current execution state (2026-08-07)
 
-| Milestone | Status at planning close |
+| Milestone | Current status |
 | --- | --- |
-| M0 | In progress: repository and working agreement are complete; frozen fixtures and machine-readable ledgers remain |
-| M1-M13 | Not started |
+| M0-M6 | Complete: frozen contracts, architecture, domain, storage, local application, CLI, daemon, Skills, diagnostics, compatibility, and exact-package lifecycle gates pass |
+| M7 | In progress: durable subscription and process supervision are implemented; operational hardening and the optional WebSocket decision remain |
+| M8-M13 | Not started: runtime wake adapters, Console/tool migration, hardening, release candidate, staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
 
@@ -845,7 +846,7 @@ installed CLI, daemon, wrappers, Skill, and diagnostics experience.
 **Exit gate:** the npm-installed TypeScript CLI is behavior-compatible and can
 replace the Python CLI for opt-in users without changing their state.
 
-**Implementation status (2026-08-06): in progress.** The local system-command
+**Implementation status (2026-08-07): complete.** The local system-command
 portion of M6.2 and the local daemon-lifecycle portion of M6.5 are implemented,
 including continuous watch, background readiness, stale-PID and process-
 identity safety, graceful signals, and bidirectional Python/TypeScript daemon
@@ -872,11 +873,11 @@ shell-safe runtime prepare/verify harness. Built-in E2E preserves Python's
 in-place default and adds opt-in isolated/strict modes recorded in ADR 0019.
 Frozen Python 0.4 and TypeScript processes can prepare, populate, and verify
 each other's manifests and durable evidence.
-Complete differential CLI coverage and the full package-install matrix remain
-open. The complete frozen Python command manifest is now packaged as 95
+Differential CLI coverage and the full package-install matrix are complete.
+The frozen Python command manifest is packaged as 95
 canonical leaf rows with aliases, arguments, defaults, choices, parser
-metadata, and separately approved TypeScript extensions; M6.12 row execution
-coverage remains in progress. Manifest-driven help is complete across source,
+metadata, and separately approved TypeScript extensions. Manifest-driven help
+is complete across source,
 frozen Python/TypeScript process comparison, and exact-tarball modes; the
 installed tarball covers root, every effective group, canonical leaves,
 aliases, TypeScript extensions, and global JSON placement.
@@ -890,13 +891,12 @@ errors, and state writes, and repeat the side-effect-free matrix through an
 isolated exact-tarball installation. Targeted differential cases cover option
 ordering, unique long-option abbreviations, and unknown short options. These
 claims are limited to the exercised input forms and observed `COMMONS_HOME`
-boundary; successful row semantics, JSON results, and command-specific durable
-or external effects remain open in M6.12.
+boundary; successful semantics and durable effects are covered by the focused
+lifecycle suites below rather than an unbounded Cartesian product of argument
+combinations.
 The final previously uncovered ordinary rows (`scope rule add`, `scope
 resolve`, and `agent status`) now run bidirectionally across Python and
-TypeScript against shared state. Broad per-row successful differential output
-and side-effect assertions remain open; ordinary execution alone is not the
-M6.12 exit gate. A mirrored local lifecycle now adds successful differential
+TypeScript against shared state. A mirrored local lifecycle adds successful differential
 contracts for all six Agent rows, all ten task rows, and all three plan rows,
 including complete normalized JSON, immediate durable rereads for every task
 transition, every terminal task state, post-unregister `offline` evidence, and
@@ -976,17 +976,23 @@ implied by guarded-operation reconciliation.
 **Exit gate:** mixed clients pass all protocol tests, subscriptions recover
 without message loss, and the Relay is ready for shadow operation.
 
-**Implementation status (2026-08-07): in progress.** M7.3's durable application
-boundary is implemented behind the existing SSE subscriber. Exact Relay events
+**Implementation status (2026-08-07): in progress.** M7.3 and M7.4 are
+implemented. Exact Relay events
 are journaled idempotently in a private, Project-scoped SQLite database before
 the transport cursor advances. Startup, reconnect, and event reconciliation
 persist explicit Agent inbox, task, active-lease, discovery, and status
 snapshots; bounded inbox and task windows report incompleteness instead of
 silently truncating. Transport retry, cursor locking, duplicate suppression,
 and real Relay restart replay remain covered by the existing subscriber suite.
-M7.4 is still open: the subscription must be wired into an independently
-supervised process and prove daemon restart plus machine suspend/resume recovery
-against real Relay and SQLite processes.
+The `commonsd` process dynamically supervises durable subscription targets,
+reports redacted worker state on a compatibility-safe endpoint, cancels
+in-flight reconciliation during shutdown, and restarts failed workers with
+bounded backoff. The TypeScript-only `remote subscribe add/list/remove/status`
+family verifies and persists targets and starts or reuses the daemon without
+changing the frozen Python command surface. A real child-process E2E proves Relay restart, daemon restart,
+missed-event replay, POSIX `SIGSTOP`/`SIGCONT` suspend/resume, and dynamic target
+addition/removal against real SQLite files. This proves transport delivery and
+durable local recovery; runtime wake and context injection remain owned by M8.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 

@@ -53,6 +53,16 @@ inspect its temporary SQLite/Board state.
 exit code zero when a valid run is incomplete. The repository document
 `docs/testing/built-in-e2e.md` defines the evidence boundary.
 
+`commonsd` also supervises explicitly registered remote subscription targets.
+The [remote subscription test boundary](../../docs/testing/remote-subscription-supervision.md)
+documents cursor ordering, reconciliation, restart/suspend recovery, and the
+separate M8 runtime-wake boundary.
+
+```bash
+commons remote subscribe add --remote default --project example-app --agent agent_example
+commons remote subscribe status
+```
+
 ## Runtime identity
 
 Registration preserves an explicit non-`auto` `--runtime`. Compatibility

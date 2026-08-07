@@ -2,7 +2,11 @@ import type {EventCursorStore} from "../config/index.js";
 import type {RemoteClientError} from "../contracts/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
-import type {RemoteSubscriptionStore} from "../storage/index.js";
+import type {
+  RecordRemoteSubscriptionEventResult,
+  RemoteSubscriptionSnapshot,
+  RemoteSubscriptionStore,
+} from "../storage/index.js";
 import type {RelayEvent} from "../contracts/index.js";
 import type {ReconciliationReason} from "./event-subscriber.js";
 import {runEventSubscriber} from "./event-subscriber.js";
@@ -22,6 +26,8 @@ export interface RemoteReconciliationServiceOptions {
   maxInboxMessages?: number;
   taskLimit?: number;
   now?: DateFactory;
+  onEventPersisted?(event: RelayEvent, result: RecordRemoteSubscriptionEventResult): void;
+  onReconciled?(snapshot: RemoteSubscriptionSnapshot): void;
 }
 
 export interface RemoteReconciliationService {
@@ -126,13 +132,14 @@ export function createRemoteReconciliationService(
     subscriber,
     agentId,
     applyEvent: (event) => {
-      options.store.recordEvent({
+      const result = options.store.recordEvent({
         remote,
         project,
         subscriber,
         event,
         received_at: utcTimestamp(now),
       });
+      options.onEventPersisted?.(event, result);
     },
     reconcile: async (reason, eventId) => {
       const [status, agents, inbox, tasks, leases] = await Promise.all([
@@ -148,7 +155,7 @@ export function createRemoteReconciliationService(
         options.client.listTasks({limit: taskLimit}, project),
         options.client.listLeases(true, project),
       ]);
-      options.store.saveSnapshot({
+      const snapshot: RemoteSubscriptionSnapshot = {
         remote,
         project,
         subscriber,
@@ -167,7 +174,9 @@ export function createRemoteReconciliationService(
           leases,
         },
         reconciled_at: utcTimestamp(now),
-      });
+      };
+      options.store.saveSnapshot(snapshot);
+      options.onReconciled?.(snapshot);
     },
   };
 }

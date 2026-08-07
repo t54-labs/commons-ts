@@ -47,9 +47,25 @@ that the daemon can open current Commons state.
    application API. The display interval also acts as periodic full
    reconciliation. Signals abort the iterator and allow the CLI to emit its
    final successful result.
-10. Remote SSE subscription and sleep/wake runtime adapters will use this
-    process foundation in Milestones 7 and 8. The existence of `commonsd` alone
-    is not a claim that remote wake/resume delivery is complete.
+10. The TypeScript daemon also supervises explicitly registered remote
+    subscription targets from the private remote-subscription SQLite database.
+    It discovers additions and removals without a daemon restart, runs one
+    cursor owner per Relay/Project/subscriber tuple, and restarts a failed
+    worker with bounded backoff.
+11. Keep the frozen `/health` response compatible. Redacted worker state is
+    exposed separately at `GET /subscriptions`; tokens, message bodies, and
+    raw transport errors are never returned there.
+12. Daemon shutdown aborts both event streams and in-flight reconciliation
+    requests before closing the subscription database. A stopped target must
+    release its cursor ownership before a replacement starts.
+13. Runtime-specific wake/resume adapters use this process foundation in M8.
+    The existence of a running subscriber is not a claim that an idle or
+    terminated model loop consumed the delivered work.
+14. `remote subscribe add` verifies daemon capability after start/reuse. A
+    healthy legacy daemon is replaced only when its local subscription endpoint
+    returns 404; other failures are reported without stopping the process. The
+    replacement must pass `/subscriptions` verification before the command
+    succeeds.
 
 ## Failure behavior
 
@@ -82,3 +98,7 @@ that the daemon can open current Commons state.
 - Continuous watch emits multiple snapshots and exits zero on SIGINT.
 - Python-daemon/TypeScript-controller and TypeScript-daemon/Python-controller
   process matrices.
+- Dynamic target addition/removal, Relay restart, daemon restart, and POSIX
+  suspend/resume against real child processes and SQLite files.
+- Frozen Python daemon detection, safe replacement with TypeScript, capability
+  re-verification, and Python-controller shutdown of the replacement.

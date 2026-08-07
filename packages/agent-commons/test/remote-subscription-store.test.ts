@@ -33,6 +33,44 @@ afterEach(() => {
 });
 
 describe("remote subscription store", () => {
+  it("atomically registers, updates, disables, and removes supervised targets", () => {
+    const directory = mkdtempSync(join(tmpdir(), "commons-remote-subscription-targets-"));
+    directories.push(directory);
+    const paths = createCommonsPaths({COMMONS_HOME: directory});
+    const timestamps = [
+      new Date("2026-08-07T09:31:00Z"),
+      new Date("2026-08-07T09:32:00Z"),
+    ];
+    const store = openRemoteSubscriptionStore({paths, now: () => timestamps.shift()!});
+    const scope = {remote: "default", project: "platform", subscriber: "agent_reader"};
+    try {
+      expect(store.upsertTarget({...scope, agent_id: "agent_reader"})).toEqual({
+        ...scope,
+        agent_id: "agent_reader",
+        enabled: true,
+        updated_at: "2026-08-07T09:31:00Z",
+      });
+      expect(store.listTargets(true)).toHaveLength(1);
+      expect(
+        store.upsertTarget({...scope, agent_id: "agent_reader_2", enabled: false}),
+      ).toEqual({
+        ...scope,
+        agent_id: "agent_reader_2",
+        enabled: false,
+        updated_at: "2026-08-07T09:32:00Z",
+      });
+      expect(store.listTargets(true)).toEqual([]);
+      expect(store.listTargets()).toEqual([
+        expect.objectContaining({...scope, agent_id: "agent_reader_2", enabled: false}),
+      ]);
+      expect(store.removeTarget(scope)).toBe(true);
+      expect(store.removeTarget(scope)).toBe(false);
+      expect(store.listTargets()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   it("persists idempotent events and monotonic reconciliation snapshots privately", () => {
     const {paths, store, scope, event} = fixture();
     try {

@@ -2,12 +2,22 @@ export {
   daemonLogs,
   daemonPort,
   daemonStatus,
+  daemonSubscriptions,
   daemonUrl,
   processIsAlive,
   readDaemonPid,
   startDaemonBackground,
+  startSubscriptionDaemon,
   stopDaemon,
 } from "./control.js";
+export {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
+export type {
+  RemoteSubscriptionSupervisorOptions,
+  RemoteSubscriptionSupervisorStatus,
+  RemoteSubscriptionWorkerPhase,
+  RemoteSubscriptionWorkerStatus,
+  RunningRemoteSubscriptionSupervisor,
+} from "./subscription-supervisor.js";
 export type {DaemonControlOptions, DaemonStatus} from "./control.js";
 export {runCommonsDaemonUntilSignal, startCommonsDaemonServer} from "./server.js";
 export type {

@@ -265,6 +265,75 @@ describe("Relay HTTP client", () => {
     );
   });
 
+  it("cancels in-flight reconciliation requests when its supervising worker stops", async () => {
+    const server = createServer((_request, _response) => {
+      // Keep the request open until the client-side supervisor aborts it.
+    });
+    rawServers.push(server);
+    const url = await listenRaw(server);
+    const controller = new AbortController();
+    const client = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), url),
+      timeoutMs: 5_000,
+      signal: controller.signal,
+    });
+    clients.push(client);
+
+    const startedAt = Date.now();
+    const request = client.request({
+      method: "GET",
+      path: "/blocked-reconciliation",
+      requireAuth: false,
+      retry: false,
+    });
+    setTimeout(() => controller.abort(), 25);
+    await expect(request).rejects.toMatchObject({code: "relay_request_cancelled"});
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it("cancels retry backoff and event streams through the client lifecycle signal", async () => {
+    const server = createServer((request, response) => {
+      if (request.url?.startsWith("/v1/events")) {
+        response.writeHead(200, {"Content-Type": "text/event-stream"});
+        response.write(": keep-alive\n\n");
+        return;
+      }
+      response.writeHead(503, {"Content-Type": "application/json"});
+      response.end(JSON.stringify({error: "retry later"}));
+    });
+    rawServers.push(server);
+    const url = await listenRaw(server);
+
+    const retryController = new AbortController();
+    const retryClient = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), url),
+      retryDelaysMs: [5_000],
+      signal: retryController.signal,
+    });
+    clients.push(retryClient);
+    const retryStartedAt = Date.now();
+    const retryRequest = retryClient.request({
+      method: "GET",
+      path: "/retry",
+      requireAuth: false,
+    });
+    setTimeout(() => retryController.abort(), 25);
+    await expect(retryRequest).rejects.toMatchObject({code: "relay_request_cancelled"});
+    expect(Date.now() - retryStartedAt).toBeLessThan(1_000);
+
+    const streamController = new AbortController();
+    const streamClient = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), url),
+      eventStreamTimeoutMs: 5_000,
+      signal: streamController.signal,
+    });
+    clients.push(streamClient);
+    const stream = streamClient.streamEvents();
+    const next = stream.next();
+    setTimeout(() => streamController.abort(), 25);
+    await expect(next).resolves.toEqual({done: true, value: undefined});
+  });
+
   it("preserves retryable status when an event proxy returns HTML", async () => {
     const server = createServer((_request, response) => {
       response.writeHead(503, {"Content-Type": "text/html"});

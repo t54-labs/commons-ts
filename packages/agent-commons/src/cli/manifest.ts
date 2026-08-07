@@ -1,4 +1,5 @@
 import rawCommandManifest from "./command-manifest.json" with {type: "json"};
+import rawTypeScriptCommandManifest from "./typescript-command-manifest.json" with {type: "json"};
 
 export interface CliArgumentManifest {
   dest: string;
@@ -67,6 +68,12 @@ export interface CliCommandManifest {
 }
 
 export const commandManifest = rawCommandManifest as CliCommandManifest;
+
+export const typeScriptCommandManifest = rawTypeScriptCommandManifest as {
+  schemaVersion: number;
+  decision: string;
+  rows: CliCommandManifestRow[];
+};
 
 export const topLevelCommands = [
   "version",
