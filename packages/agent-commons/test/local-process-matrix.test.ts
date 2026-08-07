@@ -687,6 +687,303 @@ function localLifecycleContract(client: Runtime, home: string): Record<string, u
   }, home, false) as Record<string, unknown>;
 }
 
+function normalizeTiedMessageOrder(
+  messages: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  for (let index = 1; index < messages.length; index += 1) {
+    const previous = Date.parse(String(messages[index - 1]?.["created_at"]));
+    const current = Date.parse(String(messages[index]?.["created_at"]));
+    expect(Number.isFinite(previous)).toBe(true);
+    expect(Number.isFinite(current)).toBe(true);
+    expect(previous).toBeGreaterThanOrEqual(current);
+  }
+  const normalized: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < messages.length;) {
+    const timestamp = messages[index]?.["created_at"];
+    let end = index + 1;
+    while (end < messages.length && messages[end]?.["created_at"] === timestamp) end += 1;
+    normalized.push(
+      ...messages.slice(index, end).sort((left, right) => {
+        const leftKey = `${String(left["message_type"])}\0${String(left["body"])}`;
+        const rightKey = `${String(right["message_type"])}\0${String(right["body"])}`;
+        return leftKey.localeCompare(rightKey);
+      }),
+    );
+    index = end;
+  }
+  return normalized;
+}
+
+function waitForNextClockSecond(): void {
+  const initialSecond = Math.floor(Date.now() / 1_000);
+  const waitArray = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  while (Math.floor(Date.now() / 1_000) === initialSecond) {
+    Atomics.wait(waitArray, 0, 0, 25);
+  }
+}
+
+function localMessageContextContract(client: Runtime, home: string): Record<string, unknown> {
+  const user = invokeJson<Record<string, unknown>>(client, home, "user", "set", "--name", "Sergio");
+  const sender = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "codex",
+    "--name",
+    "sender",
+  );
+  const recipient = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "claude-code",
+    "--name",
+    "recipient",
+  );
+  const senderId = String(sender["agent_id"]);
+  const recipientId = String(recipient["agent_id"]);
+  const task = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "create",
+    "Message context lifecycle",
+    "--owner",
+    senderId,
+  );
+  const taskId = String(task["task_id"]);
+
+  const direct = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "send",
+    recipientId,
+    "Question token=direct-secret",
+    "--sender",
+    senderId,
+    "--task",
+    taskId,
+    "--type",
+    "question",
+  );
+  const directId = String(direct["message_id"]);
+  expect(direct).toMatchObject({redacted: true});
+  waitForNextClockSecond();
+  const broadcast = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "broadcast",
+    "Status AKIA1234567890ABCDEF",
+    "--sender",
+    senderId,
+    "--task",
+    taskId,
+    "--type",
+    "status",
+  );
+  const broadcastId = String(broadcast["message_id"]);
+  const broadcastRead = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "read",
+    broadcastId,
+  );
+  expect(broadcastRead).toMatchObject({
+    body: "Status [REDACTED]",
+    message_type: "status",
+    recipient_agent_id: null,
+    sender_agent_id: senderId,
+    task_id: taskId,
+  });
+  expect(broadcastRead["thread_id"]).toBe(broadcast["thread_id"]);
+  expect(broadcastRead["thread_id"]).not.toBe(direct["thread_id"]);
+  const recipientInbox = normalizeTiedMessageOrder(
+    invokeJson<Array<Record<string, unknown>>>(
+      client,
+      home,
+      "msg",
+      "inbox",
+      "--agent",
+      recipientId,
+    ),
+  );
+  expect(recipientInbox).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({message_id: directId}),
+      expect.objectContaining({message_id: broadcastId}),
+    ]),
+  );
+  const directRead = invokeJson<Record<string, unknown>>(client, home, "msg", "read", directId);
+  expect(directRead).toMatchObject({
+    body: "Question token=[REDACTED]",
+    message_type: "question",
+    recipient_agent_id: recipientId,
+    sender_agent_id: senderId,
+    task_id: taskId,
+  });
+
+  waitForNextClockSecond();
+  const reply = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "reply",
+    directId,
+    "Answer password=reply-secret",
+    "--sender",
+    recipientId,
+  );
+  const replyId = String(reply["message_id"]);
+  const replyRead = invokeJson<Record<string, unknown>>(client, home, "msg", "read", replyId);
+  expect(replyRead).toMatchObject({
+    body: "Answer password=[REDACTED]",
+    message_type: "answer",
+    recipient_agent_id: senderId,
+    sender_agent_id: recipientId,
+    task_id: taskId,
+    thread_id: direct["thread_id"],
+  });
+  const ack = invokeJson<Record<string, unknown>>(client, home, "msg", "ack", directId);
+  expect(ack).toEqual({ok: true, message_id: directId});
+  const ackedRead = invokeJson<Record<string, unknown>>(client, home, "msg", "read", directId);
+  expect(ackedRead["acked_at"]).toEqual(expect.any(String));
+  const senderInbox = normalizeTiedMessageOrder(
+    invokeJson<Array<Record<string, unknown>>>(client, home, "inbox", "--agent", senderId),
+  );
+  expect(senderInbox).toEqual(
+    expect.arrayContaining([expect.objectContaining({message_id: replyId})]),
+  );
+
+  waitForNextClockSecond();
+  const publishedContext = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "context",
+    "publish",
+    "--task",
+    taskId,
+    "--summary",
+    "Context password=context-secret",
+    "--agent",
+    senderId,
+  );
+  waitForNextClockSecond();
+  const contextRequest = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "context",
+    "request",
+    `@${senderId}`,
+    "--task",
+    taskId,
+    "--reason",
+    "Need token=request-secret",
+    "--sender",
+    recipientId,
+  );
+  const publishedContextRead = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "read",
+    String(publishedContext["message_id"]),
+  );
+  expect(publishedContextRead).toMatchObject({
+    body: "Context password=[REDACTED]",
+    message_type: "context",
+    recipient_agent_id: null,
+    sender_agent_id: senderId,
+    task_id: taskId,
+    thread_id: publishedContext["thread_id"],
+  });
+  const contextRequestRead = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "read",
+    String(contextRequest["message_id"]),
+  );
+  expect(contextRequestRead).toMatchObject({
+    body: "Context request: Need token=[REDACTED]",
+    message_type: "context-request",
+    recipient_agent_id: senderId,
+    sender_agent_id: recipientId,
+    task_id: taskId,
+    thread_id: contextRequest["thread_id"],
+  });
+  expect(
+    new Set([
+      directId,
+      broadcastId,
+      replyId,
+      String(publishedContext["message_id"]),
+      String(contextRequest["message_id"]),
+    ]).size,
+  ).toBe(5);
+  const shownContext = normalizeTiedMessageOrder(
+    invokeJson<Array<Record<string, unknown>>>(client, home, "context", "show", "--task", taskId),
+  );
+  expect(shownContext).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        body: "Context password=[REDACTED]",
+        message_id: publishedContext["message_id"],
+        sender_agent_id: senderId,
+        task_id: taskId,
+      }),
+    ]),
+  );
+  const finalInbox = normalizeTiedMessageOrder(
+    invokeJson<Array<Record<string, unknown>>>(
+      client,
+      home,
+      "msg",
+      "inbox",
+      "--agent",
+      senderId,
+    ),
+  );
+  expect(finalInbox).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        message_id: contextRequest["message_id"],
+        recipient_agent_id: senderId,
+        sender_agent_id: recipientId,
+      }),
+    ]),
+  );
+
+  return normalizedEvidence({
+    user,
+    sender,
+    recipient,
+    task,
+    direct,
+    broadcast,
+    broadcast_read: broadcastRead,
+    recipient_inbox: recipientInbox,
+    direct_read: directRead,
+    reply,
+    reply_read: replyRead,
+    ack,
+    acked_read: ackedRead,
+    sender_inbox: senderInbox,
+    published_context: publishedContext,
+    published_context_read: publishedContextRead,
+    context_request: contextRequest,
+    context_request_read: contextRequestRead,
+    shown_context: shownContext,
+    final_inbox: finalInbox,
+  }, home, false) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -696,6 +993,14 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches the complete local message and context lifecycle", () => {
+    const pythonHome = makeTemporaryDirectory();
+    const typescriptHome = makeTemporaryDirectory();
+    expect(localMessageContextContract(runtime("typescript"), typescriptHome)).toEqual(
+      localMessageContextContract(runtime("python"), pythonHome),
+    );
+  }, 60_000);
+
   it("matches the complete local Agent, task, and plan lifecycle", () => {
     const pythonHome = makeTemporaryDirectory();
     const typescriptHome = makeTemporaryDirectory();

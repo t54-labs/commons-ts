@@ -82,6 +82,17 @@ intermediate and terminal task state, a two-version plan diff, and an explicit
 post-unregister `offline` reread. This is successful differential output and
 durable-state coverage rather than only shared-state readability.
 
+The message/context lifecycle applies the same complete-output method to all
+seven local message/inbox rows and all three local context rows. It verifies
+direct and broadcast delivery, reply thread linkage, sender/recipient/task
+relationships, ACK persistence, the top-level `inbox` alias, context publish
+and request visibility, and secret redaction before comparing the two runtime
+contracts. Raw IDs prove the direct, broadcast, reply, context, sender,
+recipient, task, and thread relationships before normalization. Message
+collections must remain newest-first. The fixture separates writes across
+clock seconds so ordering is observable; only records that still have exactly
+equal timestamps are sorted by stable type/body keys.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript
