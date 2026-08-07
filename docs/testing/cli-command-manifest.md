@@ -100,6 +100,14 @@ two, force-release persistence, and the final resource history. The two lease
 generations are written in separate clock seconds so their public ordering is
 also compared.
 
+The artifact/audit/export lifecycle mirrors all three artifact rows, all four
+audit rows, and both export rows. It verifies deterministic artifact hashes,
+stored redaction and visibility downgrade, list/show identity, newest-first
+audit views, cross-runtime chain verification, task/resource filtering, and
+the complete Markdown reports. Embedded generated IDs, paths, and ISO
+timestamps are normalized in report strings; event sequence, type, ordering,
+and content remain part of the comparison.
+
 Human-output compatibility is centralized rather than duplicated per command.
 The renderer matches Python's status, inbox-envelope, conflict, and `ok`
 formats, then falls back to stable sorted JSON. Real Python and TypeScript

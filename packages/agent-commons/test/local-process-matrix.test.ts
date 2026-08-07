@@ -330,6 +330,7 @@ function normalizedEvidence(value: unknown, home: string, sortArrays = true): un
     return value
       .replaceAll(canonicalHome, "<commons-home>")
       .replaceAll(home, "<commons-home>")
+      .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/gu, "<timestamp>")
       .replace(/\bSergio-(?=(?:codex|claude-code)-[ab]\b)/gu, "")
       .replace(
         /\b(agent|artifact|lease|msg|operation|plan|runtime|task|thread)_[0-9a-f]{16}\b/gu,
@@ -1223,6 +1224,240 @@ function localLeaseResourceContract(client: Runtime, home: string): Record<strin
   }, home, false) as Record<string, unknown>;
 }
 
+function normalizeTiedAuditOrder(
+  events: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  for (let index = 1; index < events.length; index += 1) {
+    const previous = Date.parse(String(events[index - 1]?.["created_at"]));
+    const current = Date.parse(String(events[index]?.["created_at"]));
+    expect(Number.isFinite(previous)).toBe(true);
+    expect(Number.isFinite(current)).toBe(true);
+    expect(previous).toBeGreaterThanOrEqual(current);
+  }
+  const normalized: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < events.length;) {
+    const timestamp = events[index]?.["created_at"];
+    let end = index + 1;
+    while (end < events.length && events[end]?.["created_at"] === timestamp) end += 1;
+    normalized.push(
+      ...events.slice(index, end).sort((left, right) => {
+        const leftKey = `${String(left["event_type"])}\0${String(left["event_id"])}`;
+        const rightKey = `${String(right["event_type"])}\0${String(right["event_id"])}`;
+        return leftKey.localeCompare(rightKey);
+      }),
+    );
+    index = end;
+  }
+  return normalized;
+}
+
+function localArtifactAuditExportContract(client: Runtime, home: string): Record<string, unknown> {
+  const safePath = join(home, "safe.log");
+  const secretPath = join(home, "secret.log");
+  writeFileSync(safePath, "artifact fixture ok\n", "utf8");
+  writeFileSync(secretPath, "api_key=typescript-artifact-secret\n", "utf8");
+
+  const user = invokeJson<Record<string, unknown>>(client, home, "user", "set", "--name", "Sergio");
+  const agent = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "agent",
+    "register",
+    "--runtime",
+    "codex",
+    "--name",
+    "artifact-audit",
+  );
+  const agentId = String(agent["agent_id"]);
+  waitForNextClockSecond();
+  const task = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "task",
+    "create",
+    "Artifact audit export",
+    "--owner",
+    agentId,
+  );
+  const taskId = String(task["task_id"]);
+  waitForNextClockSecond();
+  const plan = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "plan",
+    "publish",
+    "--task",
+    taskId,
+    "--summary",
+    "Publish stable evidence",
+    "--agent",
+    agentId,
+  );
+  waitForNextClockSecond();
+  const message = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "msg",
+    "broadcast",
+    "Artifact evidence ready",
+    "--sender",
+    agentId,
+    "--task",
+    taskId,
+  );
+  waitForNextClockSecond();
+  const lease = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "lease",
+    "acquire",
+    "env:audit/staging",
+    "--mode",
+    "exclusive",
+    "--agent",
+    agentId,
+  );
+  waitForNextClockSecond();
+  const safeArtifact = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "artifact",
+    "attach",
+    "--task",
+    taskId,
+    "--type",
+    "safe-log",
+    "--path",
+    safePath,
+  );
+  waitForNextClockSecond();
+  const secretArtifact = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "artifact",
+    "attach",
+    "--task",
+    taskId,
+    "--type",
+    "secret-risk",
+    "--path",
+    secretPath,
+    "--visibility",
+    "public",
+  );
+  const safeArtifactId = String(safeArtifact["artifact_id"]);
+  const secretArtifactId = String(secretArtifact["artifact_id"]);
+  expect(secretArtifactId).not.toBe(safeArtifactId);
+  expect(secretArtifact).toMatchObject({redacted: true, visibility: "human-only"});
+  expect(readFileSync(String(secretArtifact["stored_path"]), "utf8")).toBe(
+    "api_key=[REDACTED]\n",
+  );
+
+  const artifacts = invokeJson<Array<Record<string, unknown>>>(
+    client,
+    home,
+    "artifact",
+    "list",
+    "--task",
+    taskId,
+  );
+  expect(artifacts).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({artifact_id: safeArtifactId, sha256: safeArtifact["sha256"]}),
+      expect.objectContaining({
+        artifact_id: secretArtifactId,
+        sha256: secretArtifact["sha256"],
+        visibility: "human-only",
+      }),
+    ]),
+  );
+  const shownArtifact = invokeJson<Record<string, unknown>>(
+    client,
+    home,
+    "artifact",
+    "show",
+    secretArtifactId,
+  );
+  expect(shownArtifact).toMatchObject({
+    artifact_id: secretArtifactId,
+    artifact_type: "secret-risk",
+    sha256: secretArtifact["sha256"],
+    task_id: taskId,
+    visibility: "human-only",
+  });
+
+  const auditRecent = normalizeTiedAuditOrder(
+    invokeJson<Array<Record<string, unknown>>>(client, home, "audit", "recent", "--limit", "50"),
+  );
+  const auditTask = normalizeTiedAuditOrder(
+    invokeJson<Array<Record<string, unknown>>>(
+      client,
+      home,
+      "audit",
+      "task",
+      taskId,
+      "--limit",
+      "50",
+    ),
+  );
+  const auditResource = normalizeTiedAuditOrder(
+    invokeJson<Array<Record<string, unknown>>>(
+      client,
+      home,
+      "audit",
+      "resource",
+      "env:audit/staging",
+      "--limit",
+      "50",
+    ),
+  );
+  const auditVerify = invokeJson<Record<string, unknown>>(client, home, "audit", "verify");
+  expect(auditVerify).toMatchObject({errors: [], ok: true});
+  expect(auditTask).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({event_type: "artifact.attached", task_id: taskId}),
+      expect.objectContaining({event_type: "message.sent", task_id: taskId}),
+      expect.objectContaining({event_type: "plan.published", task_id: taskId}),
+      expect.objectContaining({event_type: "task.created", task_id: taskId}),
+    ]),
+  );
+  expect(auditResource).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        event_type: "lease.granted",
+        resource_id: "env:audit/staging",
+      }),
+    ]),
+  );
+  const taskExport = invokeJson<string>(client, home, "export", "task", taskId);
+  const resourceExport = invokeJson<string>(
+    client,
+    home,
+    "export",
+    "resource",
+    "env:audit/staging",
+  );
+
+  return normalizedEvidence({
+    user,
+    agent,
+    task,
+    plan,
+    message,
+    lease,
+    safe_artifact: safeArtifact,
+    secret_artifact: secretArtifact,
+    artifacts,
+    shown_artifact: shownArtifact,
+    audit_recent: auditRecent,
+    audit_task: auditTask,
+    audit_resource: auditResource,
+    audit_verify: auditVerify,
+    task_export: taskExport,
+    resource_export: resourceExport,
+  }, home, false) as Record<string, unknown>;
+}
+
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) {
     rmSync(directory, {force: true, recursive: true});
@@ -1232,6 +1467,24 @@ afterEach(() => {
 const matrixDescribe = pythonCli ? describe : describe.skip;
 
 matrixDescribe("Python 0.4 and TypeScript local process interoperability", () => {
+  it("matches the complete local artifact, audit, and export lifecycle", () => {
+    const pythonHome = makeTemporaryDirectory();
+    const typescriptHome = makeTemporaryDirectory();
+    const python = runtime("python");
+    const typescript = runtime("typescript");
+    expect(localArtifactAuditExportContract(typescript, typescriptHome)).toEqual(
+      localArtifactAuditExportContract(python, pythonHome),
+    );
+    expect(invokeJson(python, typescriptHome, "audit", "verify")).toMatchObject({
+      errors: [],
+      ok: true,
+    });
+    expect(invokeJson(typescript, pythonHome, "audit", "verify")).toMatchObject({
+      errors: [],
+      ok: true,
+    });
+  }, 90_000);
+
   it("matches the complete local lease and resource lifecycle", () => {
     const pythonHome = makeTemporaryDirectory();
     const typescriptHome = makeTemporaryDirectory();

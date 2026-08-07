@@ -906,6 +906,10 @@ task linkage, durable ACK, aliases, context requests, and redaction. A third
 mirrored lifecycle covers all seven lease and all three resource rows,
 including canonical aliases, TTL extension, conflict views, fenced release,
 epoch succession, force release, and durable resource history.
+A fourth mirrored lifecycle covers all three artifact, all four audit, and both
+export rows, including deterministic hashes, stored redaction, visibility
+downgrade, filtered audit views, chain verification, and complete Markdown
+reports.
 Durable remote subscription supervision is still owned by M7.3-M7.4 and is not
 implied by guarded-operation reconciliation.
 
