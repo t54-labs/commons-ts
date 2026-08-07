@@ -63,6 +63,13 @@ commons remote subscribe add --remote default --project example-app --agent agen
 commons remote subscribe status
 ```
 
+`commonsd` keeps liveness at `/health`, exposes identity-free aggregate state at
+`/ready`, and protects detailed `/subscriptions` with an automatically managed
+private token in `~/.commons/commonsd.token`. Use the CLI for detailed status;
+do not copy or share the daemon token. The
+[daemon readiness and privacy boundary](../../docs/testing/daemon-readiness-privacy.md)
+defines degraded exit behavior and process-level evidence.
+
 ## Relay operations
 
 The packaged TypeScript Relay preserves `/health` for liveness and adds

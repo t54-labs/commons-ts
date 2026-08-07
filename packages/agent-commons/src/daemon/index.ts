@@ -10,6 +10,12 @@ export {
   startSubscriptionDaemon,
   stopDaemon,
 } from "./control.js";
+export {
+  createDaemonControlToken,
+  daemonControlTokenMatches,
+  readDaemonControlToken,
+  removeOwnedDaemonControlToken,
+} from "./control-token.js";
 export {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
 export type {
   RemoteSubscriptionSupervisorOptions,

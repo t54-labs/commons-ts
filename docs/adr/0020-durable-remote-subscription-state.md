@@ -46,19 +46,20 @@ from authoritative Relay APIs.
    daemon polls that registry, adds or removes workers without restart, and
    retries unexpected worker exits with bounded backoff. Each worker owns one
    Relay/Project/subscriber cursor and one Agent-specific reconciliation view.
-9. Preserve the frozen daemon health contract. `GET /subscriptions` returns
-   only redacted phases, event high-water marks, timestamps, counters, and
-   error codes. It never returns Relay credentials or inbox content.
+9. Preserve the frozen daemon health contract. Public `GET /ready` returns only
+   aggregate counts. Owner-authenticated `GET /subscriptions` returns redacted
+   phases, event high-water marks, timestamps, counters, identifiers, and error
+   codes. It never returns Relay credentials or inbox content.
 10. Expose target lifecycle through the TypeScript-only
     `commons remote subscribe add/list/remove/status` command family. `add`
     verifies that the Agent exists, persists the target, and starts or reuses
     `commonsd`. These leaves are recorded separately from the frozen Python
     manifest and do not change Python 0.4 command behavior.
-11. A reused daemon must prove `GET /subscriptions`. When a healthy Python 0.4
-    daemon returns 404, stop it through the existing PID/identity guard, start
-    the current TypeScript daemon, and verify the endpoint. Do not replace a
-    daemon for timeouts, malformed responses, authentication failures, or an
-    unsafe PID identity.
+11. A reused daemon must prove private `GET /subscriptions`. When a healthy
+    Python 0.4 daemon returns 404, or an earlier TypeScript daemon returns the
+    incompatible old shape, stop it through the existing PID/identity guard,
+    start the current TypeScript daemon, and verify readiness. Do not replace a
+    daemon for timeouts, authentication failures, or an unsafe PID identity.
 
 The required write order is:
 

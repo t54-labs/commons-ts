@@ -7,6 +7,11 @@ import {canonicalJson} from "../core/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {openLocalStore} from "../storage/index.js";
 import {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
+import {
+  createDaemonControlToken,
+  daemonControlTokenMatches,
+  removeOwnedDaemonControlToken,
+} from "./control-token.js";
 
 export interface CommonsDaemonServerOptions {
   paths: CommonsPaths;
@@ -108,6 +113,9 @@ export async function startCommonsDaemonServer(
       ? {}
       : {restartDelaysMs: options.subscriptionRestartDelaysMs}),
   });
+  let daemonToken: string | null = null;
+  let startupComplete = false;
+  let closing = false;
 
   const server = createServer((request, response) => {
     if (request.method !== "GET") {
@@ -116,10 +124,41 @@ export async function startCommonsDaemonServer(
     }
     const pathname = new URL(request.url ?? "/", `http://${host}:${String(port)}`).pathname;
     if (pathname === "/health") {
-      writeJson(response, 200, {ok: true, pid: process.pid});
+      writeJson(response, startupComplete && !closing ? 200 : 503, {
+        ok: startupComplete && !closing,
+        pid: process.pid,
+      });
+      return;
+    }
+    if (pathname === "/ready") {
+      const status = subscriptions.status();
+      const ready = startupComplete && !closing && status.ready;
+      writeJson(response, ready ? 200 : 503, {
+        ok: ready,
+        pid: process.pid,
+        ready,
+        ...(!startupComplete
+          ? {reason: "daemon_starting"}
+          : closing
+            ? {reason: "daemon_stopping"}
+            : status.readiness_error_code === null
+              ? {}
+              : {reason: status.readiness_error_code}),
+        subscriptions: {
+          configured: status.configured,
+          running: status.running,
+          reconnecting: status.reconnecting,
+          degraded: status.degraded,
+        },
+      });
       return;
     }
     if (pathname === "/subscriptions") {
+      const authorization = String(request.headers.authorization ?? "");
+      if (daemonToken === null || !daemonControlTokenMatches(daemonToken, authorization)) {
+        writeJson(response, 401, {error: "unauthorized"});
+        return;
+      }
       writeJson(response, 200, subscriptions.status());
       return;
     }
@@ -157,15 +196,24 @@ export async function startCommonsDaemonServer(
     throw error;
   }
   try {
+    daemonToken = createDaemonControlToken(options.paths);
     writeFileSync(options.paths.daemonPid, String(process.pid), {encoding: "utf8", mode: 0o600});
     try {
       chmodSync(options.paths.daemonPid, 0o600);
     } catch (error: unknown) {
       if (!isPermissionError(error)) throw error;
     }
+    startupComplete = true;
   } catch (error: unknown) {
-    await closeServer(server);
-    await subscriptions.close();
+    try {
+      await closeServer(server);
+    } finally {
+      try {
+        await subscriptions.close();
+      } finally {
+        if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
+      }
+    }
     throw error;
   }
   const url = `http://${host}:${String(port)}`;
@@ -177,12 +225,17 @@ export async function startCommonsDaemonServer(
   });
   async function close(): Promise<void> {
     closePromise ??= (async () => {
+      closing = true;
       try {
         await closeServer(server);
-        await subscriptions.close();
-        removeOwnedPid(options.paths.daemonPid, process.pid);
       } finally {
-        resolveWait?.();
+        try {
+          await subscriptions.close();
+        } finally {
+          removeOwnedPid(options.paths.daemonPid, process.pid);
+          if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
+          resolveWait?.();
+        }
       }
     })();
     await closePromise;

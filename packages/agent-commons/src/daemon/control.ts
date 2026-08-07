@@ -12,6 +12,7 @@ import {fileURLToPath} from "node:url";
 import type {CommonsEnvironment, CommonsPaths} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
+import {readDaemonControlToken, removeOwnedDaemonControlToken} from "./control-token.js";
 
 export interface DaemonStatus {
   pid: number | null;
@@ -164,7 +165,9 @@ export async function daemonSubscriptions(
     return {ok: false, daemon, error: "commonsd is not healthy"};
   }
   try {
+    const token = readDaemonControlToken(options.paths);
     const response = await fetch(daemonUrl(environment, "/subscriptions"), {
+      ...(token === null ? {} : {headers: {Authorization: `Bearer ${token}`}}),
       signal: AbortSignal.timeout(1_000),
     });
     if (!response.ok) {
@@ -183,10 +186,55 @@ export async function daemonSubscriptions(
     ) {
       return {ok: false, daemon, error: "commonsd returned invalid subscription status"};
     }
-    return {ok: true, daemon, subscriptions};
+    const status = subscriptions as Record<string, unknown>;
+    const validCount = (value: unknown): boolean =>
+      Number.isSafeInteger(value) && Number(value) >= 0;
+    const valid =
+      status["enabled"] === true &&
+      typeof status["ready"] === "boolean" &&
+      validCount(status["configured"]) &&
+      validCount(status["running"]) &&
+      validCount(status["reconnecting"]) &&
+      validCount(status["degraded"]) &&
+      Number.isSafeInteger(status["registry_schema_version"]) &&
+      Number.isSafeInteger(status["registry_supported_schema_version"]) &&
+      (status["registry_error_code"] === null ||
+        typeof status["registry_error_code"] === "string") &&
+      Array.isArray(status["workers"]);
+    if (!valid) {
+      return {
+        ok: false,
+        capable: false,
+        capability_incompatible: true,
+        daemon,
+        error: "commonsd returned invalid subscription status",
+      };
+    }
+    const ready = status["ready"] === true;
+    return {
+      ok: ready,
+      capable: true,
+      ready,
+      daemon,
+      subscriptions,
+      ...(ready ? {} : {error: "commonsd subscriptions are not ready"}),
+    };
   } catch {
     return {ok: false, daemon, error: "commonsd subscription status request failed"};
   }
+}
+
+async function waitForSubscriptionReadiness(
+  options: DaemonControlOptions,
+  timeoutMs = 3_000,
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + timeoutMs;
+  let result = await daemonSubscriptions(options);
+  while (result["capable"] === true && result["ready"] !== true && Date.now() < deadline) {
+    await delay(50);
+    result = await daemonSubscriptions(options);
+  }
+  return result;
 }
 
 export function daemonLogs(
@@ -300,11 +348,13 @@ export async function startSubscriptionDaemon(
   if (daemon["ok"] !== true) {
     return {ok: false, daemon, error: "Commons daemon did not start"};
   }
-  const subscriptions = await daemonSubscriptions(options);
+  const subscriptions = await waitForSubscriptionReadiness(options);
   if (subscriptions["ok"] === true) {
     return {ok: true, daemon, subscriptions, replaced_legacy_daemon: false};
   }
-  if (subscriptions["http_status"] !== 404 || daemon["already_running"] !== true) {
+  const replaceableLegacyCapability =
+    subscriptions["http_status"] === 404 || subscriptions["capability_incompatible"] === true;
+  if (!replaceableLegacyCapability || daemon["already_running"] !== true) {
     return {
       ok: false,
       daemon,
@@ -332,7 +382,7 @@ export async function startSubscriptionDaemon(
       error: "TypeScript subscription daemon did not start",
     };
   }
-  const verified = await daemonSubscriptions(options);
+  const verified = await waitForSubscriptionReadiness(options);
   if (verified["ok"] !== true) {
     return {
       ok: false,
@@ -358,19 +408,23 @@ export async function stopDaemon(options: DaemonControlOptions): Promise<Record<
   const pid = readDaemonPid(options.paths.daemonPid);
   if (pid === null) {
     rmSync(options.paths.daemonPid, {force: true});
+    rmSync(options.paths.daemonToken, {force: true});
     return {ok: true, stopped: false, message: "no pid file"};
   }
   if (!processIsAlive(pid)) {
     rmSync(options.paths.daemonPid, {force: true});
+    rmSync(options.paths.daemonToken, {force: true});
     return {ok: true, stopped: false, message: "pid was not alive"};
   }
   if (!(await processBelongsToDaemon(pid, environment))) {
     return {ok: false, stopped: false, pid, error: "pid does not belong to commonsd"};
   }
+  const daemonToken = readDaemonControlToken(options.paths);
   process.kill(pid, "SIGTERM");
   for (let attempt = 0; attempt < 40; attempt += 1) {
     if (!processIsAlive(pid)) {
       removePidIfOwned(options.paths.daemonPid, pid);
+      if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
       return {ok: true, stopped: true, pid};
     }
     await delay(100);
@@ -383,6 +437,7 @@ export async function stopDaemon(options: DaemonControlOptions): Promise<Record<
   for (let attempt = 0; attempt < 20; attempt += 1) {
     if (!processIsAlive(pid)) {
       removePidIfOwned(options.paths.daemonPid, pid);
+      if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
       return {ok: true, stopped: true, pid, killed: true};
     }
     await delay(100);

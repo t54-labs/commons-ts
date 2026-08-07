@@ -9,7 +9,7 @@ import {canonicalJson} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
 
-const REMOTE_SUBSCRIPTION_SCHEMA_VERSION = 1;
+export const REMOTE_SUBSCRIPTION_SCHEMA_VERSION = 1;
 
 const REMOTE_SUBSCRIPTION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS subscription_meta (
@@ -97,6 +97,7 @@ export interface RecordRemoteSubscriptionEventResult {
 
 export interface RemoteSubscriptionStore {
   readonly path: string;
+  schemaVersion(): number;
   recordEvent(record: RemoteSubscriptionEventRecord): RecordRemoteSubscriptionEventResult;
   saveSnapshot(snapshot: RemoteSubscriptionSnapshot): void;
   getSnapshot(scope: RemoteSubscriptionScope): RemoteSubscriptionSnapshot | null;
@@ -240,6 +241,7 @@ export function openRemoteSubscriptionStore(options: {
   const path = options.paths.remoteSubscriptionDatabase;
   const database = new Database(path, {timeout: 30_000});
   const now = options.now ?? (() => new Date());
+  let schemaVersion = REMOTE_SUBSCRIPTION_SCHEMA_VERSION;
   try {
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
@@ -257,6 +259,8 @@ export function openRemoteSubscriptionStore(options: {
         code: "unsupported_schema_version",
         details: {path, expected: REMOTE_SUBSCRIPTION_SCHEMA_VERSION, actual: version},
       });
+    } else {
+      schemaVersion = Number(version);
     }
     for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
       if (existsSync(privatePath)) setPrivateMode(privatePath);
@@ -375,6 +379,7 @@ export function openRemoteSubscriptionStore(options: {
 
   return {
     path,
+    schemaVersion: () => schemaVersion,
     recordEvent: (record) => recordEventTransaction(record),
     saveSnapshot: (snapshot) => saveSnapshotTransaction(snapshot),
     getSnapshot: (scope) => {

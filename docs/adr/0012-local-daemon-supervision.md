@@ -52,20 +52,22 @@ that the daemon can open current Commons state.
     It discovers additions and removals without a daemon restart, runs one
     cursor owner per Relay/Project/subscriber tuple, and restarts a failed
     worker with bounded backoff.
-11. Keep the frozen `/health` response compatible. Redacted worker state is
-    exposed separately at `GET /subscriptions`; tokens, message bodies, and
-    raw transport errors are never returned there.
+11. Keep the frozen `/health` response compatible. Aggregate readiness is
+    exposed at public `GET /ready`; detailed worker state requires the private
+    daemon token at `GET /subscriptions`. Relay credentials, message bodies,
+    and raw transport errors are never returned there.
 12. Daemon shutdown aborts both event streams and in-flight reconciliation
     requests before closing the subscription database. A stopped target must
     release its cursor ownership before a replacement starts.
 13. Runtime-specific wake/resume adapters use this process foundation in M8.
     The existence of a running subscriber is not a claim that an idle or
     terminated model loop consumed the delivered work.
-14. `remote subscribe add` verifies daemon capability after start/reuse. A
-    healthy legacy daemon is replaced only when its local subscription endpoint
-    returns 404; other failures are reported without stopping the process. The
-    replacement must pass `/subscriptions` verification before the command
-    succeeds.
+14. `remote subscribe add` verifies daemon capability and bounded readiness
+    after start/reuse. A healthy Python daemon returning 404, or an earlier
+    TypeScript daemon returning the incompatible status shape, may be replaced
+    only through the existing process-identity guard. Authentication and unsafe
+    PID failures never authorize replacement. The replacement must pass private
+    `/subscriptions` verification before the command succeeds.
 
 ## Failure behavior
 
@@ -102,3 +104,5 @@ that the daemon can open current Commons state.
   suspend/resume against real child processes and SQLite files.
 - Frozen Python daemon detection, safe replacement with TypeScript, capability
   re-verification, and Python-controller shutdown of the replacement.
+- Private token permissions and cleanup, unauthorized detailed-status denial,
+  aggregate readiness privacy, registry-failure HTTP 503, and CLI exit 2.

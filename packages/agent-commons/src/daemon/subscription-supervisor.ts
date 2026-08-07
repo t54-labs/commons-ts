@@ -11,6 +11,7 @@ import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
 import {
   openRemoteSubscriptionStore,
+  REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
   type RemoteSubscriptionTarget,
 } from "../storage/index.js";
 
@@ -41,10 +42,20 @@ export interface RemoteSubscriptionWorkerStatus {
 
 export interface RemoteSubscriptionSupervisorStatus {
   enabled: true;
+  ready: boolean;
+  readiness_error_code:
+    | "subscription_registry_unavailable"
+    | "subscription_workers_missing"
+    | "subscription_workers_starting"
+    | "subscription_workers_reconnecting"
+    | "subscription_workers_degraded"
+    | null;
   configured: number;
   running: number;
   reconnecting: number;
   degraded: number;
+  registry_schema_version: number;
+  registry_supported_schema_version: number;
   registry_error_code: string | null;
   workers: RemoteSubscriptionWorkerStatus[];
 }
@@ -112,6 +123,15 @@ function retryDelays(values: readonly number[]): readonly number[] {
 
 function errorCode(error: unknown): string {
   if (error instanceof CommonsError) return error.code;
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    /^[A-Z][A-Z0-9_]{1,63}$/u.test(error.code)
+  ) {
+    return error.code.toLowerCase();
+  }
   return "remote_subscriber_failed";
 }
 
@@ -323,14 +343,33 @@ export async function startRemoteSubscriptionSupervisor(
         .sort((left, right) =>
           targetKey(left).localeCompare(targetKey(right), "en", {sensitivity: "variant"}),
         );
+      const running = statuses.filter((status) => status.phase === "running").length;
+      const reconnecting = statuses.filter((status) => status.phase === "reconnecting").length;
+      const degraded = statuses.filter(
+        (status) => status.phase === "retrying" || status.last_error_code !== null,
+      ).length;
+      const readinessErrorCode =
+        registryErrorCode !== null
+          ? "subscription_registry_unavailable"
+          : statuses.length !== configured
+            ? "subscription_workers_missing"
+            : reconnecting > 0
+              ? "subscription_workers_reconnecting"
+              : degraded > 0
+                ? "subscription_workers_degraded"
+                : running !== configured
+                  ? "subscription_workers_starting"
+                  : null;
       return {
         enabled: true,
+        ready: readinessErrorCode === null,
+        readiness_error_code: readinessErrorCode,
         configured,
-        running: statuses.filter((status) => status.phase === "running").length,
-        reconnecting: statuses.filter((status) => status.phase === "reconnecting").length,
-        degraded: statuses.filter((status) =>
-          status.phase === "retrying" || status.last_error_code !== null,
-        ).length,
+        running,
+        reconnecting,
+        degraded,
+        registry_schema_version: store.schemaVersion(),
+        registry_supported_schema_version: REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
         registry_error_code: registryErrorCode,
         workers: statuses,
       };

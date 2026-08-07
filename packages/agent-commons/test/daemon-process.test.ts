@@ -1,5 +1,6 @@
 import {spawn, spawnSync, type ChildProcess} from "node:child_process";
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import Database from "better-sqlite3";
+import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {createServer as createHttpServer} from "node:http";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
@@ -145,6 +146,40 @@ describe("commonsd real process lifecycle", () => {
 
     const health = (await (await fetch(`${url}/health`)).json()) as Record<string, unknown>;
     expect(health).toEqual({ok: true, pid: child.pid});
+    const ready = await fetch(`${url}/ready`);
+    expect(ready.status).toBe(200);
+    expect((await ready.json()) as Record<string, unknown>).toEqual({
+      ok: true,
+      pid: child.pid,
+      ready: true,
+      subscriptions: {configured: 0, running: 0, reconnecting: 0, degraded: 0},
+    });
+    const publicSubscriptions = await fetch(`${url}/subscriptions`);
+    expect(publicSubscriptions.status).toBe(401);
+    expect((await publicSubscriptions.json()) as Record<string, unknown>).toEqual({
+      error: "unauthorized",
+    });
+    const wrongToken = await fetch(`${url}/subscriptions`, {
+      headers: {Authorization: "Bearer definitely-not-the-daemon-token"},
+    });
+    expect(wrongToken.status).toBe(401);
+    const daemonTokenPath = join(home, "commonsd.token");
+    const daemonToken = readFileSync(daemonTokenPath, "utf8").trim();
+    expect(daemonToken).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(statSync(daemonTokenPath).mode & 0o777).toBe(0o600);
+    const privateSubscriptions = await fetch(`${url}/subscriptions`, {
+      headers: {Authorization: `Bearer ${daemonToken}`},
+    });
+    expect(privateSubscriptions.status).toBe(200);
+    expect((await privateSubscriptions.json()) as Record<string, unknown>).toMatchObject({
+      enabled: true,
+      ready: true,
+      configured: 0,
+      registry_schema_version: 1,
+      registry_supported_schema_version: 1,
+      registry_error_code: null,
+      workers: [],
+    });
     expect((await (await fetch(`${url}/status`)).json()) as Record<string, unknown>).toMatchObject({
       version: "0.5.0-alpha.0",
       agents: [],
@@ -166,6 +201,48 @@ describe("commonsd real process lifecycle", () => {
     expect(exit).toEqual({code: 0, signal: null});
     await waitForHealth(url, false);
     expect(existsSync(join(home, "commonsd.pid"))).toBe(false);
+    expect(existsSync(daemonTokenPath)).toBe(false);
+  });
+
+  it("reports a broken subscription registry as not ready", async () => {
+    const home = makeTemporaryDirectory();
+    const port = await reservePort();
+    const url = `http://127.0.0.1:${String(port)}`;
+    const started = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+    expect(started).toMatchObject({ok: true, pid: expect.any(Number)});
+    await waitForHealth(url, true);
+
+    const database = new Database(join(home, "state", "remote-subscriptions.db"));
+    database.exec("DROP TABLE subscription_targets");
+    database.close();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const response = await fetch(`${url}/ready`);
+      if (response.status === 503) break;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
+    }
+    const ready = await fetch(`${url}/ready`);
+    expect(ready.status).toBe(503);
+    expect((await ready.json()) as Record<string, unknown>).toEqual({
+      ok: false,
+      pid: started["pid"],
+      ready: false,
+      reason: "subscription_registry_unavailable",
+      subscriptions: {configured: 0, running: 0, reconnecting: 0, degraded: 0},
+    });
+
+    const status = invoke(home, port, "remote", "subscribe", "status");
+    expect(status.exitCode).toBe(2);
+    expect(JSON.parse(status.stdout) as Record<string, unknown>).toMatchObject({
+      ok: false,
+      ready: false,
+      subscriptions: {
+        registry_error_code: "sqlite_error",
+      },
+    });
+    expect(invokeJson(home, port, "daemon", "stop")).toMatchObject({
+      ok: true,
+      stopped: true,
+    });
   });
 
   it("runs CLI foreground mode and exits cleanly on SIGINT", async () => {

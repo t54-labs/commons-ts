@@ -998,9 +998,13 @@ and adds coarse readiness, authenticated operational state and Prometheus
 metrics, server-generated request IDs, fixed-cardinality request latency
 buckets, allowlisted structured logs, and an explicit additive Relay schema
 version that rejects malformed or future databases. Subscriber reconnect and
-reconciliation metrics, daemon readiness/privacy, database transaction timing,
-heartbeat and lease-conflict counters, backup status, remote-scope Doctor, and
-human diagnostic rendering remain open; M7.13 is not complete yet.
+reconciliation metrics remain available as detailed worker counters. The daemon
+now separates compatible liveness, identity-free aggregate readiness, and
+owner-authenticated diagnostics through a generated private control token;
+registry or worker degradation fails readiness and CLI status. Database
+transaction timing, heartbeat and lease-conflict counters, backup status,
+remote-scope Doctor, and human diagnostic rendering remain open; M7.13 is not
+complete yet.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 

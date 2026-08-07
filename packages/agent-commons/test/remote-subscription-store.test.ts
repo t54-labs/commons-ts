@@ -44,6 +44,7 @@ describe("remote subscription store", () => {
     const store = openRemoteSubscriptionStore({paths, now: () => timestamps.shift()!});
     const scope = {remote: "default", project: "platform", subscriber: "agent_reader"};
     try {
+      expect(store.schemaVersion()).toBe(1);
       expect(store.upsertTarget({...scope, agent_id: "agent_reader"})).toEqual({
         ...scope,
         agent_id: "agent_reader",

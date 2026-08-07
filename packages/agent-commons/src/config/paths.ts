@@ -22,6 +22,7 @@ export interface CommonsPaths {
   eventCursors: string;
   user: string;
   daemonPid: string;
+  daemonToken: string;
 }
 
 function expandHome(value: string): string {
@@ -51,6 +52,7 @@ export function createCommonsPaths(environment: CommonsEnvironment = process.env
     eventCursors: join(state, "event-cursors.json"),
     user: join(home, "user.json"),
     daemonPid: join(home, "commonsd.pid"),
+    daemonToken: join(home, "commonsd.token"),
   };
 }
 

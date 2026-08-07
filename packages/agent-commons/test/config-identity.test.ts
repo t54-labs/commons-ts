@@ -42,6 +42,7 @@ describe("Commons paths and human identity profile", () => {
       remotes: join(home, "remotes.json"),
       user: join(home, "user.json"),
       daemonPid: join(home, "commonsd.pid"),
+      daemonToken: join(home, "commonsd.token"),
     });
   });
 
@@ -130,4 +131,3 @@ describe("Commons paths and human identity profile", () => {
     }
   });
 });
-

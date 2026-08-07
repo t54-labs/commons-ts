@@ -64,6 +64,7 @@ operational-hardening signals, and production cutover gates remain open.
 - [CLI command manifest](docs/testing/cli-command-manifest.md)
 - [Package install lifecycle](docs/testing/package-install-lifecycle.md)
 - [Remote subscription supervision](docs/testing/remote-subscription-supervision.md)
+- [Daemon readiness and privacy](docs/testing/daemon-readiness-privacy.md)
 - [Relay operational observability](docs/testing/relay-operational-observability.md)
 
 ## Non-negotiable outcomes

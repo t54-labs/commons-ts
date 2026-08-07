@@ -23,9 +23,11 @@ commons remote subscribe remove \
 `add` verifies the Agent against the Relay, uses the Agent ID as the default
 subscriber ID, and starts or reuses `commonsd`. M8 runtime preflight will call
 this deterministic command; the Skill alone does not keep a process alive.
-During the Python compatibility window, a healthy Python 0.4 daemon is replaced
-only after its local `/subscriptions` endpoint returns 404. Every other
-capability-check failure is reported without replacing the process.
+During the Python compatibility window, a healthy Python 0.4 daemon returning
+404, or an earlier TypeScript daemon returning the incompatible old status
+shape, can be replaced only through the PID/process-identity guard.
+Authentication failures and unsafe process identities never authorize
+replacement.
 
 ## Guarantees
 
@@ -38,7 +40,8 @@ capability-check failure is reported without replacing the process.
 - Adding, disabling, or removing a target takes effect without restarting the
   daemon.
 - Daemon shutdown cancels event streams and in-flight reconciliation requests.
-- `GET /subscriptions` exposes redacted operational state while `/health`
+- `GET /ready` exposes aggregate counts without identities; detailed
+  `/subscriptions` requires the private `0600` daemon token while `/health`
   remains compatible with Python 0.4 clients.
 
 The inbox and task views are deliberately bounded. Their snapshots carry

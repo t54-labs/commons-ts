@@ -1,0 +1,58 @@
+# Daemon Readiness and Privacy
+
+The TypeScript daemon has three distinct local HTTP contracts:
+
+| Endpoint | Authentication | Purpose |
+| --- | --- | --- |
+| `GET /health` | None | Process liveness and PID identity |
+| `GET /ready` | None | Aggregate subscriber readiness only |
+| `GET /subscriptions` | Private daemon token | Detailed owner-only diagnostics |
+
+The CLI reads `~/.commons/commonsd.token` automatically. Do not copy this file
+into a repository, share it with another user, or reuse the team Relay token as
+the daemon token.
+
+`remote subscribe status --json` is the supported detailed interface. It exits
+with code 2 when the daemon, registry, or configured workers are not ready.
+This distinction matters: a live daemon can still be unable to deliver remote
+coordination events.
+
+## Public readiness shape
+
+The public response contains only the PID and aggregate counters:
+
+```json
+{
+  "ok": true,
+  "pid": 12345,
+  "ready": true,
+  "subscriptions": {
+    "configured": 2,
+    "running": 2,
+    "reconnecting": 0,
+    "degraded": 0
+  }
+}
+```
+
+It never contains a remote, project, subscriber, Agent, cursor, message, task,
+lease, local path, or external error.
+
+## Automated evidence
+
+Build before running the process tests so child processes execute the current
+compiled package:
+
+```bash
+npm run build --workspace agent-commons
+COMMONS_PYTHON_CLI=/path/to/frozen-0.4.0/commons \
+COMMONS_PYTHON_BIN=/path/to/frozen-0.4.0/python \
+  npx vitest run \
+    packages/agent-commons/test/daemon-process.test.ts \
+    packages/agent-commons/test/daemon-subscription-process.test.ts \
+    packages/agent-commons/test/daemon-compatibility.test.ts
+```
+
+The suite uses real loopback sockets, child processes, file permissions, and
+SQLite. It intentionally corrupts only an isolated temporary subscription
+registry to prove readiness failure and CLI exit behavior.

@@ -1,5 +1,5 @@
 import {spawn, spawnSync, type ChildProcess} from "node:child_process";
-import {mkdirSync, mkdtempSync, rmSync} from "node:fs";
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
@@ -113,6 +113,14 @@ function startDaemon(home: string, port: number, token: string): ChildProcess {
   });
   processes.push(child);
   return child;
+}
+
+function fetchSubscriptionStatus(home: string, url: string): Promise<Response> {
+  const token = readFileSync(join(home, "commonsd.token"), "utf8").trim();
+  return fetch(`${url}/subscriptions`, {
+    headers: {Authorization: `Bearer ${token}`},
+    signal: AbortSignal.timeout(250),
+  });
 }
 
 function invokeJson(
@@ -315,9 +323,7 @@ describe("supervised daemon remote subscription", () => {
       expect(replacement["pid"]).not.toBe(legacy["pid"]);
       backgroundPids.push(Number(replacement["pid"]));
       await waitFor("replacement subscription worker", async () => {
-        const response = await fetch(`${daemonUrl}/subscriptions`, {
-          signal: AbortSignal.timeout(250),
-        });
+        const response = await fetchSubscriptionStatus(clientHome, daemonUrl);
         if (!response.ok) return false;
         const status = (await response.json()) as {configured?: unknown; workers?: unknown[]};
         return status.configured === 1 && status.workers?.length === 1;
@@ -374,9 +380,7 @@ describe("supervised daemon remote subscription", () => {
     expect(daemon["pid"]).toEqual(expect.any(Number));
     backgroundPids.push(Number(daemon["pid"]));
     await waitFor("CLI-started subscriber", async () => {
-      const response = await fetch(`${daemonUrl}/subscriptions`, {
-        signal: AbortSignal.timeout(250),
-      });
+      const response = await fetchSubscriptionStatus(clientHome, daemonUrl);
       if (!response.ok) return false;
       const status = (await response.json()) as {running?: unknown};
       return status.running === 1;
@@ -437,7 +441,7 @@ describe("supervised daemon remote subscription", () => {
       let daemon = startDaemon(clientHome, daemonPort, token);
       let daemonOutput = capture(daemon);
       await waitForListening(daemon, daemonOutput, "commonsd listening");
-      const emptyStatus = (await (await fetch(`${daemonUrl}/subscriptions`)).json()) as {
+      const emptyStatus = (await (await fetchSubscriptionStatus(clientHome, daemonUrl)).json()) as {
         configured?: unknown;
       };
       expect(emptyStatus.configured).toBe(0);
@@ -467,13 +471,28 @@ describe("supervised daemon remote subscription", () => {
         invokeJson(clientHome, daemonPort, token, "remote", "subscribe", "list"),
       ).toMatchObject({count: 1, targets: [{subscriber: "agent_reader"}]});
       await waitFor("initial subscription reconciliation", async () => {
-        const response = await fetch(`${daemonUrl}/subscriptions`, {
-          signal: AbortSignal.timeout(250),
-        });
+        const response = await fetchSubscriptionStatus(clientHome, daemonUrl);
         if (!response.ok) return false;
         const status = (await response.json()) as {running?: unknown};
         return status.running === 1;
       });
+      const publicReadiness = await fetch(`${daemonUrl}/ready`);
+      expect(publicReadiness.status).toBe(200);
+      const publicReadinessBody = await publicReadiness.text();
+      expect(JSON.parse(publicReadinessBody)).toEqual({
+        ok: true,
+        pid: daemon.pid,
+        ready: true,
+        subscriptions: {configured: 1, running: 1, reconnecting: 0, degraded: 0},
+      });
+      for (const privateValue of [
+        "default",
+        "fixture",
+        "agent_reader",
+        String(reader["agent_id"]),
+      ]) {
+        expect(publicReadinessBody).not.toContain(privateValue);
+      }
 
       await client.sendMessage({
         sender_agent_id: sender["agent_id"],
@@ -556,9 +575,7 @@ describe("supervised daemon remote subscription", () => {
         ),
       ).toMatchObject({ok: true, removed: true});
       await waitFor("dynamic subscription removal", async () => {
-        const response = await fetch(`${daemonUrl}/subscriptions`, {
-          signal: AbortSignal.timeout(250),
-        });
+        const response = await fetchSubscriptionStatus(clientHome, daemonUrl);
         if (!response.ok) return false;
         const status = (await response.json()) as {
           configured?: unknown;

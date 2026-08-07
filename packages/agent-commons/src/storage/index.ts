@@ -29,7 +29,10 @@ export type {
   LocalOutboxOperations,
   LocalOutboxState,
 } from "./local-outbox.js";
-export {openRemoteSubscriptionStore} from "./remote-subscription-store.js";
+export {
+  openRemoteSubscriptionStore,
+  REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
+} from "./remote-subscription-store.js";
 export type {
   RecordRemoteSubscriptionEventResult,
   RemoteSubscriptionEventRecord,
