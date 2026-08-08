@@ -315,6 +315,56 @@ describe("Commons doctor", () => {
     );
   });
 
+  it("reports Cline hooks, explicit config directories, and the host fail-open limitation", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const userHome = join(root, "user-home");
+    const clineConfig = join(root, "isolated-cline-config");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {
+        COMMONS_HOME: join(root, "commons-home"),
+        HOME: userHome,
+        CLINE_DIR: clineConfig,
+        PATH: "",
+      },
+      workspace,
+    );
+
+    expect((await invoke(
+      "runtime", "install", "--target", "cline", "--scope", "user", "--json",
+    )).exitCode).toBe(0);
+    const report = parseReport((await invoke("doctor", "--json")).stdout);
+    expect(report.runtime_adapters.cline).toMatchObject({
+      configured: true,
+      installed: true,
+      status: "available",
+      enforcement: "configured-lifecycle-hooks",
+      execution_status: "configured_unverified",
+      trust_status: "not_applicable",
+      hook_scope: "user",
+      hook_path: join(clineConfig, "hooks"),
+      up_to_date: true,
+      requires_trust: false,
+    });
+    expect(report.warnings).toContain(
+      `Commons Cline hooks are configured at ${join(clineConfig, "hooks")}, but Cline continues when a hook process cannot start, times out, or returns invalid JSON; verify a real protected tool denial before relying on enforcement`,
+    );
+    const human = await invoke("doctor");
+    expect(human.stdout).toContain(
+      "Cline lifecycle hooks: user scope, current, execution and host fail-closed behavior unverified",
+    );
+
+    const projectHooks = join(workspace, ".cline", "hooks");
+    mkdirSync(projectHooks, {recursive: true});
+    const conflict = join(projectHooks, "PreToolUse.mjs");
+    writeFileSync(conflict, "// project-owned hook\n");
+    const conflicted = parseReport((await invoke("doctor", "--json")).stdout);
+    expect(conflicted.warnings).toContain(
+      `Commons Cline hook filenames conflict with another integration: ${conflict}`,
+    );
+  });
+
   it("validates scope before --fix writes or migrates state", async () => {
     const root = makeTemporaryDirectory();
     const home = join(root, "commons-home");

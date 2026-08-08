@@ -49,7 +49,7 @@
       "aliases": [],
       "arguments": [
         {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
-        {"choices": ["codex", "claude-code"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["codex", "claude-code", "cline"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
       ],
@@ -60,7 +60,7 @@
       "aliases": [],
       "arguments": [
         {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
-        {"choices": ["codex", "claude-code"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["codex", "claude-code", "cline"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
       ],
@@ -71,7 +71,7 @@
       "aliases": [],
       "arguments": [
         {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
-        {"choices": ["codex", "claude-code"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["codex", "claude-code", "cline"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": ["user", "project"], "default": "user", "dest": "scope", "flags": ["--scope"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": null, "default": null, "dest": "project_dir", "flags": ["--project-dir"], "kind": "store", "nargs": null, "required": false, "type": null}
       ],
@@ -82,9 +82,9 @@
       "aliases": [],
       "arguments": [
         {"choices": null, "default": false, "dest": "json", "flags": ["--json"], "kind": "storetrue", "nargs": 0, "required": false, "type": null},
-        {"choices": ["codex", "claude-code"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
+        {"choices": ["codex", "claude-code", "cline"], "default": "codex", "dest": "target", "flags": ["--target"], "kind": "store", "nargs": null, "required": false, "type": null},
         {"choices": null, "default": null, "dest": "managed_by", "flags": ["--managed-by"], "kind": "store", "nargs": null, "required": true, "type": null},
-        {"choices": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd"], "default": null, "dest": "expected_event", "flags": ["--expected-event"], "kind": "store", "nargs": null, "required": false, "type": null}
+        {"choices": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "StopFailure", "SessionEnd", "agent_start", "agent_resume", "agent_abort", "agent_end", "agent_error", "tool_call", "tool_result", "prompt_submit", "pre_compact", "session_shutdown"], "default": null, "dest": "expected_event", "flags": ["--expected-event"], "kind": "store", "nargs": null, "required": false, "type": null}
       ],
       "parserDefaults": {}
     }

@@ -337,6 +337,15 @@ export function createRuntimePreflightService(
           user_slug: profile.slug,
           handle: sessionHandle(profile, envelope, activeScope.workspace),
         });
+        if (
+          envelope.runtime === "cline"
+          && envelope.event === "tool_before"
+          && options.state.sessionLifecycleState(reservation) === "closed"
+        ) {
+          // Cline starts/resumes asynchronously. Its blocking pre-tool hook is
+          // the first boundary that can prove the native run is active.
+          options.state.resumeSession(reservation);
+        }
         const keepClaimAlive = (): void => {
           options.state.renewInvocationClaim(envelope.invocation_id, invocation.claim_id);
         };

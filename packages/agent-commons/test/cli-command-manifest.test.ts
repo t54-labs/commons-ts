@@ -186,7 +186,7 @@ describe("frozen Python CLI command manifest", () => {
       (candidate) => candidate.path[0] === "runtime",
     )) {
       expect(row.arguments.find((argument) => argument.dest === "target")?.choices)
-        .toEqual(["codex", "claude-code"]);
+        .toEqual(["codex", "claude-code", "cline"]);
     }
   });
 });

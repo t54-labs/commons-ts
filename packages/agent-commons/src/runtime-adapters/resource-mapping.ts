@@ -526,5 +526,9 @@ export function mapRuntimeToolResources(
       "Use a supported structured tool or an explicit Commons guarded wrapper.",
     );
   }
-  return {disposition: "read_only", resources: []};
+  return deny(
+    "runtime_side_effect_unmapped",
+    `The tool '${envelope.tool.name}' is not in the explicit read-only allowlist and has no canonical Commons mapping.`,
+    "Use a supported read-only tool, a supported structured tool, or an explicit Commons guarded wrapper.",
+  );
 }

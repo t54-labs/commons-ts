@@ -109,6 +109,37 @@ See the [Claude Code hook test boundary](../../docs/testing/runtime-claude-hooks
 for current `2.1.221` evidence and the remaining authenticated host-tool,
 passive-wake, and cross-runtime gates.
 
+## Cline lifecycle hooks
+
+Enable the Cline adapter explicitly at one scope only:
+
+```bash
+commons runtime install --target cline --scope user --json
+commons runtime status --target cline --scope user --json
+commons doctor --json
+```
+
+User scope follows `CLINE_DIR` and otherwise writes managed `.mjs` files under
+`~/.cline/hooks`. Project scope uses `.cline/hooks`. The installer preserves
+other extensions, refuses an occupied Commons filename, removes only files
+bearing its marker, and reports both detached and blocking events.
+
+Cline launches startup/resume hooks asynchronously. The blocking pre-tool
+handler therefore repeats idempotent preflight before any protected side
+effect, even when startup has not completed. It derives separate Commons
+identities for parallel native Agents and never persists prompt, result, error,
+or raw native Agent content.
+
+Current Cline logs and continues when a hook process cannot start, times out,
+or returns invalid JSON. Doctor reports this host fail-open boundary instead of
+claiming verified enforcement. Detached terminal hook files are not installed
+because they lack a causal run ID. Native end, abort, and error callbacks are
+non-destructive turn boundaries; only a directly supplied causal shutdown can
+request session cleanup. TTL, heartbeat staleness, or explicit fenced cleanup
+remains authoritative for the installed file-hook path.
+See the [Cline hook test boundary](../../docs/testing/runtime-cline-hooks.md)
+for current `3.0.51` evidence and limitations.
+
 ## Built-in verification
 
 Run deterministic local coordination scenarios or prepare a two-runtime Skill

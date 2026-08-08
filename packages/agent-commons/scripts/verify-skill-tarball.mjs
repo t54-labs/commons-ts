@@ -208,6 +208,27 @@ function runInstalledExecHook(handler, input, environment, cwd) {
   return JSON.parse(result.stdout);
 }
 
+function runInstalledClineHook(path, input, environment, cwd) {
+  const result = spawnSync(process.execPath, [path], {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    input: typeof input === "string" ? input : JSON.stringify(input),
+    killSignal: "SIGKILL",
+    maxBuffer: 16 * 1024 * 1024,
+    shell: false,
+    timeout: 120_000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(
+    result.status,
+    0,
+    `native Cline hook failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.equal(result.stderr, "");
+  return JSON.parse(result.stdout);
+}
+
 function runText(executable, args, environment, cwd) {
   const result = spawnSync(executable, args, {
     cwd,
@@ -428,6 +449,7 @@ print(digest.hexdigest())`,
   environment.USERPROFILE = userHome;
   environment.COMMONS_HOME = commonsHome;
   environment.CLAUDE_CONFIG_DIR = join(temporaryRoot, "claude config & hooks");
+  environment.CLINE_DIR = join(temporaryRoot, "cline config & hooks");
   environment.PATH = minimalPath(binDirectory);
 
   const rowByPath = new Map(
@@ -663,6 +685,71 @@ print(digest.hexdigest())`,
   );
   assert.equal(existsSync(commonsHome), false);
 
+  const installedClineHooks = runCommons(
+    executable,
+    ["runtime", "install", "--target", "cline", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(installedClineHooks.configured, true);
+  assert.equal(installedClineHooks.up_to_date, true);
+  assert.equal(installedClineHooks.owned_handler_count, 5);
+  assert.equal(installedClineHooks.path, join(environment.CLINE_DIR, "hooks"));
+  assert.equal(installedClineHooks.host_failure_policy, "fail-open");
+  assert.deepEqual(installedClineHooks.blocking_events, ["tool_call"]);
+  const clineHookPaths = {
+    agent_start: join(installedClineHooks.path, "TaskStart.mjs"),
+    agent_resume: join(installedClineHooks.path, "TaskResume.mjs"),
+    tool_call: join(installedClineHooks.path, "PreToolUse.mjs"),
+    tool_result: join(installedClineHooks.path, "PostToolUse.mjs"),
+    prompt_submit: join(installedClineHooks.path, "UserPromptSubmit.mjs"),
+  };
+  for (const path of Object.values(clineHookPaths)) {
+    assert.ok(readFileSync(path, "utf8").includes(installedPackage));
+  }
+  assert.deepEqual(
+    runCommons(
+      executable,
+      ["runtime", "status", "--target", "cline", "--scope", "user", "--json"],
+      environment,
+      workspace,
+    ),
+    {
+      blocking_events: ["tool_call"],
+      configured: true,
+      conflicting_paths: [],
+      detached_events: [
+        "agent_start",
+        "agent_resume",
+        "tool_result",
+        "prompt_submit",
+      ],
+      host_failure_policy: "fail-open",
+      legacy_owned_paths: [],
+      missing_events: [],
+      omitted_terminal_events: [
+        "agent_abort",
+        "agent_end",
+        "agent_error",
+        "session_shutdown",
+      ],
+      owned_handler_count: 5,
+      parsed_only_events: [
+        "agent_abort",
+        "agent_end",
+        "agent_error",
+        "pre_compact",
+        "session_shutdown",
+      ],
+      path: installedClineHooks.path,
+      scope: "user",
+      target: "cline",
+      unavailable_file_events: ["pre_compact"],
+      up_to_date: true,
+    },
+  );
+  assert.equal(existsSync(commonsHome), false);
+
   const packagedSkill = join(installedPackage, "skill", "SKILL.md");
   const packagedRule = join(installedPackage, "skill", "cline-rule.md");
   const packagedSkillHash = sha256(packagedSkill);
@@ -689,6 +776,9 @@ print(digest.hexdigest())`,
   assert.equal(doctor.runtime_adapters.claude.configured, true);
   assert.equal(doctor.runtime_adapters.claude.execution_status, "configured_unverified");
   assert.equal(doctor.runtime_adapters.claude.up_to_date, true);
+  assert.equal(doctor.runtime_adapters.cline.configured, true);
+  assert.equal(doctor.runtime_adapters.cline.execution_status, "configured_unverified");
+  assert.equal(doctor.runtime_adapters.cline.up_to_date, true);
   assert.equal(existsSync(commonsHome), false);
 
   assert.equal(
@@ -883,6 +973,37 @@ print(digest.hexdigest())`,
       .some((agent) => agent.status === "idle" && agent.runtime === "claude-code"),
   );
   assert.equal(fileTreeContains(commonsHome, "PACKAGE_CLAUDE_PRIVATE_MARKER"), false);
+  const packagedClineCommon = (hookName, agent = "package-cline-main") => ({
+    clineVersion: "3.0.51",
+    hookName,
+    timestamp: "2026-08-08T02:00:00.000Z",
+    taskId: "package-cline-task",
+    sessionContext: {rootSessionId: "package-cline-root"},
+    workspaceRoots: [workspace],
+    userId: "PACKAGE_CLINE_PRIVATE_USER",
+    agent_id: agent,
+    parent_agent_id: null,
+  });
+  const packagedClinePath = join(workspace, "package-cline.ts");
+  const packagedClineBefore = runInstalledClineHook(clineHookPaths.tool_call, {
+    ...packagedClineCommon("tool_call"),
+    iteration: 1,
+    tool_call: {
+      id: "package-cline-call",
+      name: "write_to_file",
+      input: {path: packagedClinePath, content: "PACKAGE_CLINE_PRIVATE_MARKER"},
+    },
+  }, testEnvironment, workspace);
+  assert.ok(packagedClineBefore.contextModification.includes("epoch 1"));
+  const packagedClineDenied = runInstalledClineHook(
+    clineHookPaths.tool_call,
+    {...packagedClineCommon("prompt_submit"), userPromptSubmit: {prompt: "SECRET"}},
+    testEnvironment,
+    workspace,
+  );
+  assert.equal(packagedClineDenied.cancel, true);
+  assert.ok(packagedClineDenied.errorMessage.includes("runtime_hook_event_mismatch"));
+  assert.equal(fileTreeContains(commonsHome, "PACKAGE_CLINE_PRIVATE_MARKER"), false);
   const e2e = runCommons(
     executable,
     [
@@ -1346,6 +1467,15 @@ process.exitCode = 97;
     readFileSync(installedClaudeHooks.path, "utf8").includes("commons-runtime-claude-v1"),
     false,
   );
+  const uninstalledClineHooks = runCommons(
+    executable,
+    ["runtime", "uninstall", "--target", "cline", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(uninstalledClineHooks.removed_handler_count, 5);
+  assert.equal(uninstalledClineHooks.configured, false);
+  for (const path of Object.values(clineHookPaths)) assert.equal(existsSync(path), false);
   const commonsStateBeforeUninstall = fileTreeSnapshot(commonsHome);
   const userSkillsBeforeUninstall = fileTreeSnapshot(userHome);
   runNpm(
@@ -1387,6 +1517,8 @@ process.exitCode = 97;
       codex_hooks_uninstalled: true,
       claude_hooks_exercised: true,
       claude_hooks_uninstalled: true,
+      cline_hooks_exercised: true,
+      cline_hooks_uninstalled: true,
       virtualenv_isolated: true,
       uninstall_preserved_user_state: true,
     })}\n`,

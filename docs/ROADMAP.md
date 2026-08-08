@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex and Claude Code adapters are complete; Cline, passive wake, and cross-runtime gates remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex, Claude Code, and Cline adapters are complete; passive wake and cross-runtime gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1095,6 +1095,27 @@ while fork created a new native session and Agent. The
 real model-generated tool event remains an explicit M8.10 gate. The exact
 installed npm handler independently exercises fenced pre-tool coordination and
 fail-closed native denial.
+M8.7 now installs the current five-file Cline hook set at user or project scope
+without overwriting unrelated extensions or exact-name owners. The adapter
+maps startup, resume, prompt, pre-tool, post-tool, compaction, turn-end, and
+shutdown payloads into the shared protocol while
+stripping prompts, outputs, native errors, user/model metadata, and raw Agent
+identifiers. Stable Cline conversation IDs preserve identity across process
+restart while parallel child conversations remain isolated. The
+blocking pre-tool boundary performs idempotent preflight when detached startup
+or resume has not completed, and every protected call remains subject to the
+shared fenced resource guard. End, abort, and error are non-destructive turn
+boundaries. Current Cline terminal files are not installed: their detached
+payloads lack a causal run ID, so a delayed callback could otherwise release
+ownership acquired by a newer run. Current Cline also logs and continues when
+a hook process itself cannot start, which is an explicit upstream fail-open
+boundary reported by Doctor. Recorded payload, production-CLI, and
+exact-tarball tests cover the final installation set. One isolated manual Cline
+`3.0.51` user-scope observation proved native startup discovery, but used the
+built workspace CLI; the local account was unauthorized. Reproducible native
+host discovery and an authenticated model-generated tool call remain M8.10
+gates. The exact installed npm handler independently exercises protected lease
+acquisition and native cancellation.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1114,7 +1135,7 @@ fail-closed native denial.
   Complete.
 - **M8.7:** Add Cline Skill, unique always-on rule, diagnostics, and plugin or
   hook adapter; close the asynchronous startup race with idempotent pre-tool
-  preflight.
+  preflight. Complete.
 - **M8.8:** Connect the supervised subscriber to each runtime's validated wake
   surface and document whether it injects context, resumes a session, or starts
   a new run.
@@ -1177,7 +1198,11 @@ is the frozen external oracle used by compatibility CI.
   verify recovery, backup, and audit integrity.
 - **M10.6:** Test malicious messages/artifacts, terminal escapes, Markdown/HTML,
   command injection, path traversal, symlinks, SQL injection, cookie attacks,
-  proxy headers, and log redaction.
+  proxy headers, and log redaction. Fault-inject every runtime installer across
+  digest-to-replace/delete races, lock ABA and write failure, marker forgery,
+  stale manifests, hard links, parent ownership, unsafe modes, and directory
+  replacement; require one cross-platform atomic ownership protocol rather
+  than runtime-specific partial fixes.
 - **M10.7:** Benchmark startup, common CLI reads/writes, register, inbox, lease,
   large-project Console queries, SSE fanout, event-loop lag, memory, and
   container size against explicit budgets and the Python baseline.

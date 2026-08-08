@@ -31,9 +31,11 @@ import {redactSecrets} from "../core/index.js";
 import {inspectRuntimeAdapterHint} from "../runtime/index.js";
 import {
   createClaudeRuntimeHookCommand,
+  createClineRuntimeHookCommand,
   createCodexRuntimeHookCommands,
   inspectClaudeRuntimeHookDisablement,
   inspectClaudeRuntimeHooks,
+  inspectClineRuntimeHooks,
   inspectCodexRuntimeHooks,
 } from "../runtime-adapters/index.js";
 import {
@@ -1518,6 +1520,10 @@ function runtimeAdapters(
     options.nodeExecutable ?? process.execPath,
     entrypoint,
   );
+  const clineCommand = createClineRuntimeHookCommand(
+    options.nodeExecutable ?? process.execPath,
+    entrypoint,
+  );
   let codex = adapter("codex");
   try {
     const user = inspectCodexRuntimeHooks({
@@ -1627,10 +1633,70 @@ function runtimeAdapters(
     issues.warnings.push(`unable to inspect Claude Code runtime hooks: ${errorMessage(error)}`);
     claude = {...claude, status: "available"};
   }
+  let cline = adapter("cline");
+  try {
+    const clineDirectory = resolve(environment["CLINE_DIR"] ?? join(home, ".cline"));
+    const user = inspectClineRuntimeHooks({
+      cline: clineDirectory,
+      project: options.workspace,
+      scope: "user",
+      ...clineCommand,
+    });
+    const project = inspectClineRuntimeHooks({
+      cline: clineDirectory,
+      project: options.workspace,
+      scope: "project",
+      ...clineCommand,
+    });
+    const selected = user.configured ? user : project.configured ? project : null;
+    if (user.configured && project.configured) {
+      issues.warnings.push(
+        "Commons Cline runtime hooks are installed at both user and project scope",
+      );
+    }
+    for (const inspected of [user, project]) {
+      if (inspected.configured && !inspected.up_to_date) {
+        issues.warnings.push(
+          `Commons Cline runtime hooks are stale at ${inspected.path}; run commons runtime install --target cline --scope ${inspected.scope}`,
+        );
+      }
+    }
+    const conflicts = [...new Set([
+      ...user.conflicting_paths,
+      ...project.conflicting_paths,
+    ])];
+    if (conflicts.length > 0) {
+      issues.warnings.push(
+        `Commons Cline hook filenames conflict with another integration: ${conflicts.join(", ")}`,
+      );
+    }
+    if (selected?.configured) {
+      issues.warnings.push(
+        `Commons Cline hooks are configured at ${selected.path}, but Cline continues when a hook process cannot start, times out, or returns invalid JSON; verify a real protected tool denial before relying on enforcement`,
+      );
+    }
+    const requiresTrust = selected?.scope === "project";
+    cline = {
+      ...cline,
+      configured: selected !== null,
+      installed: selected !== null,
+      status: "available",
+      enforcement: selected === null ? "skill-only" : "configured-lifecycle-hooks",
+      execution_status: selected === null ? "not_configured" : "configured_unverified",
+      trust_status: requiresTrust ? "required_unverified" : "not_applicable",
+      hook_scope: selected?.scope ?? null,
+      hook_path: selected?.path ?? null,
+      up_to_date: selected?.up_to_date ?? false,
+      requires_trust: requiresTrust,
+    };
+  } catch (error: unknown) {
+    issues.warnings.push(`unable to inspect Cline runtime hooks: ${errorMessage(error)}`);
+    cline = {...cline, status: "available"};
+  }
   return {
     codex,
     claude,
-    cline: adapter("cline"),
+    cline,
   };
 }
 
@@ -1746,6 +1812,7 @@ export function renderDoctorReport(report: DoctorReport): string {
   const connectivity = record(report.connectivity);
   const codexAdapter = record(report.runtime_adapters.codex);
   const claudeAdapter = record(report.runtime_adapters.claude);
+  const clineAdapter = record(report.runtime_adapters.cline);
   const scopeName = report.scope.mode;
   const lines = [
     `Commons doctor: ${report.ok ? "OK" : "ISSUES FOUND"}`,
@@ -1758,6 +1825,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     `Remote subscriptions: ${Number(daemon["subscription_targets"] ?? 0) === 0 ? "not configured" : `${terminalSafe(daemon["subscription_targets"])} configured, daemon ${daemon["http_healthy"] === true && daemon["pid_alive"] === true ? daemon["subscriptions_ready"] === true ? "ready" : "not ready" : "unavailable"}`}`,
     `Codex lifecycle hooks: ${codexAdapter["configured"] === true ? `${terminalSafe(codexAdapter["hook_scope"] ?? "unknown")} scope, ${codexAdapter["up_to_date"] === true ? "current" : "stale"}, trust/enablement/execution unverified` : "not installed (Skill-only)"}`,
     `Claude Code lifecycle hooks: ${claudeAdapter["configured"] === true ? `${terminalSafe(claudeAdapter["hook_scope"] ?? "unknown")} scope, ${claudeAdapter["up_to_date"] === true ? "current" : "stale"}, ${claudeAdapter["execution_status"] === "configured_disabled" ? "disabled by settings" : "execution unverified"}` : "not installed (Skill-only)"}`,
+    `Cline lifecycle hooks: ${clineAdapter["configured"] === true ? `${terminalSafe(clineAdapter["hook_scope"] ?? "unknown")} scope, ${clineAdapter["up_to_date"] === true ? "current" : "stale"}, execution and host fail-closed behavior unverified` : "not installed (Skill-only)"}`,
   ];
   if (report.repaired.length > 0) {
     lines.push("", "Repaired:", ...report.repaired.map((item) => `- ${terminalSafe(item)}`));

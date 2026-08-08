@@ -69,6 +69,37 @@ export type {
   ClaudeRuntimeHookUninstallResult,
 } from "./claude-hooks.js";
 export {
+  CLINE_HOOK_EVENT_NAMES,
+  renderClineHookFailure,
+  renderClineHookOutput,
+  translateClineHookInput,
+} from "./cline-adapter.js";
+export type {
+  ClineHookEventName,
+  ClineHookTranslation,
+} from "./cline-adapter.js";
+export {
+  CLINE_RUNTIME_HOOK_EVENTS,
+  CLINE_RUNTIME_HOOK_FILES,
+  CLINE_RUNTIME_HOOK_MARKER,
+  CLINE_RUNTIME_PARSED_ONLY_EVENTS,
+  clineRuntimeHooksPath,
+  createClineRuntimeHookCommand,
+  createClineRuntimeHookScript,
+  inspectClineRuntimeHooks,
+  installClineRuntimeHooks,
+  uninstallClineRuntimeHooks,
+} from "./cline-hooks.js";
+export type {
+  ClineRuntimeHookCommand,
+  ClineRuntimeHookEvent,
+  ClineRuntimeHookInspection,
+  ClineRuntimeHookInstallResult,
+  ClineRuntimeHookLocation,
+  ClineRuntimeHookScope,
+  ClineRuntimeHookUninstallResult,
+} from "./cline-hooks.js";
+export {
   openRuntimeHookStateStore,
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,
 } from "./state-store.js";

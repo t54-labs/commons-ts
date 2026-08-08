@@ -19,9 +19,11 @@ The current public runtime references are:
 - Cline hooks: <https://docs.cline.bot/customization/hooks>
 
 The three runtimes share enough lifecycle points for one internal protocol,
-but their completion boundaries differ. Codex and Claude Code `Stop` events
-end a turn, while Cline `TaskComplete` ends a task. Treating both as the same
-cleanup event could release leases while a session is still working.
+but their labels do not imply equivalent completion boundaries. Codex and
+Claude Code `Stop` end a turn. Current Cline `agent_end`, exposed by the
+`TaskComplete` file, is also emitted after one `run()` or `continue()` and is
+therefore a turn boundary. Treating the label as durable task completion would
+release leases while the conversation can still resume.
 
 ## Decision
 
@@ -78,7 +80,7 @@ to automatically:
 | --- | --- | --- |
 | Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` | All listed events except `SessionEnd` |
 | Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `SessionEnd` | All listed events except `SessionEnd` |
-| Cline | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `TaskComplete`, `TaskCancel` | Decided and validated by M8.7 |
+| Cline | `agent_start`, `agent_resume`, `prompt_submit`, `tool_call`, `tool_result`, `pre_compact`, `agent_end`, `agent_abort`, `agent_error`, `session_shutdown` | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, and `PostToolUse`; current file hooks cannot execute `PreCompact`; end, abort, and error are non-destructive turn boundaries; detached shutdown cleanup is omitted without a causal run ID |
 
 An adapter omits events its runtime does not expose. It does not synthesize a
 hook and then claim native lifecycle coverage.
@@ -224,6 +226,8 @@ new run.
   current claim. The local Claude CLI was not authenticated, so real
   model-generated tool and subagent events remain explicit M8.10 gates rather
   than implied passes.
-- M8.7-M8.10 will differential-test the remaining native adapter and shared
-  runtime behavior with recorded and real events, including retries, restart,
-  compaction, cancellation, crash, and denied side effects.
+- M8.7 adds the current Cline adapter, collision-aware file installer,
+  asynchronous-start pre-tool recovery, and recorded/exact-package coverage.
+  M8.8-M8.10 continue differential testing of shared runtime behavior with
+  real events, including wake, restart, compaction, cancellation, crash, and
+  denied side effects.

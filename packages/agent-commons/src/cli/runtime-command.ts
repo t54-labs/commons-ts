@@ -14,8 +14,11 @@ import type {LocalCoordinator} from "../local/index.js";
 import {
   CLAUDE_HOOK_EVENT_NAMES,
   CLAUDE_RUNTIME_HOOK_MARKER,
+  CLINE_HOOK_EVENT_NAMES,
+  CLINE_RUNTIME_HOOK_MARKER,
   CODEX_RUNTIME_HOOK_MARKER,
   createClaudeRuntimeHookCommand,
+  createClineRuntimeHookCommand,
   createCodexRuntimeHookCommands,
   createRuntimeLifecycleGateway,
   createRuntimeLifecycleService,
@@ -24,21 +27,28 @@ import {
   createRuntimeSideEffectGateway,
   createRuntimeSideEffectGuard,
   inspectClaudeRuntimeHooks,
+  inspectClineRuntimeHooks,
   inspectCodexRuntimeHooks,
   installClaudeRuntimeHooks,
+  installClineRuntimeHooks,
   installCodexRuntimeHooks,
   openRuntimeHookStateStore,
   renderClaudeHookFailure,
   renderClaudeHookOutput,
+  renderClineHookFailure,
+  renderClineHookOutput,
   renderCodexHookFailure,
   renderCodexHookOutput,
   translateClaudeHookInput,
+  translateClineHookInput,
   translateCodexHookInput,
   uninstallClaudeRuntimeHooks,
+  uninstallClineRuntimeHooks,
   uninstallCodexRuntimeHooks,
 } from "../runtime-adapters/index.js";
 import type {
   ClaudeHookEventName,
+  ClineHookEventName,
   CodexRuntimeHookScope,
   RuntimeHookEnvelope,
   RuntimeHookResult,
@@ -68,7 +78,8 @@ interface CommandResult {
   exitCode: number;
 }
 
-type RuntimeHookTarget = "codex" | "claude-code";
+type RuntimeHookTarget = "codex" | "claude-code" | "cline";
+type ExpectedNativeEvent = ClaudeHookEventName | ClineHookEventName;
 
 const maximumNativeInputBytes = 1_048_576;
 const failClosedInputCodes = new Set([
@@ -98,6 +109,10 @@ function configuredClaudeDirectory(environment: CommonsEnvironment, home: string
   return resolve(environment["CLAUDE_CONFIG_DIR"] ?? join(home, ".claude"));
 }
 
+function configuredClineDirectory(environment: CommonsEnvironment, home: string): string {
+  return resolve(environment["CLINE_DIR"] ?? join(home, ".cline"));
+}
+
 function hookEntrypoints(
   dependencies: RuntimeCommandDependencies,
 ): {node: string; entrypoint: string} {
@@ -123,13 +138,13 @@ function locationOptions(
   scope: CodexRuntimeHookScope;
 } {
   const usage =
-    `usage: commons runtime ${command} [--target {codex,claude-code}] `
+    `usage: commons runtime ${command} [--target {codex,claude-code,cline}] `
     + "[--scope {user,project}] "
     + "[--project-dir PROJECT_DIR]";
   const options = parseOptions(
     argv,
     [
-      {name: "--target", choices: ["codex", "claude-code"]},
+      {name: "--target", choices: ["codex", "claude-code", "cline"]},
       {name: "--scope", choices: ["user", "project"]},
       {name: "--project-dir"},
     ],
@@ -168,7 +183,8 @@ async function readProcessStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function eventHint(content: string): "PreToolUse" | "SessionEnd" | null {
+function eventHint(content: string): string | null {
+  if (/"hookName"\s*:\s*"tool_call"/u.test(content)) return "tool_call";
   if (/"hook_event_name"\s*:\s*"PreToolUse"/u.test(content)) return "PreToolUse";
   if (/"hook_event_name"\s*:\s*"SessionEnd"/u.test(content)) return "SessionEnd";
   return null;
@@ -178,6 +194,8 @@ function nativeEventHint(value: unknown, error: unknown): string | null {
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const event = (value as Record<string, unknown>)["hook_event_name"];
     if (typeof event === "string") return event;
+    const clineEvent = (value as Record<string, unknown>)["hookName"];
+    if (typeof clineEvent === "string") return clineEvent;
   }
   return error instanceof CommonsError && typeof error.details["event_hint"] === "string"
     ? error.details["event_hint"]
@@ -285,7 +303,7 @@ async function coordinateRuntimeHook(
 async function executeNativeHook(
   dependencies: RuntimeCommandDependencies,
   target: RuntimeHookTarget,
-  expectedEvent: ClaudeHookEventName | null,
+  expectedEvent: ExpectedNativeEvent | null,
 ): Promise<CommandResult> {
   let nativeInput: unknown = {};
   try {
@@ -296,6 +314,20 @@ async function executeNativeHook(
       if (translated.native_event === "SessionEnd") return {value: {}, exitCode: 0};
       const result = await coordinateRuntimeHook(dependencies, translated.envelope);
       return {value: renderCodexHookOutput(translated.native_event, result), exitCode: 0};
+    }
+    if (target === "cline") {
+      const translated = translateClineHookInput(nativeInput);
+      if (expectedEvent !== null && translated.native_event !== expectedEvent) {
+        throw new CommonsError(
+          `Cline hook event '${translated.native_event}' does not match '${expectedEvent}'`,
+          {
+            code: "runtime_hook_event_mismatch",
+            details: {expected_event: expectedEvent, observed_event: translated.native_event},
+          },
+        );
+      }
+      const result = await coordinateRuntimeHook(dependencies, translated.envelope);
+      return {value: renderClineHookOutput(translated.native_event, result), exitCode: 0};
     }
     const translated = translateClaudeHookInput(nativeInput);
     if (expectedEvent !== null && translated.native_event !== expectedEvent) {
@@ -311,24 +343,30 @@ async function executeNativeHook(
     const result = await coordinateRuntimeHook(dependencies, translated.envelope);
     return {value: renderClaudeHookOutput(translated.native_event, result), exitCode: 0};
   } catch (error: unknown) {
-    const hint = target === "claude-code" && expectedEvent !== null
+    const hint = target !== "codex" && expectedEvent !== null
       ? expectedEvent
       : nativeEventHint(nativeInput, error);
-    if (hint === "SessionEnd") {
+    if (target !== "cline" && hint === "SessionEnd") {
       throw sessionEndInputFailure(error);
     }
     if (
-      hint === "PreToolUse"
+      hint === "PreToolUse" || hint === "tool_call"
       || (error instanceof CommonsError && failClosedInputCodes.has(error.code))
     ) {
-      nativeInput = {hook_event_name: "PreToolUse"};
+      nativeInput = target === "cline"
+        ? {hookName: "tool_call"}
+        : {hook_event_name: "PreToolUse"};
+    } else if (target === "cline" && expectedEvent !== null) {
+      nativeInput = {hookName: expectedEvent};
     } else if (target === "claude-code" && expectedEvent !== null) {
       nativeInput = {hook_event_name: expectedEvent};
     }
     return {
       value: target === "codex"
         ? renderCodexHookFailure(nativeInput, error)
-        : renderClaudeHookFailure(nativeInput, error),
+        : target === "cline"
+          ? renderClineHookFailure(nativeInput, error)
+          : renderClaudeHookFailure(nativeInput, error),
       exitCode: 0,
     };
   }
@@ -344,33 +382,55 @@ export async function executeRuntimeCommand(
   const {command, rest} = selectedCommand(argv);
   if (command === "hook") {
     const usage =
-      "usage: commons runtime hook [--target {codex,claude-code}] --managed-by MARKER "
+      "usage: commons runtime hook [--target {codex,claude-code,cline}] --managed-by MARKER "
       + "[--expected-event EVENT]";
     const options = parseOptions(
       rest,
       [
-        {name: "--target", choices: ["codex", "claude-code"]},
+        {name: "--target", choices: ["codex", "claude-code", "cline"]},
         {name: "--managed-by", required: true},
-        {name: "--expected-event", choices: [...CLAUDE_HOOK_EVENT_NAMES]},
+        {
+          name: "--expected-event",
+          choices: [...CLAUDE_HOOK_EVENT_NAMES, ...CLINE_HOOK_EVENT_NAMES],
+        },
       ],
       usage,
     );
     const target = (options["target"] ?? "codex") as RuntimeHookTarget;
     const expectedMarker = target === "codex"
       ? CODEX_RUNTIME_HOOK_MARKER
-      : CLAUDE_RUNTIME_HOOK_MARKER;
+      : target === "cline"
+        ? CLINE_RUNTIME_HOOK_MARKER
+        : CLAUDE_RUNTIME_HOOK_MARKER;
     if (options["managed_by"] !== expectedMarker) {
       throw new CliUsageError(
         `argument --managed-by: invalid value: '${options["managed_by"] ?? ""}'`,
         usage,
       );
     }
-    const expectedEvent = options["expected_event"] as ClaudeHookEventName | undefined;
-    if (target === "claude-code" && expectedEvent === undefined) {
+    const expectedEvent = options["expected_event"] as ExpectedNativeEvent | undefined;
+    if (target !== "codex" && expectedEvent === undefined) {
       throw new CliUsageError("the following arguments are required: --expected-event", usage);
     }
     if (target === "codex" && expectedEvent !== undefined) {
-      throw new CliUsageError("argument --expected-event: only valid for target 'claude-code'", usage);
+      throw new CliUsageError(
+        "argument --expected-event: only valid for targets 'claude-code' and 'cline'",
+        usage,
+      );
+    }
+    if (
+      target === "claude-code"
+      && expectedEvent !== undefined
+      && !CLAUDE_HOOK_EVENT_NAMES.includes(expectedEvent as ClaudeHookEventName)
+    ) {
+      throw new CliUsageError(`argument --expected-event: invalid Claude Code event '${expectedEvent}'`, usage);
+    }
+    if (
+      target === "cline"
+      && expectedEvent !== undefined
+      && !CLINE_HOOK_EVENT_NAMES.includes(expectedEvent as ClineHookEventName)
+    ) {
+      throw new CliUsageError(`argument --expected-event: invalid Cline event '${expectedEvent}'`, usage);
     }
     return executeNativeHook(dependencies, target, expectedEvent ?? null);
   }
@@ -390,6 +450,22 @@ export async function executeRuntimeCommand(
         : action === "uninstall"
           ? uninstallClaudeRuntimeHooks(location)
           : inspectClaudeRuntimeHooks(location),
+      exitCode: 0,
+    };
+  }
+  if (options.target === "cline") {
+    const location = {
+      cline: configuredClineDirectory(dependencies.environment, options.home),
+      project: options.project,
+      scope: options.scope,
+      ...createClineRuntimeHookCommand(entrypoints.node, entrypoints.entrypoint),
+    };
+    return {
+      value: action === "install"
+        ? installClineRuntimeHooks(location)
+        : action === "uninstall"
+          ? uninstallClineRuntimeHooks(location)
+          : inspectClineRuntimeHooks(location),
       exitCode: 0,
     };
   }

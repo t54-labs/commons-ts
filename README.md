@@ -62,9 +62,13 @@ The completed vertical slices currently include:
   hooks honestly, reuses one Agent through native startup/resume, isolates every
   native subagent as a separate fenced holder, and exercises coordination and
   subagent conflict cleanup through the exact installed npm package.
+- an opt-in Cline lifecycle adapter that uses collision-safe file hooks,
+  closes detached-startup races with idempotent blocking pre-tool preflight,
+  isolates parallel native Agents, preserves unrelated hook extensions, and
+  executes the generated handler through the exact installed npm package.
 
-Cline lifecycle integration, passive wake, authenticated cross-runtime host
-tool scenarios, Console completion, the remaining hardening gates, and
+Passive wake, authenticated cross-runtime host-tool scenarios, causal Cline
+terminal cleanup, Console completion, the remaining hardening gates, and
 production cutover remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
@@ -80,6 +84,7 @@ production cutover remain open.
 - [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
 - [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)
 - [Claude Code lifecycle hook boundary](docs/testing/runtime-claude-hooks.md)
+- [Cline lifecycle hook boundary](docs/testing/runtime-cline-hooks.md)
 
 ## Non-negotiable outcomes
 

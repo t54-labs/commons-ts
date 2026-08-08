@@ -174,6 +174,15 @@ describe("runtime tool resource mapping", () => {
     }
   });
 
+  it("fails closed for dynamic MCP and unknown tools without an explicit mapping", () => {
+    for (const name of ["payments__transfer", "mcp__payments__balance", "custom_lookup"]) {
+      expect(mapRuntimeToolResources(tool(name, {amount: "100"}), context)).toMatchObject({
+        disposition: "deny",
+        reason_code: "runtime_side_effect_unmapped",
+      });
+    }
+  });
+
   it("keeps bounded sed inspection read-only", () => {
     expect(
       mapRuntimeToolResources(
