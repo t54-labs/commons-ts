@@ -4,15 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "assets:build": "node --experimental-strip-types scripts/build-village-assets.ts",
+    "assets:debug": "node --experimental-strip-types scripts/render-village-debug.ts",
+    "assets:golden": "node --experimental-strip-types scripts/generate-village-goldens.ts",
     "build": "npm run build:contracts && tsc -p tsconfig.app.json --noEmit && vite build",
     "build:contracts": "npm run build --workspace agent-commons",
     "dev": "vite",
     "fixture:e2e": "npm run build:contracts && node --experimental-strip-types e2e/fixture-server.ts",
     "preview": "vite preview",
     "test": "vitest run src",
+    "test:assets": "vitest run scripts/village-assets.test.ts",
     "test:e2e": "playwright test",
     "test:unit": "vitest run src",
-    "typecheck": "npm run build:contracts && tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.e2e.json --noEmit"
+    "typecheck": "npm run build:contracts && tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.e2e.json --noEmit && tsc -p tsconfig.tools.json --noEmit"
   },
   "dependencies": {
     "agent-commons": "0.5.0-alpha.0",
@@ -28,6 +32,7 @@
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "4.7.0",
+    "sharp": "0.35.3",
     "typescript": "7.0.2",
     "vite": "6.4.3",
     "vitest": "4.1.10"

@@ -47,6 +47,22 @@
       "purpose": "Existing Phaser map geometry and collision metadata"
     },
     {
+      "path": "web/assets-source/village/level.json",
+      "purpose": "Existing foreground atlas geometry, masks, and collision metadata"
+    },
+    {
+      "path": "web/assets-source/village/agents-left.png",
+      "purpose": "Reviewed left-facing source sprites for deterministic walk-sheet generation"
+    },
+    {
+      "path": "web/assets-source/village/agents-up.png",
+      "purpose": "Reviewed rear-facing source sprites for deterministic walk-sheet generation"
+    },
+    {
+      "path": "web/assets-source/village/layered-v3",
+      "purpose": "Reviewed chroma source assets for deterministic layered-village generation"
+    },
+    {
       "path": "video",
       "purpose": "Existing Remotion TypeScript application and reviewed media"
     },

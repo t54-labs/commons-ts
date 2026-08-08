@@ -218,7 +218,8 @@
       "evidence": ["frozen asset tree parity", "Console production bundle"],
       "status": "implemented",
       "implementedEvidence": [
-        "the complete public asset tree is byte-identical to source commit 88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+        "non-generated static assets remain byte-identical to source commit 88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+        "TypeScript-owned generated PNGs preserve exact decoded RGBA, alpha, dimensions, atlas masks, and metadata while using deterministic sharp encoding",
         "Vite emits the imported assets from the production Console build"
       ]
     },
@@ -239,35 +240,55 @@
       "owners": ["tools/repository", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["layer dimensions/alpha/golden image parity"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "TypeScript chroma sampling, decontamination, alpha trimming, and incremental nearest-neighbor scaling reproduce all seven decoded RGBA images exactly",
+        "pinned sharp encoding replaces Pillow while preserving dimensions and transparent-corner validation"
+      ]
     },
     {
       "source": "web/scripts/build_village_object_atlas.py",
       "owners": ["tools/repository", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["atlas metadata and object mask parity"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "pure TypeScript geometry validation covers semantic layers, collision bounds, Agent slots, and navigation connectivity",
+        "Pillow-compatible scan-line rasterization reproduces atlas RGBA, alpha masks, dimensions, frame rectangles, and sorted metadata exactly"
+      ]
     },
     {
       "source": "web/scripts/build_village_walk_sheets.py",
       "owners": ["tools/repository", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["sprite frame geometry and visual parity"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "TypeScript atlas splitting, normalization, mirroring, leg poses, and alpha compositing reproduce all twelve 256x320 walk sheets exactly",
+        "all four direction rows and four animation frames remain pixel-compatible"
+      ]
     },
     {
       "source": "web/scripts/render_layered_village_debug.py",
       "owners": ["tools/repository", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["TypeScript debug render and approved golden"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "deterministic raw-pixel renderer covers walkable polygons, collision bodies, boundaries, portals, sprite bounds, depth pivots, and Agent slot clearance",
+        "reviewed 836x471 layered debug golden is a blocking exact-pixel comparison"
+      ]
     },
     {
       "source": "web/scripts/render_village_level_debug.py",
       "owners": ["tools/repository", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["TypeScript level render and approved golden"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "deterministic raw-pixel renderer covers v2 walkability, object masks, collision bodies, depth pivots, and stable bitmap labels",
+        "reviewed 836x471 level debug golden is a blocking exact-pixel comparison"
+      ]
     }
   ]
 }

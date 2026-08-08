@@ -16,7 +16,8 @@
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
-| M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
+| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, and visual goldens are complete; video, demo, repository tools, and Python entry-point removal remain |
+| M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
 
@@ -1228,9 +1229,11 @@ support claim depends only on copying a Skill file.
 
 **Objective:** move existing TypeScript apps and eliminate Python support tools.
 
-M9.1 through M9.4 are complete. The React/Phaser Console was imported without a UI redesign
-from the frozen source commit into `apps/console`; every visual asset, map
-definition, and runtime UI implementation is byte-identical to that baseline.
+M9.1 through M9.6 are complete. The React/Phaser Console was imported without a UI redesign
+from the frozen source commit into `apps/console`; its map definitions, source
+visual inputs, and runtime UI implementation remain baseline-compatible. The
+generated PNG encoding is now TypeScript-owned while decoded pixels remain
+identical.
 The former hand-written `types.ts` now re-exports schema-derived Console
 protocol types from `agent-commons`, and `api.ts` has type-only signature
 changes to consume the session contracts. The Console
@@ -1244,7 +1247,12 @@ unchanged Playwright suite now exercises that process through real HTTP and SSE:
 30 browser cases pass across desktop and mobile, with 10 intentional
 project-specific skips. The bounded gate is `npm run test:gate:m9:console`, and
 `.github/workflows/m9-console.yml` installs Chromium and runs it on every pull
-request and `main` push.
+request and `main` push. All five Pillow scripts are now deterministic
+TypeScript `sharp` pipelines. The rebuilt layered sprites, walk sheets, and
+object atlas match the frozen baseline at decoded RGBA, alpha, dimensions,
+mask, and metadata level. Pure geometry validation and two committed debug
+goldens cover navigation, collision, z-order, portals, object bounds, and Agent
+slots. The bounded asset gate is `npm run test:gate:m9:assets`.
 
 - **M9.1:** Move the React/Phaser Console into `apps/console` without UI redesign
   and bind it to generated protocol types. Complete.
@@ -1256,9 +1264,9 @@ request and `main` push.
 - **M9.4:** Port Phaser navigation, collision, z-order, hover, fullscreen,
   district pagination, and sprite geometry tests. Complete.
 - **M9.5:** Port every Pillow asset script to TypeScript with deterministic
-  `sharp` pipelines and pure geometry functions.
+  `sharp` pipelines and pure geometry functions. Complete.
 - **M9.6:** Add pixel, alpha, dimensions, atlas metadata, collision-mask, and
-  approved visual golden comparisons for generated assets.
+  approved visual golden comparisons for generated assets. Complete.
 - **M9.7:** Move the Remotion app into `apps/video`, pin media inputs, and retain
   its existing render checks without coupling it to Relay runtime packages.
 - **M9.8:** Port the multi-Agent demo service and workers to TypeScript and make
