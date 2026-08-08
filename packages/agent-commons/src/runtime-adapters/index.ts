@@ -100,6 +100,19 @@ export type {
   ClineRuntimeHookUninstallResult,
 } from "./cline-hooks.js";
 export {
+  createRuntimeWakeInvocation,
+  RUNTIME_WAKE_CAPABILITIES,
+  RUNTIME_WAKE_MODES,
+  RUNTIME_WAKE_RUNTIMES,
+} from "./wake.js";
+export type {
+  RuntimeWakeCapability,
+  RuntimeWakeInvocation,
+  RuntimeWakeInvocationInput,
+  RuntimeWakeMode,
+  RuntimeWakeRuntime,
+} from "./wake.js";
+export {
   openRuntimeHookStateStore,
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,
 } from "./state-store.js";
