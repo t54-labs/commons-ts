@@ -18,6 +18,7 @@ import type {
   RuntimeLifecycleGatewaySession,
   RuntimeLifecycleOutcome,
   RuntimeLifecycleService,
+  RuntimeNextTurnService,
   RuntimePreflightGateway,
   RuntimeSideEffectGuard,
   RuntimeSideEffectGuardOutcome,
@@ -680,6 +681,297 @@ describe("shared runtime preflight", () => {
     });
     await expect(service.preflight(envelope())).resolves.toMatchObject({status: "applied"});
     expect(gateway.preflight).toHaveBeenCalledTimes(2);
+    state.close();
+  });
+
+  it("commits one next-turn notice and replays it without claiming twice", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 2,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const complete = vi.fn();
+    const retry = vi.fn();
+    const nextTurn: RuntimeNextTurnService = {
+      claim: vi.fn(() => ({
+        notification_count: 2,
+        context: "Commons attention: 2 durable updates are waiting.",
+        complete,
+        retry,
+      })),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      nextTurn,
+    });
+    const event = envelope("prompt_submit");
+
+    const first = await service.preflight(event);
+    expect(first).toMatchObject({status: "applied", decision: "neutral"});
+    expect(first.context).toContain("Commons attention: 2 durable updates are waiting.");
+    expect(nextTurn.claim).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(retry).not.toHaveBeenCalled();
+
+    const replay = await service.preflight(event);
+    expect(replay).toMatchObject({status: "replayed", decision: "neutral"});
+    expect(replay.context).toContain("Commons attention: 2 durable updates are waiting.");
+    expect(nextTurn.claim).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it.each([
+    {event: "session_resume" as const, trigger: "resume" as const},
+    {event: "session_start" as const, trigger: "compact" as const},
+  ])("preserves next-turn attention while revalidating $trigger", async ({event, trigger}) => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    let unreadCount = 1;
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: unreadCount,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const complete = vi.fn();
+    const nextTurn: RuntimeNextTurnService = {
+      claim: vi.fn()
+        .mockReturnValueOnce({
+          notification_count: 1,
+          context: "Commons attention: 1 new durable coordination update is waiting in this Agent's inbox. Use the installed Commons Skill to inspect and independently verify the updates before shared side effects.",
+          complete,
+          retry: vi.fn(),
+        })
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(null),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      nextTurn,
+    });
+    const nativeEvent = {
+      ...envelope(event),
+      invocation_id: `codex:session_123:${trigger}`,
+      native_event: "SessionStart",
+      trigger,
+    };
+
+    const first = await service.preflight(nativeEvent);
+    expect(first).toMatchObject({
+      status: "applied",
+      context: expect.stringContaining("Commons attention: 1 new durable coordination update is waiting"),
+    });
+    unreadCount = 2;
+    const revalidated = await service.preflight(nativeEvent);
+    expect(revalidated).toMatchObject({
+      status: "applied",
+      context: expect.stringContaining("Unread messages: 2"),
+    });
+    expect(revalidated.context).toContain("Commons attention: 1 new durable coordination update is waiting");
+    unreadCount = 0;
+    const afterAcknowledgement = await service.preflight(nativeEvent);
+    expect(afterAcknowledgement).toMatchObject({
+      status: "applied",
+      context: expect.stringContaining("Unread messages: 0"),
+    });
+    expect(afterAcknowledgement.context).not.toContain("Commons attention:");
+    expect(gateway.preflight).toHaveBeenCalledTimes(3);
+    expect(nextTurn.claim).toHaveBeenCalledTimes(3);
+    expect(complete).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it("returns a claimed notice to the queue when the hook result cannot be committed", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({
+      paths,
+      makeAgentId: () => "agent_0123456789abcdef",
+    });
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 1,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const failedComplete = vi.fn();
+    const failedRetry = vi.fn();
+    const recoveredComplete = vi.fn();
+    const recoveredRetry = vi.fn();
+    const nextTurn: RuntimeNextTurnService = {
+      claim: vi.fn()
+        .mockReturnValueOnce({
+          notification_count: 1,
+          context: "x".repeat(8_192),
+          complete: failedComplete,
+          retry: failedRetry,
+        })
+        .mockReturnValueOnce({
+          notification_count: 1,
+          context: "Commons attention: one durable update is waiting.",
+          complete: recoveredComplete,
+          retry: recoveredRetry,
+        }),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      nextTurn,
+    });
+    const event = envelope("prompt_submit");
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "failed",
+      retryable: true,
+      reason_code: "runtime_hook_result_invalid",
+    });
+    expect(failedRetry).toHaveBeenCalledWith("runtime_hook_result_invalid");
+    expect(failedComplete).not.toHaveBeenCalled();
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "applied",
+      context: expect.stringContaining("Commons attention: one durable update is waiting."),
+    });
+    expect(nextTurn.claim).toHaveBeenCalledTimes(2);
+    expect(recoveredComplete).toHaveBeenCalledOnce();
+    expect(recoveredRetry).not.toHaveBeenCalled();
+    state.close();
+  });
+
+  it("keeps the committed hook result when durable notice settlement must recover later", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({paths});
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 1,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const complete = vi.fn(() => {
+      throw new Error("fixture settlement race");
+    });
+    const nextTurn: RuntimeNextTurnService = {
+      claim: vi.fn(() => ({
+        notification_count: 1,
+        context: "Commons attention: one durable update is waiting.",
+        complete,
+        retry: vi.fn(),
+      })),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      nextTurn,
+    });
+    const event = envelope("prompt_submit");
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "applied",
+      context: expect.stringContaining("Commons attention: one durable update is waiting."),
+    });
+    await expect(service.preflight(event)).resolves.toMatchObject({status: "replayed"});
+    expect(nextTurn.claim).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledOnce();
+    state.close();
+  });
+
+  it("keeps a wake-store failure retryable without committing the invocation", async () => {
+    const root = temporaryRoot();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "commons-home")});
+    const identity = createIdentityProfileStore({paths});
+    identity.save("Sergio");
+    const state = openRuntimeHookStateStore({paths});
+    const gateway: RuntimePreflightGateway = {
+      preflight: vi.fn(async (input) => ({
+        identity: {
+          agent_id: input.reservation.agent_id,
+          handle: input.reservation.handle,
+          contact_code: "A7K2Q9",
+        },
+        unread_count: 1,
+        inbox_window_complete: true,
+        active_lease_count: 0,
+      })),
+    };
+    const nextTurn: RuntimeNextTurnService = {
+      claim: vi.fn()
+        .mockImplementationOnce(() => {
+          throw new Error("fixture wake store lock");
+        })
+        .mockReturnValueOnce(null),
+    };
+    const service = createRuntimePreflightService({
+      state,
+      identity,
+      scope: {resolve: () => scope("remote")},
+      gateway,
+      nextTurn,
+    });
+    const event = envelope("prompt_submit");
+
+    await expect(service.preflight(event)).resolves.toMatchObject({
+      status: "failed",
+      retryable: true,
+      reason_code: "runtime_preflight_failed",
+    });
+    await expect(service.preflight(event)).resolves.toMatchObject({status: "applied"});
+    expect(gateway.preflight).toHaveBeenCalledTimes(2);
+    expect(nextTurn.claim).toHaveBeenCalledTimes(2);
     state.close();
   });
 

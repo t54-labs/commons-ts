@@ -22,6 +22,11 @@ import type {
   RuntimeLifecycleOutcome,
   RuntimeLifecycleService,
 } from "./lifecycle.js";
+import {
+  runtimeNextTurnContext,
+  type RuntimeNextTurnAttention,
+  type RuntimeNextTurnService,
+} from "./next-turn.js";
 
 export type EnrolledRuntimeScope = ResolvedScope & {mode: "local" | "remote"};
 
@@ -65,6 +70,7 @@ export interface CreateRuntimePreflightServiceOptions {
   gateway: RuntimePreflightGateway;
   sideEffects?: RuntimeSideEffectGuard;
   lifecycle?: RuntimeLifecycleService;
+  nextTurn?: RuntimeNextTurnService;
 }
 
 function lifecycleBoundary(event: RuntimeHookEnvelope["event"]): boolean {
@@ -276,6 +282,7 @@ export function createRuntimePreflightService(
           true,
         );
       }
+      const previousNextTurnAttention = invocation.previous_attention;
 
       const abandon = (): void => {
         try {
@@ -284,6 +291,7 @@ export function createRuntimePreflightService(
           // Preserve the actionable preflight result when claim cleanup races another recovery.
         }
       };
+      let nextTurnAttention: RuntimeNextTurnAttention | null = null;
 
       try {
         const scope = options.scope.resolve(envelope.workspace.cwd);
@@ -463,6 +471,18 @@ export function createRuntimePreflightService(
         const transitionContext = lifecycle
           ? lifecycleContext(envelope.event, lifecycle)
           : null;
+        nextTurnAttention = options.nextTurn?.claim({
+          envelope,
+          scope: activeScope,
+          reservation,
+        }) ?? null;
+        const nextTurnNotificationCount = nextTurnAttention?.notification_count
+          ?? (snapshot.unread_count > 0
+            ? previousNextTurnAttention?.notification_count ?? 0
+            : 0);
+        const nextTurnContext = nextTurnNotificationCount === 0
+          ? null
+          : nextTurnAttention?.context ?? runtimeNextTurnContext(nextTurnNotificationCount);
         const resource = sideEffect ? resultResource(sideEffect) : undefined;
         const result = parseRuntimeHookResult({
           protocol_version: 1,
@@ -477,6 +497,7 @@ export function createRuntimePreflightService(
               : null,
             sideEffectContext,
             transitionContext,
+            nextTurnContext,
           ]
             .filter((value): value is string => value !== null)
             .join("\n"),
@@ -484,9 +505,29 @@ export function createRuntimePreflightService(
           ...(resource === undefined ? {} : {resource}),
         });
         keepClaimAlive();
-        options.state.completeInvocation(envelope.invocation_id, invocation.claim_id, result);
+        const persistNextTurnAttention = envelope.event === "session_start"
+          || envelope.event === "session_resume"
+          || envelope.event === "prompt_submit";
+        options.state.completeInvocation(
+          envelope.invocation_id,
+          invocation.claim_id,
+          result,
+          persistNextTurnAttention
+            ? {nextTurnNotificationCount}
+            : undefined,
+        );
+        try {
+          nextTurnAttention?.complete();
+        } catch {
+          // The Relay inbox stays unread and the wake claim remains recoverable.
+        }
         return result;
       } catch (error: unknown) {
+        try {
+          nextTurnAttention?.retry(safeErrorCode(error));
+        } catch {
+          // Preserve the original preflight failure; the durable claim can expire and recover.
+        }
         abandon();
         return failureResult(envelope, error);
       }

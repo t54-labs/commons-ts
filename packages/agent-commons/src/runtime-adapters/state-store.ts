@@ -57,6 +57,16 @@ CREATE TABLE IF NOT EXISTS runtime_hook_invocations (
 
 CREATE INDEX IF NOT EXISTS idx_runtime_hook_invocations_session
   ON runtime_hook_invocations(runtime, session_id, updated_at);
+
+-- Additive companion state: legacy schema-v3 binaries ignore this table and
+-- continue parsing the unchanged closed V1 result JSON.
+CREATE TABLE IF NOT EXISTS runtime_hook_attention_replays (
+  invocation_id TEXT PRIMARY KEY,
+  notification_count INTEGER NOT NULL CHECK(notification_count >= 0),
+  result_digest TEXT NOT NULL,
+  replay_until REAL NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const RUNTIME_HOOK_LEASE_SCHEMA = `
@@ -146,9 +156,19 @@ export type RuntimeHookInvocationBegin =
       claim_id: string;
       claim_expires_at: number;
       reclaimed: boolean;
+      previous_attention?: RuntimeHookAttentionReplay;
     }
   | {kind: "in_progress"; claim_expires_at: number}
   | {kind: "replay"; result: RuntimeHookResult};
+
+export interface RuntimeHookAttentionReplay {
+  notification_count: number;
+  replay_until: number;
+}
+
+export interface CompleteRuntimeHookInvocationOptions {
+  nextTurnNotificationCount?: number;
+}
 
 export interface RuntimeHookStateStore {
   readonly path: string;
@@ -165,7 +185,12 @@ export interface RuntimeHookStateStore {
   deleteSessionLease(input: DeleteRuntimeSessionLeaseInput): boolean;
   beginInvocation(envelope: RuntimeHookEnvelope): RuntimeHookInvocationBegin;
   renewInvocationClaim(invocationId: string, claimId: string): number;
-  completeInvocation(invocationId: string, claimId: string, result: RuntimeHookResult): void;
+  completeInvocation(
+    invocationId: string,
+    claimId: string,
+    result: RuntimeHookResult,
+    options?: CompleteRuntimeHookInvocationOptions,
+  ): void;
   abandonInvocation(invocationId: string, claimId: string): void;
   close(): void;
 }
@@ -200,10 +225,19 @@ interface RuntimeInvocationRow {
   updated_at: string;
 }
 
+interface RuntimeHookAttentionRow {
+  invocation_id: string;
+  notification_count: number;
+  result_digest: string;
+  replay_until: number;
+  updated_at: string;
+}
+
 type RuntimeSessionLeaseRow = RuntimeSessionLeaseRecord;
 
 export interface OpenRuntimeHookStateStoreOptions {
   paths: CommonsPaths;
+  attentionReplaySeconds?: number;
   claimTtlSeconds?: number;
   makeAgentId?: () => string;
   makeClaimId?: () => string;
@@ -257,6 +291,10 @@ function digestEnvelope(envelope: RuntimeHookEnvelope): string {
     .digest("hex");
 }
 
+function digestResultJson(serialized: string): string {
+  return createHash("sha256").update(serialized).digest("hex");
+}
+
 function persistedResult(row: RuntimeInvocationRow): RuntimeHookResult {
   if (!row.result_json) {
     throw new CommonsError("completed runtime hook has no persisted result", {
@@ -290,6 +328,15 @@ export function openRuntimeHookStateStore(
   if (!Number.isFinite(claimTtlSeconds) || claimTtlSeconds <= 0) {
     database.close();
     throw new RangeError("claimTtlSeconds must be positive");
+  }
+  const attentionReplaySeconds = options.attentionReplaySeconds ?? 60;
+  if (
+    !Number.isFinite(attentionReplaySeconds)
+    || attentionReplaySeconds <= 0
+    || attentionReplaySeconds > 600
+  ) {
+    database.close();
+    throw new RangeError("attentionReplaySeconds must be between 1 and 600");
   }
   const makeAgentId = options.makeAgentId ?? (() => makeCommonsId("agent"));
   const makeClaimId = options.makeClaimId ?? (() => `claim_${randomUUID().replaceAll("-", "")}`);
@@ -348,6 +395,35 @@ export function openRuntimeHookStateStore(
   } catch (error: unknown) {
     database.close();
     throw error;
+  }
+
+  const findAttentionReplay = database.prepare(
+    "SELECT * FROM runtime_hook_attention_replays WHERE invocation_id = ?",
+  );
+  const deleteAttentionReplay = database.prepare(
+    "DELETE FROM runtime_hook_attention_replays WHERE invocation_id = ?",
+  );
+
+  function previousAttention(
+    invocation: RuntimeInvocationRow,
+    seconds: number,
+  ): RuntimeHookAttentionReplay | undefined {
+    const attention = findAttentionReplay.get(invocation.invocation_id) as
+      | RuntimeHookAttentionRow
+      | undefined;
+    if (attention === undefined) return undefined;
+    if (
+      invocation.result_json === null
+      || attention.result_digest !== digestResultJson(invocation.result_json)
+      || attention.replay_until <= seconds
+    ) {
+      deleteAttentionReplay.run(invocation.invocation_id);
+      return undefined;
+    }
+    return {
+      notification_count: attention.notification_count,
+      replay_until: attention.replay_until,
+    };
   }
 
   const reserveSessionTransaction = database.transaction(
@@ -835,6 +911,7 @@ export function openRuntimeHookStateStore(
         }
         if (existing.state === "completed") {
           const completedResult = persistedResult(existing);
+          const attention = previousAttention(existing, seconds);
           const requiresFreshDecision = (
             (
               envelope.event === "session_resume"
@@ -855,7 +932,7 @@ export function openRuntimeHookStateStore(
             .prepare(
               `UPDATE runtime_hook_invocations
                SET state = 'processing', claim_id = ?, claim_expires_at = ?,
-                   result_json = NULL, updated_at = ?
+                   updated_at = ?
                WHERE invocation_id = ? AND state = 'completed'`,
             )
             .run(claimId, claimExpiresAt, utcTimestamp(now), envelope.invocation_id);
@@ -864,6 +941,7 @@ export function openRuntimeHookStateStore(
             claim_id: claimId,
             claim_expires_at: claimExpiresAt,
             reclaimed: true,
+            ...(attention === undefined ? {} : {previous_attention: attention}),
           };
         }
         if (
@@ -874,6 +952,7 @@ export function openRuntimeHookStateStore(
         }
         const claimId = nonEmpty(makeClaimId(), "claim_id");
         const claimExpiresAt = seconds + claimTtlSeconds;
+        const attention = previousAttention(existing, seconds);
         database
           .prepare(
             `UPDATE runtime_hook_invocations
@@ -886,12 +965,14 @@ export function openRuntimeHookStateStore(
           claim_id: claimId,
           claim_expires_at: claimExpiresAt,
           reclaimed: true,
+          ...(attention === undefined ? {} : {previous_attention: attention}),
         };
       }
 
       const claimId = nonEmpty(makeClaimId(), "claim_id");
       const claimExpiresAt = seconds + claimTtlSeconds;
       const timestamp = utcTimestamp(now);
+      deleteAttentionReplay.run(envelope.invocation_id);
       database
         .prepare(
           `INSERT INTO runtime_hook_invocations(
@@ -920,8 +1001,22 @@ export function openRuntimeHookStateStore(
   );
 
   const completeInvocationTransaction = database.transaction(
-    (invocationId: string, claimId: string, rawResult: RuntimeHookResult): void => {
+    (
+      invocationId: string,
+      claimId: string,
+      rawResult: RuntimeHookResult,
+      options: CompleteRuntimeHookInvocationOptions = {},
+    ): void => {
       const result = parseRuntimeHookResult(rawResult);
+      const notificationCount = options.nextTurnNotificationCount;
+      if (
+        notificationCount !== undefined
+        && (!Number.isSafeInteger(notificationCount) || notificationCount < 0)
+      ) {
+        throw new CommonsError("runtime-hook attention count is invalid", {
+          code: "runtime_hook_result_invalid",
+        });
+      }
       if (result.invocation_id !== invocationId) {
         throw new CommonsError("runtime-hook result invocation id does not match", {
           code: "runtime_hook_result_invalid",
@@ -940,6 +1035,14 @@ export function openRuntimeHookStateStore(
           details: {invocation_id: invocationId},
         });
       }
+      const serialized = canonicalJson(result);
+      const timestamp = utcTimestamp(now);
+      const seconds = nowSeconds();
+      if (!Number.isFinite(seconds)) {
+        throw new CommonsError("runtime hook clock returned an invalid value", {
+          code: "invalid_clock",
+        });
+      }
       database
         .prepare(
           `UPDATE runtime_hook_invocations
@@ -947,7 +1050,29 @@ export function openRuntimeHookStateStore(
                result_json = ?, updated_at = ?
            WHERE invocation_id = ?`,
         )
-        .run(canonicalJson(result), utcTimestamp(now), invocationId);
+        .run(serialized, timestamp, invocationId);
+      if (notificationCount === undefined) {
+        deleteAttentionReplay.run(invocationId);
+      } else {
+        database
+          .prepare(
+            `INSERT INTO runtime_hook_attention_replays(
+               invocation_id, notification_count, result_digest, replay_until, updated_at
+             ) VALUES(?, ?, ?, ?, ?)
+             ON CONFLICT(invocation_id) DO UPDATE SET
+               notification_count = excluded.notification_count,
+               result_digest = excluded.result_digest,
+               replay_until = excluded.replay_until,
+               updated_at = excluded.updated_at`,
+          )
+          .run(
+            invocationId,
+            notificationCount,
+            digestResultJson(serialized),
+            seconds + attentionReplaySeconds,
+            timestamp,
+          );
+      }
     },
   );
 
@@ -980,18 +1105,33 @@ export function openRuntimeHookStateStore(
 
   const abandonInvocationTransaction = database.transaction(
     (invocationId: string, claimId: string): void => {
-      const result = database
-        .prepare(
-          `DELETE FROM runtime_hook_invocations
-           WHERE invocation_id = ? AND state = 'processing' AND claim_id = ?`,
-        )
-        .run(invocationId, claimId);
-      if (result.changes !== 1) {
+      const existing = database
+        .prepare("SELECT * FROM runtime_hook_invocations WHERE invocation_id = ?")
+        .get(invocationId) as RuntimeInvocationRow | undefined;
+      if (!existing || existing.state !== "processing" || existing.claim_id !== claimId) {
         throw new CommonsError("runtime-hook claim no longer owns this invocation", {
           code: "runtime_hook_claim_lost",
           details: {invocation_id: invocationId},
         });
       }
+      if (existing.result_json !== null) {
+        database
+          .prepare(
+            `UPDATE runtime_hook_invocations
+             SET state = 'completed', claim_id = NULL, claim_expires_at = NULL,
+                 updated_at = ?
+             WHERE invocation_id = ? AND state = 'processing' AND claim_id = ?`,
+          )
+          .run(utcTimestamp(now), invocationId, claimId);
+        return;
+      }
+      deleteAttentionReplay.run(invocationId);
+      database
+        .prepare(
+          `DELETE FROM runtime_hook_invocations
+           WHERE invocation_id = ? AND state = 'processing' AND claim_id = ?`,
+        )
+        .run(invocationId, claimId);
     },
   );
 
@@ -1057,8 +1197,8 @@ export function openRuntimeHookStateStore(
       protectDatabaseFiles();
       return result;
     },
-    completeInvocation: (invocationId, claimId, result) => {
-      completeInvocationTransaction.immediate(invocationId, claimId, result);
+    completeInvocation: (invocationId, claimId, result, options) => {
+      completeInvocationTransaction.immediate(invocationId, claimId, result, options);
       protectDatabaseFiles();
     },
     abandonInvocation: (invocationId, claimId) => {

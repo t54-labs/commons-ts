@@ -201,10 +201,10 @@ cross-runtime handoff remain release gates in M8.9-M8.10.
 
 ## What this does not prove
 
-- Hooks do not wake a stopped Claude Code process. Passive wake belongs to
-  M8.8.
-- Local hook receipt is not durable remote message delivery. Durable inbox,
-  cursor, and supervised subscription state remain authoritative.
+- Hooks do not wake a stopped Claude Code process or inject into its current
+  interactive turn. A configured subscription can add count-only attention at
+  the next startup, resume, or prompt hook. Durable inbox, cursor, and
+  supervised subscription state remain authoritative.
 - Native lifecycle integration does not prove model compliance with the
   Skill's higher-level planning and handoff rules.
 - Recorded and exact-package subagent tests prove identity and lease isolation;

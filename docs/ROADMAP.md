@@ -10,12 +10,12 @@
 **Target package:** `agent-commons` on npm, subject to name and publishing approval  
 **Current Python release line:** `0.4.x`
 
-### Current execution state (2026-08-07)
+### Current execution state (2026-08-08)
 
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex, Claude Code, and Cline adapters are complete; passive wake and cross-runtime gates remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, and count-only next-turn delivery are complete; authenticated host and cross-runtime recovery gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1135,8 +1135,17 @@ proves the add saga committed; every ambiguous state degrades readiness and
 remains fail-closed. A real TypeScript Relay/daemon/SQLite process test proves
 neutral-prompt delivery, message-body isolation, stop-time durability, and
 automatic recovery after daemon restart. Default `next_turn` targets remain
-non-launching by design. Native next-turn hook delivery, authenticated receipt
-by each real host, and the complete M8.10 cross-runtime matrix remain open.
+non-launching by design. Configured next-turn targets are now claimed only at
+the same Agent/runtime/Workspace startup, resume, or prompt-submit boundary;
+the replayable native result contains a deduplicated count only, never content
+or identifiers, and never ACKs the Relay inbox. Fresh native resume/compact
+validation claims new work first and uses a recent invocation-scoped count only
+as a bounded retry fallback. That metadata is stored outside the unchanged V1
+result JSON at schema version 3 for rollback compatibility. All matching
+targets settle atomically under one SQLite lock deadline. Real Relay/SQLite
+production CLI tests cover Codex, Claude Code, and Cline. Authenticated model
+receipt by each real host and the complete M8.10 cross-runtime matrix remain
+open.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1159,8 +1168,9 @@ by each real host, and the complete M8.10 cross-runtime matrix remain open.
   preflight. Complete.
 - **M8.8:** Connect the supervised subscriber to each runtime's validated wake
   surface and document whether it injects context, resumes a session, or starts
-  a new run. In progress: durable scheduling for explicit resume/new-run targets
-  is complete; native next-turn delivery and authenticated host receipt remain.
+  a new run. In progress: durable scheduling for explicit resume/new-run
+  targets and native next-turn hook delivery are complete; authenticated model
+  receipt remains.
 - **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
   duplicates, uninstall, and coexistence with user hooks/plugins.
 - **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including

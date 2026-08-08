@@ -231,6 +231,14 @@ export interface RuntimeWakeClaim extends RuntimeWakeScope {
   notifications: RuntimeWakeNotification[];
 }
 
+export interface FailRuntimeWakeClaimInput extends RuntimeWakeScope {
+  claim_id: string;
+  target_generation: number;
+  error_code: string;
+  retry_after_seconds?: number;
+  max_attempts?: number;
+}
+
 export interface RuntimeWakeSessionLock {
   runtime: RuntimeWakeRuntime;
   session_id: string;
@@ -285,13 +293,9 @@ export interface RuntimeWakeStore {
     child_pid: number;
   }): RuntimeWakeClaim;
   completeClaim(scope: RuntimeWakeScope, claimId: string, targetGeneration: number): number;
-  failClaim(input: RuntimeWakeScope & {
-    claim_id: string;
-    target_generation: number;
-    error_code: string;
-    retry_after_seconds?: number;
-    max_attempts?: number;
-  }): {pending: number; failed: number};
+  completeClaims(claims: readonly RuntimeWakeClaim[]): number;
+  failClaim(input: FailRuntimeWakeClaimInput): {pending: number; failed: number};
+  failClaims(inputs: readonly FailRuntimeWakeClaimInput[]): {pending: number; failed: number};
   acquireSessionLock(input: {
     runtime: RuntimeWakeRuntime;
     session_id: string;
@@ -701,6 +705,7 @@ function defaultProcessExists(pid: number): boolean | null {
 
 export function openRuntimeWakeStore(options: {
   paths: CommonsPaths;
+  busyTimeoutMs?: number;
   now?: DateFactory;
   processId?: number;
   makeClaimId?: () => string;
@@ -712,6 +717,14 @@ export function openRuntimeWakeStore(options: {
   ensureBaseDirectories(options.paths);
   const path = options.paths.runtimeWakeDatabase;
   const database = new Database(path, {timeout: 30_000});
+  const busyTimeoutMs = options.busyTimeoutMs ?? 5_000;
+  if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 30_000) {
+    database.close();
+    throw new CommonsError("runtime wake busy timeout is invalid", {
+      code: "invalid_runtime_wake_state",
+      details: {field: "busy_timeout_ms"},
+    });
+  }
   const now = options.now ?? (() => new Date());
   const processId = positiveInteger(options.processId ?? process.pid, "owner_pid");
   const makeClaimId = options.makeClaimId ?? (() => `wake_${randomUUID().replaceAll("-", "")}`);
@@ -730,8 +743,8 @@ export function openRuntimeWakeStore(options: {
   };
   const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
   try {
-    database.pragma("busy_timeout = 5000");
-    enableWalWithRetry(database);
+    database.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
+    enableWalWithRetry(database, busyTimeoutMs);
     database.exec(RUNTIME_WAKE_SCHEMA);
     database.transaction(() => {
       database
@@ -1263,13 +1276,9 @@ export function openRuntimeWakeStore(options: {
     return sessionLockFromRow(findSessionLock.get(runtime, sessionId) as SessionLockRow);
   });
 
-  const failClaimTransaction = database.transaction((input: RuntimeWakeScope & {
-    claim_id: string;
-    target_generation: number;
-    error_code: string;
-    retry_after_seconds?: number;
-    max_attempts?: number;
-  }): {pending: number; failed: number} => {
+  function failOwnedClaim(
+    input: FailRuntimeWakeClaimInput,
+  ): {pending: number; failed: number} {
     requireScope(input);
     const claimId = cleanText(input.claim_id, "claim_id");
     const targetGeneration = positiveInteger(input.target_generation, "target_generation");
@@ -1346,7 +1355,21 @@ export function openRuntimeWakeStore(options: {
       }
     }
     return {pending, failed};
-  });
+  }
+
+  const failClaimTransaction = database.transaction(failOwnedClaim);
+  const failClaimsTransaction = database.transaction(
+    (inputs: readonly FailRuntimeWakeClaimInput[]): {pending: number; failed: number} => {
+      let pending = 0;
+      let failed = 0;
+      for (const input of inputs) {
+        const result = failOwnedClaim(input);
+        pending += result.pending;
+        failed += result.failed;
+      }
+      return {pending, failed};
+    },
+  );
 
   const upsertTargetTransaction = database.transaction(
     (input: UpsertRuntimeWakeTarget): RuntimeWakeTarget => {
@@ -1844,10 +1867,10 @@ export function openRuntimeWakeStore(options: {
     return claimResult(input, owned.claimId, owned.targetGeneration);
   });
 
-  const completeClaimTransaction = database.transaction((input: RuntimeWakeScope & {
+  function completeOwnedClaim(input: RuntimeWakeScope & {
     claim_id: string;
     target_generation: number;
-  }): number => {
+  }): number {
     const owned = requireOwnedClaim(input);
     const timestamp = utcTimestamp(now);
     const result = database
@@ -1878,7 +1901,16 @@ export function openRuntimeWakeStore(options: {
       });
     }
     return result.changes;
-  });
+  }
+
+  const completeClaimTransaction = database.transaction(completeOwnedClaim);
+  const completeClaimsTransaction = database.transaction(
+    (claims: readonly RuntimeWakeClaim[]): number => {
+      let completed = 0;
+      for (const claim of claims) completed += completeOwnedClaim(claim);
+      return completed;
+    },
+  );
 
   return {
     path,
@@ -2019,7 +2051,9 @@ export function openRuntimeWakeStore(options: {
         claim_id: rawClaimId,
         target_generation: rawTargetGeneration,
       }),
+    completeClaims: (claims) => completeClaimsTransaction.immediate(claims),
     failClaim: (input) => failClaimTransaction.immediate(input),
+    failClaims: (inputs) => failClaimsTransaction.immediate(inputs),
     acquireSessionLock: (input) => acquireSessionLockTransaction.immediate(input),
     attachSessionProcess: (input) => {
       const owned = requireOwnedSessionLock(input);

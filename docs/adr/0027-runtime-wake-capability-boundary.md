@@ -24,36 +24,47 @@ concurrency, host permission differences, and unsupported prompt injection.
 2. The default is always `next_turn`. Receipt and reconciliation may queue
    attention, but Commons does not start a model run unless the operator has
    explicitly enabled that target.
-3. No current runtime exposes a supported way for an unrelated Commons process
+3. A configured `next_turn` target is consumed only at that Agent's next native
+   startup, resume, or prompt-submit hook. Matching includes Relay, Project,
+   Agent, runtime, and canonical Workspace. The hook injects a deduplicated
+   count only, commits its replayable result before settling the durable claim,
+   never injects message content or identifiers, and never acknowledges the
+   Relay inbox. Native resume/clear/compact callbacks may rerun current
+   coordination checks. They claim newly pending work first and use recent
+   count-only metadata only as a bounded retry fallback while the Relay still
+   reports unread work. The metadata lives outside the closed V1 result JSON so
+   older binaries can ignore it. Multiple matching targets settle atomically
+   in one SQLite transaction.
+4. No current runtime exposes a supported way for an unrelated Commons process
    to inject a prompt into an arbitrary interactive Codex App, Claude Code TTY,
    or ordinary Cline CLI process. `current_session_wake` is therefore false.
-4. Codex 0.135.0 supports a deterministic, non-interactive new run and resume
+5. Codex 0.135.0 supports a deterministic, non-interactive new run and resume
    by UUID through `codex exec`. Resume is allowed only after Commons obtains a
    session-ID single-writer lock and confirms that it does not own a live
    process for the same session. It must not use `--last`.
-5. Claude Code 2.1.226 supports a non-interactive new run and resume by explicit
+6. Claude Code 2.1.226 supports a non-interactive new run and resume by explicit
    session ID through `claude --print`. Resume is allowed only with the same
    single-writer rule. Concurrent resume processes can interleave transcript
    writes and are not a wake mechanism.
-6. Cline CLI 3.0.51 does not expose a non-interactive resume-with-prompt command.
+7. Cline CLI 3.0.51 does not expose a non-interactive resume-with-prompt command.
    `cline --id` forces the interactive TUI and discards a positional prompt.
    Cline therefore receives durable context at its next lifecycle boundary, or
    Commons may start a separate new run after explicit opt-in. Commons does not
    emulate resume with a PTY or duplicate session writer.
-7. Cline SDK/Hub, ACP, and connector-owned sessions can accept external input
+8. Cline SDK/Hub, ACP, and connector-owned sessions can accept external input
    when the embedding adapter owns that surface. Those are future negotiated
    capabilities and do not change the ordinary Cline CLI declaration.
-8. A generated model-run invocation uses an argv array with `shell: false`, a
+9. A generated model-run invocation uses an argv array with `shell: false`, a
    bounded timeout, and a fixed prompt that contains no Relay message body.
    Identifiers and instructions are written through stdin where the runtime
    supports it. Cline 3.0.51 requires a harmless positional prompt even when
    stdin is piped, so only the constant `Commons coordination update` appears
    in its process arguments.
-9. New Codex runs use the read-only sandbox. Claude runs use `dontAsk` so an
+10. New Codex runs use the read-only sandbox. Claude runs use `dontAsk` so an
    unattended process rejects operations that require an interactive approval.
    Cline runs start in Plan mode with global auto-approval disabled. Commons
    never enables bypass, YOLO, or dangerous permission flags.
-10. A model process starting successfully is not equivalent to consuming the
+11. A model process starting successfully is not equivalent to consuming the
     update. Adapters must parse the runtime's structured output and distinguish
     process start, prompt receipt, successful completion, model/API failure,
     timeout, and cancellation.
@@ -84,6 +95,11 @@ The initial capability matrix is:
 - `runtime-wake.test.ts` validates the machine-readable matrix, bounded
   invocation construction, stdin handling, unsafe identifier rejection,
   explicit opt-in metadata, and Cline resume rejection.
+- `runtime-next-turn.test.ts`, `runtime-preflight.test.ts`, and
+  `cli-runtime-next-turn.test.ts` validate durable claim/retry/replay ordering
+  and drive the production Codex, Claude Code, and Cline hook commands against
+  a real Relay and SQLite queue. The native output contains only the count-only
+  notice and leaves the Relay message unacknowledged.
 - The exact Codex 0.135.0 argv was parsed by an isolated unauthenticated
   `codex exec` process and reached `thread.started` before an expected 401.
 - The exact Claude Code 2.1.226 new and resume argv were parsed by the official

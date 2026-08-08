@@ -200,7 +200,10 @@ The M8.7 boundary includes:
 - The current host can continue when the hook process itself cannot launch.
 - Automatic terminal cleanup is intentionally absent until delivery is causal.
 - Cline `PreCompact` is not executable through the current file-hook map.
-- Hooks do not provide passive wake or durable remote message delivery.
+- A configured durable subscription can inject count-only attention at the
+  next startup, resume, or prompt hook. It cannot wake a stopped Cline process,
+  inject into the current interactive turn, expose message content, or ACK the
+  Relay inbox.
 - An authenticated model-generated Cline tool call, sleep/wake, Linux, version
   range, default/custom/project host discovery, a reproducible native harness,
   and cross-runtime handoff remain M8.9-M8.10 gates.

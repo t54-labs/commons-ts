@@ -132,6 +132,14 @@ export {
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,
 } from "./state-store.js";
 export {createRuntimePreflightService} from "./preflight.js";
+export {createRuntimeNextTurnService, runtimeNextTurnContext} from "./next-turn.js";
+export type {
+  CreateRuntimeNextTurnServiceOptions,
+  RuntimeNextTurnAttention,
+  RuntimeNextTurnInput,
+  RuntimeNextTurnScope,
+  RuntimeNextTurnService,
+} from "./next-turn.js";
 export type {
   CreateRuntimePreflightServiceOptions,
   EnrolledRuntimeScope,
@@ -189,10 +197,12 @@ export type {
   RuntimeSideEffectGuardOutcome,
 } from "./side-effect-guard.js";
 export type {
+  CompleteRuntimeHookInvocationOptions,
   DeleteRuntimeSessionLeaseInput,
   OpenRuntimeHookStateStoreOptions,
   ReserveRuntimeSessionInput,
   RuntimeHookInvocationBegin,
+  RuntimeHookAttentionReplay,
   RuntimeHookStateStore,
   RuntimeSessionKey,
   RuntimeSessionLeaseRecord,

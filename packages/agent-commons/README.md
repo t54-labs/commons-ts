@@ -168,6 +168,13 @@ runtime-wake boundary. Every supported subscription gets a non-launching
 receives a neutral attention prompt and reads message contents through the
 authenticated Commons CLI.
 
+For a configured `next_turn` target, the next native Codex, Claude Code, or
+Cline startup, resume, or prompt hook receives a count-only durable-attention
+notice. Matching is bound to the same Relay, Project, Agent, runtime, and
+Workspace. Message IDs and bodies are never injected, and delivery does not
+ACK the Relay inbox. This is not prompt injection into an already-running
+interactive session.
+
 ```bash
 commons remote subscribe add --remote default --project example-app --agent agent_example
 commons remote subscribe status

@@ -11,6 +11,7 @@ import type {
 } from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
+import {openRuntimeWakeStore} from "../storage/index.js";
 import {
   CLAUDE_HOOK_EVENT_NAMES,
   CLAUDE_RUNTIME_HOOK_MARKER,
@@ -22,6 +23,7 @@ import {
   createCodexRuntimeHookCommands,
   createRuntimeLifecycleGateway,
   createRuntimeLifecycleService,
+  createRuntimeNextTurnService,
   createRuntimePreflightGateway,
   createRuntimePreflightService,
   createRuntimeSideEffectGateway,
@@ -292,6 +294,9 @@ async function coordinateRuntimeHook(
           version: dependencies.version,
           local: () => dependencies.local(),
         }),
+      }),
+      nextTurn: createRuntimeNextTurnService({
+        openStore: () => openRuntimeWakeStore({paths: dependencies.paths}),
       }),
     });
     return await preflight.preflight(envelope);

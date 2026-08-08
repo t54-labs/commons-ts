@@ -254,18 +254,33 @@ describe("runtime-hook state store", () => {
 
     const firstResume = store.beginInvocation(resumed);
     if (firstResume.kind !== "claimed") throw new Error("expected resume claim");
+    const resumeResult = appliedResult(resumed.invocation_id);
     store.completeInvocation(
       resumed.invocation_id,
       firstResume.claim_id,
-      appliedResult(resumed.invocation_id),
+      resumeResult,
+      {nextTurnNotificationCount: 2},
     );
     const secondResume = store.beginInvocation(resumed);
-    expect(secondResume).toMatchObject({kind: "claimed", reclaimed: true});
+    expect(secondResume).toMatchObject({
+      kind: "claimed",
+      reclaimed: true,
+      previous_attention: {notification_count: 2},
+    });
     if (secondResume.kind !== "claimed") throw new Error("expected reclaimed resume claim");
+    store.abandonInvocation(resumed.invocation_id, secondResume.claim_id);
+    const thirdResume = store.beginInvocation(resumed);
+    expect(thirdResume).toMatchObject({
+      kind: "claimed",
+      reclaimed: true,
+      previous_attention: {notification_count: 2},
+    });
+    if (thirdResume.kind !== "claimed") throw new Error("expected restored resume claim");
     store.completeInvocation(
       resumed.invocation_id,
-      secondResume.claim_id,
-      appliedResult(resumed.invocation_id),
+      thirdResume.claim_id,
+      resumeResult,
+      {nextTurnNotificationCount: 2},
     );
 
     const firstEnd = store.beginInvocation(ended);
@@ -279,7 +294,11 @@ describe("runtime-hook state store", () => {
 
     store.beginSessionCleanup(key);
     store.completeSessionCleanup(key);
-    expect(store.beginInvocation(resumed)).toMatchObject({kind: "claimed", reclaimed: true});
+    expect(store.beginInvocation(resumed)).toMatchObject({
+      kind: "claimed",
+      reclaimed: true,
+      previous_attention: {notification_count: 2},
+    });
     expect(store.beginInvocation(ended)).toMatchObject({kind: "replay"});
     store.close();
   });
@@ -327,6 +346,125 @@ describe("runtime-hook state store", () => {
     store.close();
   });
 
+  it("recovers invocation-scoped attention after a fresh-decision process crashes", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let seconds = 100;
+    let nextClaim = 0;
+    const store = openRuntimeHookStateStore({
+      paths,
+      claimTtlSeconds: 5,
+      makeClaimId: () => `claim_${String(++nextClaim)}`,
+      nowSeconds: () => seconds,
+    });
+    const resumed = {
+      ...envelope("codex:session_123:resume-crash"),
+      event: "session_resume" as const,
+      trigger: "resume" as const,
+    };
+    const initial = store.beginInvocation(resumed);
+    if (initial.kind !== "claimed") throw new Error("expected initial resume claim");
+    store.completeInvocation(
+      resumed.invocation_id,
+      initial.claim_id,
+      appliedResult(resumed.invocation_id),
+      {nextTurnNotificationCount: 3},
+    );
+    expect(store.beginInvocation(resumed)).toMatchObject({
+      kind: "claimed",
+      claim_id: "claim_2",
+      previous_attention: {notification_count: 3},
+    });
+
+    seconds = 106;
+    const recovered = store.beginInvocation(resumed);
+    expect(recovered).toMatchObject({
+      kind: "claimed",
+      claim_id: "claim_3",
+      reclaimed: true,
+      previous_attention: {notification_count: 3},
+    });
+    if (recovered.kind !== "claimed") throw new Error("expected recovered resume claim");
+    store.abandonInvocation(resumed.invocation_id, recovered.claim_id);
+    seconds = 161;
+    expect(store.beginInvocation(resumed)).toEqual({
+      kind: "claimed",
+      claim_id: "claim_4",
+      claim_expires_at: 166,
+      reclaimed: true,
+    });
+    store.close();
+  });
+
+  it("keeps attention metadata outside the rollback-compatible V1 result JSON", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const resumed = {
+      ...envelope("codex:session_123:resume-legacy-result"),
+      event: "session_resume" as const,
+      trigger: "resume" as const,
+    };
+    const store = openRuntimeHookStateStore({paths, nowSeconds: () => 100});
+    const claim = store.beginInvocation(resumed);
+    if (claim.kind !== "claimed") throw new Error("expected resume claim");
+    const legacyResult = appliedResult(resumed.invocation_id);
+    store.completeInvocation(
+      resumed.invocation_id,
+      claim.claim_id,
+      legacyResult,
+      {nextTurnNotificationCount: 2},
+    );
+    store.close();
+
+    const database = new Database(paths.runtimeHookDatabase, {readonly: true});
+    const resultJson = database
+      .prepare("SELECT result_json FROM runtime_hook_invocations WHERE invocation_id = ?")
+      .pluck()
+      .get(resumed.invocation_id) as string;
+    expect(JSON.parse(resultJson)).toEqual(legacyResult);
+    expect(Object.keys(JSON.parse(resultJson) as Record<string, unknown>).sort()).toEqual([
+      "context",
+      "decision",
+      "invocation_id",
+      "protocol_version",
+      "retryable",
+      "status",
+    ]);
+    expect(database.prepare(
+      "SELECT notification_count, replay_until FROM runtime_hook_attention_replays WHERE invocation_id = ?",
+    ).get(resumed.invocation_id)).toEqual({notification_count: 2, replay_until: 160});
+    expect(database.prepare(
+      "SELECT value FROM runtime_hook_meta WHERE key = 'schema_version'",
+    ).pluck().get()).toBe("3");
+    database.close();
+
+    const reopened = openRuntimeHookStateStore({paths, nowSeconds: () => 110});
+    const replayClaim = reopened.beginInvocation(resumed);
+    expect(replayClaim).toMatchObject({
+      kind: "claimed",
+      previous_attention: {notification_count: 2},
+    });
+    if (replayClaim.kind !== "claimed") throw new Error("expected replay claim");
+    reopened.abandonInvocation(resumed.invocation_id, replayClaim.claim_id);
+    reopened.close();
+
+    const legacyWriter = new Database(paths.runtimeHookDatabase);
+    legacyWriter.prepare(
+      "UPDATE runtime_hook_invocations SET result_json = ?, updated_at = ? WHERE invocation_id = ?",
+    ).run(
+      JSON.stringify({...legacyResult, context: "Legacy runtime revalidated this result."}),
+      "2026-08-08T11:00:00Z",
+      resumed.invocation_id,
+    );
+    legacyWriter.close();
+    const afterLegacyWrite = openRuntimeHookStateStore({paths, nowSeconds: () => 111});
+    expect(afterLegacyWrite.beginInvocation(resumed)).toEqual({
+      kind: "claimed",
+      claim_id: expect.any(String),
+      claim_expires_at: 171,
+      reclaimed: true,
+    });
+    afterLegacyWrite.close();
+  });
+
   it("reruns indistinguishable compact starts while replaying ordinary startup retries", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     let nextClaim = 0;
@@ -362,8 +500,13 @@ describe("runtime-hook state store", () => {
       compact.invocation_id,
       compactClaim.claim_id,
       appliedResult(compact.invocation_id),
+      {nextTurnNotificationCount: 1},
     );
-    expect(store.beginInvocation(compact)).toMatchObject({kind: "claimed", reclaimed: true});
+    expect(store.beginInvocation(compact)).toMatchObject({
+      kind: "claimed",
+      reclaimed: true,
+      previous_attention: {notification_count: 1},
+    });
     store.close();
   });
 

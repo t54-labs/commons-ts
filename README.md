@@ -66,10 +66,14 @@ The completed vertical slices currently include:
   closes detached-startup races with idempotent blocking pre-tool preflight,
   isolates parallel native Agents, preserves unrelated hook extensions, and
   executes the generated handler through the exact installed npm package.
+- durable default next-turn attention for configured subscriptions across
+  Codex, Claude Code, and Cline: the next native startup, resume, or prompt hook
+  receives a count-only notice while Relay content stays unread and requires
+  explicit authenticated inspection.
 
-Passive wake, authenticated cross-runtime host-tool scenarios, causal Cline
-terminal cleanup, Console completion, the remaining hardening gates, and
-production cutover remain open.
+Current-session prompt injection, authenticated cross-runtime host-tool
+scenarios, causal Cline terminal cleanup, Console completion, the remaining
+hardening gates, and production cutover remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

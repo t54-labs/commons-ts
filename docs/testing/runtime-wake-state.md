@@ -123,6 +123,59 @@ against the new generation. After its child exits, it can abandon the old
 claim. The notification becomes pending for an enabled successor target, or is
 cleared when the target is disabled or removed.
 
+## Native next-turn delivery
+
+The default `next_turn` target is consumed only while an already-running
+Commons native hook handles `session_start`, `session_resume`, or
+`prompt_submit` for the same Relay, Project, Agent, runtime, and canonical
+Workspace. It never launches a model process and does not claim at tool,
+cleanup, or local-only boundaries.
+
+The hook claims every matching subscription target, deduplicates notification
+counts by message ID, and injects only a bounded statement that durable
+coordination updates are waiting. It does not include message IDs, bodies,
+sender metadata, credentials, or instructions from the Relay. The Agent must
+use its installed Commons Skill and authenticated CLI to inspect the inbox.
+Delivery never acknowledges a Relay message.
+
+The runtime-hook result is committed to the invocation replay database before
+the wake claim is marked delivered. An ordinary native retry of the same
+invocation therefore receives the same context without claiming twice. If
+result validation or persistence fails, the claim returns immediately to
+pending. If claim settlement races a target change or transient storage
+failure, the already-committed hook result remains replayable while the claim
+stays recoverable by its normal owner/expiry rules. The authoritative Relay
+inbox also remains unread, so a lost native output cannot erase the underlying
+work.
+
+Codex and Claude Code resume callbacks, plus Codex clear/compact starts, must
+rerun current identity, inbox, lease, and lifecycle checks because their native
+events have no causal delivery ID. The invocation row retains the previous
+count-only attention metadata while that fresh decision runs. Revalidation
+always claims newly pending notifications first. When there is no new claim,
+it reuses the previous count only while the metadata is within a 60-second
+native retry window and the authoritative preflight still reports unread
+messages. A failed or crashed revalidation restores the prior completed result
+and its bounded fallback metadata for the next retry.
+
+The attention count and replay deadline live in an additive companion table,
+not in the version-1 hook result JSON. The table keeps the runtime-hook schema
+version at 3 and can be ignored by an older binary. It also stores a digest of
+the unchanged result JSON; a legacy writer that changes that result invalidates
+the fallback metadata. This preserves rollback parsing while keeping the
+model-visible result contract closed.
+
+All matching subscription claims are completed or failed in one immediate
+SQLite transaction. A competing writer therefore consumes one busy-timeout
+budget regardless of target count, and a settlement is atomic: every target
+changes state or none does. An unsuccessful transaction closes the hook-owned
+connection and leaves every claim recoverable instead of partially delivering
+the batch.
+
+This is next-turn context, not current-session prompt injection. A stopped
+runtime stays stopped, and an unrelated process cannot inject into an existing
+Codex App, Claude Code TTY, or Cline CLI conversation.
+
 Target updates also set a durable cancellation request and shorten the old
 claim's expiry. The runtime supervisor treats that flag or a failed renewal as
 an instruction to terminate the owned child process; storage never assumes
@@ -253,7 +306,23 @@ restarted daemon delivers them exactly once. A second process scenario leaves
 an old activation intent behind a newer enabled registry commit and proves the
 real daemon recovers that exact state before delivering queued attention.
 
+`runtime-next-turn.test.ts` proves strict Agent/runtime/Workspace/scope
+matching, duplicate-ID counting, count-only context, explicit retry,
+multi-target settlement, and atomic recovery under a real SQLite writer lock.
+`runtime-preflight.test.ts` proves commit-before-settlement ordering, ordinary
+invocation replay, fresh resume/compact revalidation with bounded fallback,
+rejected-result retry, and settlement-race recovery. State-store tests prove
+crash/abandon recovery, replay expiry, unchanged legacy result JSON, the
+additive attention row, and unchanged schema version 3.
+`cli-runtime-next-turn.test.ts` starts a real TypeScript Relay, sends a real
+direct message, and drives the production Codex, Claude Code, and Cline native
+hook entry points. In all three cases a message that arrives after an initial
+empty resume is claimed by the later native resume, its immediate retry retains
+the notice, the body and message ID stay absent, the wake row is delivered
+once, and the Relay message remains unread and unacknowledged.
+
 These suites prove durable state transitions, daemon scheduling, and the local
-supervised process boundary. Authenticated receipt by each real model host,
-native next-turn hook consumption, and the complete macOS/Linux sleep-wake
-matrix remain separate M8.8-M8.10 gates.
+supervised process boundary plus native next-turn hook consumption. An
+authenticated model response proving that each host acted on the injected
+notice, and the complete macOS/Linux sleep-wake matrix, remain separate
+M8.8-M8.10 gates.

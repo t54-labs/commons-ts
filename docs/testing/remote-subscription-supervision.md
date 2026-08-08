@@ -80,6 +80,7 @@ The daemon can receive and persist work while Codex, Claude Code, or Cline is
 idle. It can start a separate new run or resume a known idle session only when
 that target is explicitly configured and its runtime capability validates.
 It cannot safely inject into an arbitrary interactive model loop. Default
-delivery therefore waits for the next native turn. M8 owns next-turn hooks,
-authenticated host evidence, and the honest capability matrix for each
-runtime.
+delivery therefore waits for the next native startup, resume, or prompt hook,
+which injects only count-only attention for the same Agent/runtime/Workspace.
+Authenticated model evidence and the complete capability matrix remain M8
+release gates.

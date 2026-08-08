@@ -140,9 +140,10 @@ surface, not universal behavior for older clients or automatic shutdown.
 
 ## What this does not prove
 
-- A hook does not wake a stopped Codex process. Passive wake belongs to M8.8.
-- Local hook receipt is not durable remote message delivery; the inbox and
-  supervised subscriber remain authoritative.
+- A hook does not wake a stopped Codex process or inject into its current
+  interactive turn. A configured subscription can add count-only attention at
+  the next startup, resume, or prompt hook; the inbox and supervised subscriber
+  remain authoritative.
 - Native lifecycle integration does not prove model compliance with the
   Skill's higher-level planning and handoff rules.
 - Production cutover remains blocked by the later cross-runtime, hardening,

@@ -52,6 +52,6 @@ M8.4 now owns task/session completion, cancellation, crash cleanup, final inbox
 reconciliation, fenced release of persisted grants, and the offline transition.
 See `runtime-lifecycle-cleanup.md`. Codex, Claude Code, and Cline native
 boundaries are covered separately in `runtime-codex-hooks.md`,
-`runtime-claude-hooks.md`, and `runtime-cline-hooks.md`. Passive wake,
+`runtime-claude-hooks.md`, and `runtime-cline-hooks.md`. Current-session wake,
 authenticated cross-runtime recovery, and wider host/version matrices remain
 M8.8-M8.10 work.
