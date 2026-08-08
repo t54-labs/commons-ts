@@ -16,7 +16,7 @@
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
-| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, and the Remotion app are complete; demo, repository tools, and Python entry-point removal remain |
+| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, and the multi-Agent demo are complete; repository tools and Python entry-point removal remain |
 | M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1258,6 +1258,16 @@ synthetic screenshot and original procedural score are hash-pinned, and the
 bounded `npm run test:gate:m9:video` gate renders and inspects all eight scenes,
 encodes a short H.264/AAC segment, validates populated audio/video tracks, and
 proves bounded descendant-process cleanup.
+The recording-safe demo is now a private TypeScript workspace with no Python or
+shell runtime helpers. Its local process test exercises the user-facing npm
+commands over isolated SQLite and filesystem Board state. A second matrix
+creates six Codex, Claude Code, and Cline roles and runs deploy, database, and
+branch conflict-handoff-retry stories against real TypeScript and frozen Python
+Relay processes. Both implementations prove typed broadcasts, direct delivery,
+ACK, task completion, lease cleanup, and inert handling of suspicious message
+content by the Relay transport and demo recorder. It does not claim authenticated
+model-host prompt-injection resistance. The bounded gate is
+`npm run test:gate:m9:demo`.
 
 - **M9.1:** Move the React/Phaser Console into `apps/console` without UI redesign
   and bind it to generated protocol types. Complete.
@@ -1277,6 +1287,7 @@ proves bounded descendant-process cleanup.
   Complete.
 - **M9.8:** Port the multi-Agent demo service and workers to TypeScript and make
   its scenarios run against both Relay implementations during transition.
+  Complete.
 - **M9.9:** Port documentation checks, public-tree checks, secret checks, and
   release-artifact checks to TypeScript.
 - **M9.10:** Replace Make/Python entry points with documented npm scripts or a

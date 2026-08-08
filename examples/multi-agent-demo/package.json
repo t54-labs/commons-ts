@@ -1,0 +1,19 @@
+{
+  "name": "@agent-commons/multi-agent-demo",
+  "version": "0.5.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "demo": "node --experimental-strip-types src/demo-cli.ts",
+    "test": "vitest run",
+    "test:unit": "vitest run test/payment-api.test.ts test/demo-state.test.ts test/process-cleanup.test.ts test/demo-cli-process.test.ts",
+    "test:matrix": "vitest run --no-file-parallelism test/relay-matrix.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "agent-commons": "0.5.0-alpha.0",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  }
+}

@@ -67,6 +67,10 @@
       "purpose": "Existing Remotion TypeScript application and reviewed media"
     },
     {
+      "path": "examples/multi-agent-demo",
+      "purpose": "Recording-safe demo documentation, prompts, SQL, and synthetic configuration; Python and shell runtime files are excluded"
+    },
+    {
       "path": "docs",
       "purpose": "Product contracts and operational documentation after privacy review"
     }

@@ -79,11 +79,15 @@ The completed vertical slices currently include:
   tarball, runs a real model-generated protected file edit, verifies native
   hook events and fencing state, and removes its credential copy and all
   temporary state. It is excluded from ordinary CI and does not claim native
-  hook trust.
+  hook trust; and
+- a production Console migrated to the TypeScript Relay, deterministic Phaser
+  village asset and geometry pipelines, a pinned Remotion product film, and a
+  recording-safe six-Agent demo whose deploy, database, and branch handoff
+  stories pass against both real TypeScript and frozen Python Relays.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
-scenarios, native Codex hook trust, causal Cline terminal cleanup, Console
-completion, the remaining hardening gates, and production cutover remain open.
+scenarios, native Codex hook trust, causal Cline terminal cleanup, repository
+tool migration, the remaining hardening gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -99,6 +103,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Console Relay E2E](docs/testing/console-relay-e2e.md)
 - [Village asset parity](docs/testing/village-asset-parity.md)
 - [Remotion video parity](docs/testing/remotion-video-parity.md)
+- [Multi-Agent demo matrix](docs/testing/multi-agent-demo-matrix.md)
 - [Runtime side-effect guard](docs/testing/runtime-side-effect-guard.md)
 - [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
 - [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)

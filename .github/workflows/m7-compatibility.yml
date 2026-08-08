@@ -77,3 +77,6 @@ jobs:
 
       - name: Run the M8 exact-package recovery gate
         run: npm run test:gate:m8
+
+      - name: Run the M9 multi-Agent demo matrix
+        run: npm run test:gate:m9:demo

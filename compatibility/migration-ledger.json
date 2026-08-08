@@ -148,17 +148,26 @@
     },
     {
       "source": "examples/multi-agent-demo/src/payment_api.py",
-      "owners": ["examples/multi-agent-demo"],
+      "owners": ["examples/multi-agent-demo/src/payment-api.ts", "examples/multi-agent-demo/test"],
       "milestones": ["M9"],
       "evidence": ["TypeScript demo real Relay E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "validated TypeScript PaymentIntent service and worker unit tests",
+        "real smoke operation executed through fenced TypeScript guarded commands"
+      ]
     },
     {
       "source": "examples/multi-agent-demo/src/worker.py",
-      "owners": ["examples/multi-agent-demo"],
+      "owners": ["examples/multi-agent-demo/src", "examples/multi-agent-demo/test"],
       "milestones": ["M9"],
       "evidence": ["multi-process worker conflict and handoff E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "six Codex, Claude Code, and Cline role identities driven through independent TypeScript CLI processes over isolated demo state",
+        "deploy, database, and branch conflict-handoff-retry stories against TypeScript and frozen Python Relay processes",
+        "project broadcast, direct message, persisted ACK, task completion, lease cleanup, and untrusted-message transport and recorder evidence"
+      ]
     },
     {
       "source": "scripts/check_docs.py",
