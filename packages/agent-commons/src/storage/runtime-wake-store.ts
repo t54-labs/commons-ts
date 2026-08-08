@@ -1,0 +1,1713 @@
+import Database from "better-sqlite3";
+import {spawnSync} from "node:child_process";
+import {createHash, randomUUID} from "node:crypto";
+import {chmodSync, existsSync, readFileSync} from "node:fs";
+import {isAbsolute, resolve} from "node:path";
+import type {CommonsPaths} from "../config/index.js";
+import {ensureBaseDirectories} from "../config/index.js";
+import {isPermissionError} from "../config/filesystem.js";
+import {CommonsError} from "../contracts/index.js";
+import type {DateFactory} from "../core/index.js";
+import {utcTimestamp} from "../core/index.js";
+import {
+  RUNTIME_WAKE_CAPABILITIES,
+  RUNTIME_WAKE_MODES,
+  RUNTIME_WAKE_RUNTIMES,
+  type RuntimeWakeMode,
+  type RuntimeWakeRuntime,
+} from "../runtime-adapters/wake.js";
+
+export const RUNTIME_WAKE_SCHEMA_VERSION = 1;
+
+const RUNTIME_WAKE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS runtime_wake_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runtime_wake_targets (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  runtime TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  executable TEXT,
+  workspace TEXT NOT NULL,
+  session_id TEXT,
+  timeout_seconds INTEGER NOT NULL,
+  enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
+  generation INTEGER NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
+
+CREATE TABLE IF NOT EXISTS runtime_wake_notifications (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  first_event_id INTEGER NOT NULL,
+  last_event_id INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('pending', 'claimed', 'delivered', 'failed', 'cleared')),
+  attempt_count INTEGER NOT NULL,
+  claim_id TEXT,
+  claim_expires_at REAL,
+  claim_target_generation INTEGER,
+  claim_owner_pid INTEGER,
+  claim_owner_token TEXT,
+  claim_child_pid INTEGER,
+  claim_child_token TEXT,
+  cancel_requested INTEGER NOT NULL CHECK(cancel_requested IN (0, 1)),
+  not_before_at REAL NOT NULL,
+  last_error_code TEXT,
+  observed_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  delivered_at TEXT,
+  PRIMARY KEY(remote_name, project_id, subscriber_id, agent_id, message_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_runtime_wake_notifications_pending
+  ON runtime_wake_notifications(
+    remote_name, project_id, subscriber_id, agent_id, state, not_before_at,
+    first_event_id, message_id
+  );
+
+CREATE TABLE IF NOT EXISTS runtime_wake_reconciliations (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  event_id INTEGER NOT NULL,
+  window_complete INTEGER NOT NULL CHECK(window_complete IN (0, 1)),
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
+
+CREATE TABLE IF NOT EXISTS runtime_wake_session_locks (
+  runtime TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  state TEXT NOT NULL CHECK(state IN ('active', 'released')),
+  lock_id TEXT,
+  fencing_epoch INTEGER NOT NULL,
+  owner_pid INTEGER,
+  owner_token TEXT,
+  child_pid INTEGER,
+  child_token TEXT,
+  acquired_at TEXT,
+  heartbeat_at TEXT,
+  expires_at REAL,
+  released_at TEXT,
+  PRIMARY KEY(runtime, session_id)
+);
+`;
+
+const defaultTimeoutSeconds = 300;
+const minimumTimeoutSeconds = 10;
+const maximumTimeoutSeconds = 1_800;
+const defaultClaimTtlSeconds = 60;
+const targetChangeGraceSeconds = 10;
+const defaultSessionLockTtlSeconds = 360;
+const minimumSessionLockTtlSeconds = 30;
+const maximumSessionLockTtlSeconds = 3_600;
+
+export interface RuntimeWakeScope {
+  remote: string;
+  project: string;
+  subscriber: string;
+}
+
+export interface RuntimeWakeTarget extends RuntimeWakeScope {
+  agent_id: string;
+  runtime: RuntimeWakeRuntime;
+  mode: RuntimeWakeMode;
+  executable: string | null;
+  workspace: string;
+  session_id: string | null;
+  timeout_seconds: number;
+  enabled: boolean;
+  generation: number;
+  updated_at: string;
+}
+
+export interface UpsertRuntimeWakeTarget extends RuntimeWakeScope {
+  agent_id: string;
+  runtime: RuntimeWakeRuntime;
+  mode?: RuntimeWakeMode;
+  executable?: string | null;
+  workspace: string;
+  session_id?: string | null;
+  timeout_seconds?: number;
+  enabled?: boolean;
+}
+
+export type RuntimeWakeNotificationState =
+  | "pending"
+  | "claimed"
+  | "delivered"
+  | "failed"
+  | "cleared";
+
+export interface RuntimeWakeNotification extends RuntimeWakeScope {
+  agent_id: string;
+  message_id: string;
+  first_event_id: number;
+  last_event_id: number;
+  state: RuntimeWakeNotificationState;
+  attempt_count: number;
+  claim_id: string | null;
+  claim_expires_at: number | null;
+  claim_target_generation: number | null;
+  claim_owner_pid: number | null;
+  claim_child_pid: number | null;
+  cancel_requested: boolean;
+  not_before_at: number;
+  last_error_code: string | null;
+  observed_at: string;
+  updated_at: string;
+  delivered_at: string | null;
+}
+
+export interface RuntimeWakeReconciliationResult {
+  inserted: number;
+  reactivated: number;
+  cleared: number;
+  pending: number;
+  window_complete: boolean;
+  event_id: number;
+  ignored_stale: boolean;
+}
+
+export interface RuntimeWakeClaim extends RuntimeWakeScope {
+  claim_id: string;
+  claim_expires_at: number;
+  target_generation: number;
+  notifications: RuntimeWakeNotification[];
+}
+
+export interface RuntimeWakeSessionLock {
+  runtime: RuntimeWakeRuntime;
+  session_id: string;
+  state: "active" | "released";
+  lock_id: string | null;
+  fencing_epoch: number;
+  owner_pid: number | null;
+  child_pid: number | null;
+  acquired_at: string | null;
+  heartbeat_at: string | null;
+  expires_at: number | null;
+  released_at: string | null;
+}
+
+export interface RuntimeWakeStore {
+  readonly path: string;
+  schemaVersion(): number;
+  upsertTarget(target: UpsertRuntimeWakeTarget): RuntimeWakeTarget;
+  removeTarget(scope: RuntimeWakeScope): boolean;
+  getTarget(scope: RuntimeWakeScope): RuntimeWakeTarget | null;
+  listTargets(enabledOnly?: boolean): RuntimeWakeTarget[];
+  reconcileUnreadMessages(input: RuntimeWakeScope & {
+    agent_id: string;
+    event_id: number;
+    message_ids: readonly string[];
+    window_complete: boolean;
+  }): RuntimeWakeReconciliationResult;
+  listNotifications(
+    scope: RuntimeWakeScope,
+    states?: readonly RuntimeWakeNotificationState[],
+  ): RuntimeWakeNotification[];
+  claimPending(input: RuntimeWakeScope & {
+    limit?: number;
+    claim_ttl_seconds?: number;
+    max_attempts?: number;
+  }): RuntimeWakeClaim | null;
+  renewClaim(input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    claim_ttl_seconds?: number;
+  }): RuntimeWakeClaim;
+  attachClaimProcess(input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    child_pid: number;
+  }): RuntimeWakeClaim;
+  completeClaim(scope: RuntimeWakeScope, claimId: string, targetGeneration: number): number;
+  failClaim(input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    error_code: string;
+    retry_after_seconds?: number;
+    max_attempts?: number;
+  }): {pending: number; failed: number};
+  acquireSessionLock(input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    ttl_seconds?: number;
+  }): RuntimeWakeSessionLock;
+  attachSessionProcess(input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    lock_id: string;
+    fencing_epoch: number;
+    child_pid: number;
+  }): RuntimeWakeSessionLock;
+  renewSessionLock(input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    lock_id: string;
+    fencing_epoch: number;
+    ttl_seconds?: number;
+  }): RuntimeWakeSessionLock;
+  releaseSessionLock(input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    lock_id: string;
+    fencing_epoch: number;
+  }): RuntimeWakeSessionLock;
+  getSessionLock(runtime: RuntimeWakeRuntime, sessionId: string): RuntimeWakeSessionLock | null;
+  close(): void;
+}
+
+interface TargetRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
+  agent_id: string;
+  runtime: string;
+  mode: string;
+  executable: string | null;
+  workspace: string;
+  session_id: string | null;
+  timeout_seconds: number;
+  enabled: 0 | 1;
+  generation: number;
+  updated_at: string;
+}
+
+interface NotificationRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
+  agent_id: string;
+  message_id: string;
+  first_event_id: number;
+  last_event_id: number;
+  state: RuntimeWakeNotificationState;
+  attempt_count: number;
+  claim_id: string | null;
+  claim_expires_at: number | null;
+  claim_target_generation: number | null;
+  claim_owner_pid: number | null;
+  claim_owner_token: string | null;
+  claim_child_pid: number | null;
+  claim_child_token: string | null;
+  cancel_requested: 0 | 1;
+  not_before_at: number;
+  last_error_code: string | null;
+  observed_at: string;
+  updated_at: string;
+  delivered_at: string | null;
+}
+
+interface SessionLockRow {
+  runtime: string;
+  session_id: string;
+  state: "active" | "released";
+  lock_id: string | null;
+  fencing_epoch: number;
+  owner_pid: number | null;
+  owner_token: string | null;
+  child_pid: number | null;
+  child_token: string | null;
+  acquired_at: string | null;
+  heartbeat_at: string | null;
+  expires_at: number | null;
+  released_at: string | null;
+}
+
+interface ReconciliationRow {
+  agent_id: string;
+  event_id: number;
+  window_complete: 0 | 1;
+  updated_at: string;
+}
+
+function setPrivateMode(path: string): void {
+  try {
+    chmodSync(path, 0o600);
+  } catch (error: unknown) {
+    if (!isPermissionError(error)) throw error;
+  }
+}
+
+function requireScope(scope: RuntimeWakeScope): void {
+  for (const [field, value] of [
+    ["remote", scope.remote],
+    ["project", scope.project],
+    ["subscriber", scope.subscriber],
+  ] as const) {
+    cleanText(value, field);
+  }
+}
+
+function cleanText(value: string, field: string): string {
+  const candidate = value.trim();
+  if (!candidate || candidate.length > 512 || candidate.includes("\0")) {
+    throw new CommonsError(`runtime wake ${field} is invalid`, {
+      code: "invalid_runtime_wake_state",
+      details: {field},
+    });
+  }
+  return candidate;
+}
+
+function absolutePath(value: string, field: string): string {
+  const candidate = cleanText(value, field);
+  if (!isAbsolute(candidate)) {
+    throw new CommonsError(`runtime wake ${field} must be an absolute path`, {
+      code: "invalid_runtime_wake_state",
+      details: {field},
+    });
+  }
+  return resolve(candidate);
+}
+
+function positiveInteger(value: number, field: string, maximum = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || value <= 0 || value > maximum) {
+    throw new CommonsError(`runtime wake ${field} is invalid`, {
+      code: "invalid_runtime_wake_state",
+      details: {field},
+    });
+  }
+  return value;
+}
+
+function timeoutSeconds(value: number | undefined): number {
+  const candidate = value ?? defaultTimeoutSeconds;
+  if (
+    !Number.isSafeInteger(candidate)
+    || candidate < minimumTimeoutSeconds
+    || candidate > maximumTimeoutSeconds
+  ) {
+    throw new CommonsError("runtime wake timeout is invalid", {
+      code: "invalid_runtime_wake_state",
+      details: {field: "timeout_seconds"},
+    });
+  }
+  return candidate;
+}
+
+function sessionLockTtlSeconds(value: number | undefined): number {
+  const candidate = value ?? defaultSessionLockTtlSeconds;
+  if (
+    !Number.isSafeInteger(candidate)
+    || candidate < minimumSessionLockTtlSeconds
+    || candidate > maximumSessionLockTtlSeconds
+  ) {
+    throw new CommonsError("runtime wake session lock ttl is invalid", {
+      code: "invalid_runtime_wake_state",
+      details: {field: "ttl_seconds"},
+    });
+  }
+  return candidate;
+}
+
+function requireEventId(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new CommonsError("runtime wake event id is invalid", {
+      code: "invalid_runtime_wake_state",
+      details: {field: "event_id"},
+    });
+  }
+  return value;
+}
+
+function runtimeValue(value: string): RuntimeWakeRuntime {
+  if (!(RUNTIME_WAKE_RUNTIMES as readonly string[]).includes(value)) {
+    throw new CommonsError("runtime wake runtime is unsupported", {
+      code: "invalid_runtime_wake_state",
+      details: {runtime: value},
+    });
+  }
+  return value as RuntimeWakeRuntime;
+}
+
+function modeValue(value: string): RuntimeWakeMode {
+  if (!(RUNTIME_WAKE_MODES as readonly string[]).includes(value)) {
+    throw new CommonsError("runtime wake mode is unsupported", {
+      code: "invalid_runtime_wake_state",
+      details: {mode: value},
+    });
+  }
+  return value as RuntimeWakeMode;
+}
+
+function validateTarget(
+  input: UpsertRuntimeWakeTarget,
+): Omit<RuntimeWakeTarget, "updated_at" | "generation"> {
+  requireScope(input);
+  const runtime = runtimeValue(input.runtime);
+  const mode = modeValue(input.mode ?? "next_turn");
+  const workspace = absolutePath(input.workspace, "workspace");
+  const executable = input.executable === null || input.executable === undefined
+    ? null
+    : absolutePath(input.executable, "executable");
+  const sessionId = input.session_id === null || input.session_id === undefined
+    ? null
+    : cleanText(input.session_id, "session_id");
+  if (mode === "next_turn" && (executable !== null || sessionId !== null)) {
+    throw new CommonsError("next-turn wake targets must not start a runtime process", {
+      code: "invalid_runtime_wake_state",
+    });
+  }
+  if (mode === "new_run" && (executable === null || sessionId !== null)) {
+    throw new CommonsError("new-run wake targets require an executable and no session id", {
+      code: "invalid_runtime_wake_state",
+    });
+  }
+  if (
+    mode === "session_resume"
+    && (executable === null || sessionId === null || !RUNTIME_WAKE_CAPABILITIES[runtime].session_resume)
+  ) {
+    throw new CommonsError(`${runtime} cannot use this session-resume wake target`, {
+      code: "runtime_wake_mode_unsupported",
+      details: {runtime, mode},
+    });
+  }
+  return {
+    remote: cleanText(input.remote, "remote"),
+    project: cleanText(input.project, "project"),
+    subscriber: cleanText(input.subscriber, "subscriber"),
+    agent_id: cleanText(input.agent_id, "agent_id"),
+    runtime,
+    mode,
+    executable,
+    workspace,
+    session_id: sessionId,
+    timeout_seconds: timeoutSeconds(input.timeout_seconds),
+    enabled: input.enabled ?? true,
+  };
+}
+
+function targetFromRow(row: TargetRow): RuntimeWakeTarget {
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    agent_id: row.agent_id,
+    runtime: runtimeValue(row.runtime),
+    mode: modeValue(row.mode),
+    executable: row.executable,
+    workspace: row.workspace,
+    session_id: row.session_id,
+    timeout_seconds: row.timeout_seconds,
+    enabled: row.enabled === 1,
+    generation: row.generation,
+    updated_at: row.updated_at,
+  };
+}
+
+function notificationFromRow(row: NotificationRow): RuntimeWakeNotification {
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    agent_id: row.agent_id,
+    message_id: row.message_id,
+    first_event_id: row.first_event_id,
+    last_event_id: row.last_event_id,
+    state: row.state,
+    attempt_count: row.attempt_count,
+    claim_id: row.claim_id,
+    claim_expires_at: row.claim_expires_at,
+    claim_target_generation: row.claim_target_generation,
+    claim_owner_pid: row.claim_owner_pid,
+    claim_child_pid: row.claim_child_pid,
+    cancel_requested: row.cancel_requested === 1,
+    not_before_at: row.not_before_at,
+    last_error_code: row.last_error_code,
+    observed_at: row.observed_at,
+    updated_at: row.updated_at,
+    delivered_at: row.delivered_at,
+  };
+}
+
+function sessionLockFromRow(row: SessionLockRow): RuntimeWakeSessionLock {
+  return {
+    runtime: runtimeValue(row.runtime),
+    session_id: row.session_id,
+    state: row.state,
+    lock_id: row.lock_id,
+    fencing_epoch: row.fencing_epoch,
+    owner_pid: row.owner_pid,
+    child_pid: row.child_pid,
+    acquired_at: row.acquired_at,
+    heartbeat_at: row.heartbeat_at,
+    expires_at: row.expires_at,
+    released_at: row.released_at,
+  };
+}
+
+function errorCode(value: string): string {
+  const candidate = value.trim().toLowerCase();
+  return /^[a-z][a-z0-9_]{0,63}$/u.test(candidate) ? candidate : "runtime_wake_failed";
+}
+
+function defaultProcessIdentityToken(pid: number): string | null {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
+  if (process.platform === "linux") {
+    try {
+      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8").trim();
+      const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/u);
+      const started = fields[19];
+      if (started) {
+        return createHash("sha256")
+          .update(`linux\0${String(pid)}\0${started}`)
+          .digest("hex");
+      }
+    } catch {
+      return null;
+    }
+  }
+  const command = process.platform === "win32"
+    ? {
+      executable: "powershell.exe",
+      argv: [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `(Get-Process -Id ${String(pid)} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`,
+      ],
+    }
+    : {executable: "ps", argv: ["-p", String(pid), "-o", "lstart="]};
+  const result = spawnSync(command.executable, command.argv, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 1_000,
+  });
+  const started = result.status === 0 ? result.stdout.trim() : "";
+  if (!started) return null;
+  return createHash("sha256")
+    .update(`${process.platform}\0${String(pid)}\0${started}`)
+    .digest("hex");
+}
+
+function defaultProcessExists(pid: number): boolean | null {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error: unknown) {
+    if (error !== null && typeof error === "object" && "code" in error) {
+      if (error.code === "ESRCH") return false;
+      if (error.code === "EPERM") return true;
+    }
+    return null;
+  }
+}
+
+export function openRuntimeWakeStore(options: {
+  paths: CommonsPaths;
+  now?: DateFactory;
+  processId?: number;
+  makeClaimId?: () => string;
+  makeLockId?: () => string;
+  ownerProcessToken?: string;
+  processIdentityToken?: (pid: number) => string | null;
+  processExists?: (pid: number) => boolean | null;
+}): RuntimeWakeStore {
+  ensureBaseDirectories(options.paths);
+  const path = options.paths.runtimeWakeDatabase;
+  const database = new Database(path, {timeout: 30_000});
+  const now = options.now ?? (() => new Date());
+  const processId = positiveInteger(options.processId ?? process.pid, "owner_pid");
+  const makeClaimId = options.makeClaimId ?? (() => `wake_${randomUUID().replaceAll("-", "")}`);
+  const makeLockId = options.makeLockId ?? (() => `lock_${randomUUID().replaceAll("-", "")}`);
+  const processIdentityToken = options.processIdentityToken ?? defaultProcessIdentityToken;
+  const processExists = options.processExists ?? defaultProcessExists;
+  const ownerProcessToken = cleanText(
+    options.ownerProcessToken ?? processIdentityToken(processId) ?? "",
+    "owner_process_token",
+  );
+  const processIdentityBlocksReclaim = (pid: number | null, token: string | null): boolean => {
+    if (pid === null || token === null) return false;
+    const observed = processIdentityToken(pid);
+    if (observed !== null) return observed === token;
+    return processExists(pid) !== false;
+  };
+  const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
+  try {
+    database.pragma("journal_mode = WAL");
+    database.pragma("busy_timeout = 5000");
+    database.exec(RUNTIME_WAKE_SCHEMA);
+    database.transaction(() => {
+      database
+        .prepare(
+          `INSERT INTO runtime_wake_meta(key, value) VALUES('schema_version', ?)
+           ON CONFLICT(key) DO NOTHING`,
+        )
+        .run(String(RUNTIME_WAKE_SCHEMA_VERSION));
+      const version = database
+        .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
+        .pluck()
+        .get();
+      if (Number(version) !== RUNTIME_WAKE_SCHEMA_VERSION) {
+        throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
+          code: "unsupported_schema_version",
+          details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
+        });
+      }
+    }).immediate();
+    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
+      if (existsSync(privatePath)) setPrivateMode(privatePath);
+    }
+  } catch (error: unknown) {
+    database.close();
+    throw error;
+  }
+
+  const findTarget = database.prepare(
+    `SELECT * FROM runtime_wake_targets
+     WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+  );
+  const findSessionLock = database.prepare(
+    "SELECT * FROM runtime_wake_session_locks WHERE runtime = ? AND session_id = ?",
+  );
+
+  const reconcileTransaction = database.transaction((input: RuntimeWakeScope & {
+    agent_id: string;
+    event_id: number;
+    message_ids: readonly string[];
+    window_complete: boolean;
+  }): RuntimeWakeReconciliationResult => {
+    requireScope(input);
+    const agentId = cleanText(input.agent_id, "agent_id");
+    const eventId = requireEventId(input.event_id);
+    const seconds = now().getTime() / 1_000;
+    const timestamp = utcTimestamp(now);
+    const messageIds = [...new Set(input.message_ids.map((value) => cleanText(value, "message_id")))];
+    const previous = database
+      .prepare(
+        `SELECT agent_id, event_id, window_complete, updated_at
+         FROM runtime_wake_reconciliations
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+      )
+      .get(input.remote, input.project, input.subscriber) as ReconciliationRow | undefined;
+    if (previous && previous.agent_id !== agentId) {
+      throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
+        code: "runtime_wake_subscriber_rebound",
+        details: {
+          subscriber: input.subscriber,
+          expected_agent_id: previous.agent_id,
+          actual_agent_id: agentId,
+        },
+        remediation: "Create a new subscriber id for the new Agent identity.",
+      });
+    }
+    const pendingCount = (): number => Number(database
+      .prepare(
+        `SELECT COUNT(*) FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+           AND state IN ('pending', 'claimed')`,
+      )
+      .pluck()
+      .get(input.remote, input.project, input.subscriber, agentId));
+    if (previous && eventId < previous.event_id) {
+      return {
+        inserted: 0,
+        reactivated: 0,
+        cleared: 0,
+        pending: pendingCount(),
+        window_complete: previous.window_complete === 1,
+        event_id: previous.event_id,
+        ignored_stale: true,
+      };
+    }
+    const existingQuery = database.prepare(
+      `SELECT * FROM runtime_wake_notifications
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+         AND agent_id = ? AND message_id = ?`,
+    );
+    const insert = database.prepare(
+      `INSERT INTO runtime_wake_notifications(
+         remote_name, project_id, subscriber_id, agent_id, message_id,
+         first_event_id, last_event_id, state, attempt_count, claim_id, claim_expires_at,
+         claim_target_generation, claim_owner_pid, claim_owner_token, claim_child_pid,
+         claim_child_token, cancel_requested, not_before_at, last_error_code,
+         observed_at, updated_at, delivered_at
+       ) VALUES(
+         ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0,
+         ?, NULL, ?, ?, NULL
+       )`,
+    );
+    const updatePending = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET last_event_id = MAX(last_event_id, ?), updated_at = ?
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+         AND agent_id = ? AND message_id = ?`,
+    );
+    const reactivate = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET first_event_id = ?, last_event_id = ?, state = 'pending', attempt_count = 0,
+           claim_id = NULL, claim_expires_at = NULL, claim_target_generation = NULL,
+           claim_owner_pid = NULL, claim_owner_token = NULL, claim_child_pid = NULL,
+           claim_child_token = NULL, cancel_requested = 0, not_before_at = ?, last_error_code = NULL,
+           observed_at = ?, updated_at = ?, delivered_at = NULL
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+         AND agent_id = ? AND message_id = ? AND last_event_id <= ?`,
+    );
+    let inserted = 0;
+    let reactivated = 0;
+    for (const messageId of messageIds) {
+      const existing = existingQuery.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+        agentId,
+        messageId,
+      ) as NotificationRow | undefined;
+      if (!existing) {
+        insert.run(
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          messageId,
+          eventId,
+          eventId,
+          seconds,
+          timestamp,
+          timestamp,
+        );
+        inserted += 1;
+      } else if (existing.state === "cleared") {
+        reactivate.run(
+          eventId,
+          eventId,
+          seconds,
+          timestamp,
+          timestamp,
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          messageId,
+          eventId,
+        );
+        reactivated += 1;
+      } else {
+        updatePending.run(
+          eventId,
+          timestamp,
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          messageId,
+        );
+      }
+    }
+    let cleared = 0;
+    if (input.window_complete) {
+      const present = new Set(messageIds);
+      const candidates = database
+        .prepare(
+          `SELECT message_id FROM runtime_wake_notifications
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+             AND state IN ('pending', 'claimed') AND last_event_id <= ?`,
+        )
+        .pluck()
+        .all(input.remote, input.project, input.subscriber, agentId, eventId) as string[];
+      const clear = database.prepare(
+        `UPDATE runtime_wake_notifications
+         SET state = 'cleared', claim_id = NULL, claim_expires_at = NULL,
+             claim_target_generation = NULL, claim_owner_pid = NULL, claim_owner_token = NULL,
+             claim_child_pid = NULL, claim_child_token = NULL, cancel_requested = 0, updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND agent_id = ? AND message_id = ? AND last_event_id <= ?`,
+      );
+      for (const messageId of candidates) {
+        if (present.has(messageId)) continue;
+        clear.run(
+          timestamp,
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          messageId,
+          eventId,
+        );
+        cleared += 1;
+      }
+    }
+    database
+      .prepare(
+        `INSERT INTO runtime_wake_reconciliations(
+           remote_name, project_id, subscriber_id, agent_id, event_id, window_complete, updated_at
+         ) VALUES(?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+           agent_id = excluded.agent_id, event_id = excluded.event_id,
+           window_complete = excluded.window_complete, updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.remote,
+        input.project,
+        input.subscriber,
+        agentId,
+        eventId,
+        input.window_complete ? 1 : 0,
+        timestamp,
+      );
+    return {
+      inserted,
+      reactivated,
+      cleared,
+      pending: pendingCount(),
+      window_complete: input.window_complete,
+      event_id: eventId,
+      ignored_stale: false,
+    };
+  });
+
+  const claimTransaction = database.transaction((input: RuntimeWakeScope & {
+    limit?: number;
+    claim_ttl_seconds?: number;
+    max_attempts?: number;
+    observed_child_liveness: ReadonlyMap<string, boolean | null>;
+  }): RuntimeWakeClaim | null => {
+    requireScope(input);
+    const targetRow = findTarget.get(input.remote, input.project, input.subscriber) as
+      | TargetRow
+      | undefined;
+    const limit = positiveInteger(input.limit ?? 100, "limit", 1_000);
+    const maxAttempts = positiveInteger(input.max_attempts ?? 5, "max_attempts", 100);
+    const seconds = now().getTime() / 1_000;
+    const timestamp = utcTimestamp(now);
+    const expired = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_expires_at <= ?
+         ORDER BY claim_expires_at ASC, first_event_id ASC LIMIT 1000`,
+      )
+      .all(input.remote, input.project, input.subscriber, seconds) as NotificationRow[];
+    const reclaim = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET state = ?,
+           claim_id = NULL, claim_expires_at = NULL, claim_target_generation = NULL,
+           claim_owner_pid = NULL, claim_owner_token = NULL, claim_child_pid = NULL,
+           claim_child_token = NULL, cancel_requested = 0, not_before_at = ?,
+           last_error_code = 'runtime_wake_claim_expired', updated_at = ?
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+         AND message_id = ? AND state = 'claimed' AND claim_id = ?`,
+    );
+    for (const row of expired) {
+      if (row.claim_child_pid !== null && row.claim_child_token !== null) {
+        const live = input.observed_child_liveness.get(
+          processIdentityKey(row.claim_child_pid, row.claim_child_token),
+        );
+        if (live !== false) continue;
+      }
+      reclaim.run(
+        !targetRow || targetRow.enabled !== 1
+          ? "cleared"
+          : row.attempt_count >= maxAttempts ? "failed" : "pending",
+        seconds,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        row.agent_id,
+        row.message_id,
+        row.claim_id,
+      );
+    }
+    if (!targetRow || targetRow.enabled !== 1) return null;
+    const target = targetFromRow(targetRow);
+    const claimTtl = positiveInteger(
+      input.claim_ttl_seconds ?? (
+        target.mode === "next_turn"
+          ? defaultClaimTtlSeconds
+          : Math.min(target.timeout_seconds + 30, maximumSessionLockTtlSeconds)
+      ),
+      "claim_ttl_seconds",
+      maximumSessionLockTtlSeconds,
+    );
+    const rows = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+           AND state = 'pending' AND attempt_count < ? AND not_before_at <= ?
+         ORDER BY first_event_id ASC, message_id ASC LIMIT ?`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        target.agent_id,
+        maxAttempts,
+        seconds,
+        limit,
+      ) as NotificationRow[];
+    if (rows.length === 0) return null;
+    const claimId = cleanText(makeClaimId(), "claim_id");
+    const claimExpiresAt = seconds + claimTtl;
+    const claim = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET state = 'claimed', attempt_count = attempt_count + 1, claim_id = ?,
+           claim_expires_at = ?, claim_target_generation = ?, claim_owner_pid = ?,
+           claim_owner_token = ?, claim_child_pid = NULL, claim_child_token = NULL,
+           cancel_requested = 0, updated_at = ?
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+         AND message_id = ? AND state = 'pending'`,
+    );
+    for (const row of rows) {
+      const result = claim.run(
+        claimId,
+        claimExpiresAt,
+        target.generation,
+        processId,
+        ownerProcessToken,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        target.agent_id,
+        row.message_id,
+      );
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime wake notification claim was lost", {
+          code: "runtime_wake_claim_lost",
+        });
+      }
+    }
+    const notifications = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND claim_id = ?
+           AND claim_target_generation = ?
+         ORDER BY first_event_id ASC, message_id ASC`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        claimId,
+        target.generation,
+      ) as NotificationRow[];
+    return {
+      remote: input.remote,
+      project: input.project,
+      subscriber: input.subscriber,
+      claim_id: claimId,
+      claim_expires_at: claimExpiresAt,
+      target_generation: target.generation,
+      notifications: notifications.map(notificationFromRow),
+    };
+  });
+
+  function claimPendingWithLiveness(input: RuntimeWakeScope & {
+    limit?: number;
+    claim_ttl_seconds?: number;
+    max_attempts?: number;
+  }): RuntimeWakeClaim | null {
+    requireScope(input);
+    const expiredChildren = database
+      .prepare(
+        `SELECT DISTINCT claim_child_pid AS pid, claim_child_token AS token
+         FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_expires_at <= ?
+           AND claim_child_pid IS NOT NULL AND claim_child_token IS NOT NULL
+         LIMIT 1000`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        now().getTime() / 1_000,
+      ) as Array<{pid: number; token: string}>;
+    const observedChildLiveness = new Map<string, boolean | null>();
+    for (const child of expiredChildren) {
+      const observed = processIdentityToken(child.pid);
+      observedChildLiveness.set(
+        processIdentityKey(child.pid, child.token),
+        observed === null
+          ? processExists(child.pid) === false ? false : null
+          : observed === child.token,
+      );
+    }
+    return claimTransaction.immediate({
+      ...input,
+      observed_child_liveness: observedChildLiveness,
+    });
+  }
+
+  const acquireSessionLockTransaction = database.transaction((input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    ttl_seconds?: number;
+  }): RuntimeWakeSessionLock => {
+    const runtime = runtimeValue(input.runtime);
+    const sessionId = cleanText(input.session_id, "session_id");
+    const ttl = sessionLockTtlSeconds(input.ttl_seconds);
+    const seconds = now().getTime() / 1_000;
+    const timestamp = utcTimestamp(now);
+    const existing = findSessionLock.get(runtime, sessionId) as SessionLockRow | undefined;
+    if (existing?.state === "active") {
+      const liveChild = processIdentityBlocksReclaim(existing.child_pid, existing.child_token);
+      if (liveChild || (existing.expires_at ?? Number.POSITIVE_INFINITY) > seconds) {
+        throw new CommonsError("runtime session already has an active wake owner", {
+          code: "runtime_wake_session_busy",
+          details: {runtime, session_id: sessionId, fencing_epoch: existing.fencing_epoch},
+        });
+      }
+    }
+    const lockId = cleanText(makeLockId(), "lock_id");
+    const fencingEpoch = (existing?.fencing_epoch ?? 0) + 1;
+    database
+      .prepare(
+        `INSERT INTO runtime_wake_session_locks(
+           runtime, session_id, state, lock_id, fencing_epoch, owner_pid, owner_token,
+           child_pid, child_token, acquired_at, heartbeat_at, expires_at, released_at
+         ) VALUES(?, ?, 'active', ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL)
+         ON CONFLICT(runtime, session_id) DO UPDATE SET
+           state = 'active', lock_id = excluded.lock_id, fencing_epoch = excluded.fencing_epoch,
+           owner_pid = excluded.owner_pid, owner_token = excluded.owner_token,
+           child_pid = NULL, child_token = NULL, acquired_at = excluded.acquired_at,
+           heartbeat_at = excluded.heartbeat_at, expires_at = excluded.expires_at,
+           released_at = NULL`,
+      )
+      .run(
+        runtime,
+        sessionId,
+        lockId,
+        fencingEpoch,
+        processId,
+        ownerProcessToken,
+        timestamp,
+        timestamp,
+        seconds + ttl,
+      );
+    return sessionLockFromRow(findSessionLock.get(runtime, sessionId) as SessionLockRow);
+  });
+
+  const failClaimTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    error_code: string;
+    retry_after_seconds?: number;
+    max_attempts?: number;
+  }): {pending: number; failed: number} => {
+    requireScope(input);
+    const claimId = cleanText(input.claim_id, "claim_id");
+    const targetGeneration = positiveInteger(input.target_generation, "target_generation");
+    const maxAttempts = positiveInteger(input.max_attempts ?? 5, "max_attempts", 100);
+    const retryAfter = input.retry_after_seconds ?? 1;
+    if (!Number.isFinite(retryAfter) || retryAfter < 0 || retryAfter > 86_400) {
+      throw new CommonsError("runtime wake retry delay is invalid", {
+        code: "invalid_runtime_wake_state",
+      });
+    }
+    const seconds = now().getTime() / 1_000;
+    const timestamp = utcTimestamp(now);
+    const target = findTarget.get(input.remote, input.project, input.subscriber) as
+      | TargetRow
+      | undefined;
+    const rows = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ?`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        claimId,
+        targetGeneration,
+        processId,
+        ownerProcessToken,
+      ) as NotificationRow[];
+    if (rows.length === 0) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    const update = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET state = ?, claim_id = NULL, claim_expires_at = NULL, not_before_at = ?,
+           claim_target_generation = NULL, claim_owner_pid = NULL, claim_owner_token = NULL,
+           claim_child_pid = NULL, claim_child_token = NULL,
+           cancel_requested = 0, last_error_code = ?, updated_at = ?
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+         AND agent_id = ? AND message_id = ? AND state = 'claimed' AND claim_id = ?
+         AND claim_target_generation = ? AND claim_owner_pid = ? AND claim_owner_token = ?`,
+    );
+    let pending = 0;
+    let failed = 0;
+    for (const row of rows) {
+      const state = !target || target.enabled !== 1
+        ? "cleared"
+        : row.attempt_count >= maxAttempts ? "failed" : "pending";
+      if (state === "failed") failed += 1;
+      else if (state === "pending") pending += 1;
+      const result = update.run(
+        state,
+        seconds + retryAfter,
+        errorCode(input.error_code),
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        row.agent_id,
+        row.message_id,
+        claimId,
+        targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime wake notification claim is no longer owned", {
+          code: "runtime_wake_claim_lost",
+        });
+      }
+    }
+    return {pending, failed};
+  });
+
+  const upsertTargetTransaction = database.transaction(
+    (input: UpsertRuntimeWakeTarget): RuntimeWakeTarget => {
+      const target = validateTarget(input);
+      const existing = findTarget.get(
+        target.remote,
+        target.project,
+        target.subscriber,
+      ) as TargetRow | undefined;
+      const reconciliation = database
+        .prepare(
+          `SELECT agent_id, event_id, window_complete, updated_at
+           FROM runtime_wake_reconciliations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(target.remote, target.project, target.subscriber) as ReconciliationRow | undefined;
+      if (reconciliation && reconciliation.agent_id !== target.agent_id) {
+        throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
+          code: "runtime_wake_subscriber_rebound",
+          details: {
+            subscriber: target.subscriber,
+            expected_agent_id: reconciliation.agent_id,
+            actual_agent_id: target.agent_id,
+          },
+          remediation: "Create a new subscriber id for the new Agent identity.",
+        });
+      }
+      const generation = (existing?.generation ?? 0) + 1;
+      const updatedAt = utcTimestamp(now);
+      const seconds = now().getTime() / 1_000;
+      database
+        .prepare(
+          `INSERT INTO runtime_wake_targets(
+             remote_name, project_id, subscriber_id, agent_id, runtime, mode, executable,
+             workspace, session_id, timeout_seconds, enabled, generation, updated_at
+           ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+             agent_id = excluded.agent_id, runtime = excluded.runtime, mode = excluded.mode,
+             executable = excluded.executable, workspace = excluded.workspace,
+             session_id = excluded.session_id, timeout_seconds = excluded.timeout_seconds,
+             enabled = excluded.enabled, generation = excluded.generation,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          target.remote,
+          target.project,
+          target.subscriber,
+          target.agent_id,
+          target.runtime,
+          target.mode,
+          target.executable,
+          target.workspace,
+          target.session_id,
+          target.timeout_seconds,
+          target.enabled ? 1 : 0,
+          generation,
+          updatedAt,
+        );
+      database
+        .prepare(
+          `UPDATE runtime_wake_notifications
+           SET state = CASE WHEN ? = 1 THEN 'pending' ELSE 'cleared' END,
+               claim_id = NULL, claim_expires_at = NULL, claim_target_generation = NULL,
+               claim_owner_pid = NULL, claim_owner_token = NULL, claim_child_pid = NULL,
+               claim_child_token = NULL, cancel_requested = 0, not_before_at = ?,
+               last_error_code = 'runtime_wake_target_changed', updated_at = ?
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+             AND state = 'pending'`,
+        )
+        .run(
+          target.enabled ? 1 : 0,
+          seconds,
+          updatedAt,
+          target.remote,
+          target.project,
+          target.subscriber,
+        );
+      database
+        .prepare(
+          `UPDATE runtime_wake_notifications
+           SET claim_expires_at = MIN(
+                 COALESCE(claim_expires_at, ?),
+                 ?
+               ),
+               cancel_requested = 1, last_error_code = ?, updated_at = ?
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+             AND state = 'claimed'`,
+        )
+        .run(
+          seconds + targetChangeGraceSeconds,
+          seconds + targetChangeGraceSeconds,
+          target.enabled ? "runtime_wake_target_changed" : "runtime_wake_target_disabled",
+          updatedAt,
+          target.remote,
+          target.project,
+          target.subscriber,
+        );
+      return targetFromRow(findTarget.get(
+        target.remote,
+        target.project,
+        target.subscriber,
+      ) as TargetRow);
+    },
+  );
+
+  const removeTargetTransaction = database.transaction((scope: RuntimeWakeScope): boolean => {
+    requireScope(scope);
+    const timestamp = utcTimestamp(now);
+    const deadline = now().getTime() / 1_000 + targetChangeGraceSeconds;
+    database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET state = 'cleared', claim_id = NULL, claim_expires_at = NULL,
+             claim_target_generation = NULL, claim_owner_pid = NULL,
+             claim_owner_token = NULL, claim_child_pid = NULL, claim_child_token = NULL,
+             cancel_requested = 0, last_error_code = 'runtime_wake_target_removed', updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'pending'`,
+      )
+      .run(timestamp, scope.remote, scope.project, scope.subscriber);
+    database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET claim_expires_at = MIN(COALESCE(claim_expires_at, ?), ?),
+             cancel_requested = 1, last_error_code = 'runtime_wake_target_removed', updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed'`,
+      )
+      .run(deadline, deadline, timestamp, scope.remote, scope.project, scope.subscriber);
+    const result = database
+      .prepare(
+        `DELETE FROM runtime_wake_targets
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+      )
+      .run(scope.remote, scope.project, scope.subscriber);
+    return result.changes === 1;
+  });
+
+  function requireOwnedSessionLock(input: {
+    runtime: RuntimeWakeRuntime;
+    session_id: string;
+    lock_id: string;
+    fencing_epoch: number;
+  }): {runtime: RuntimeWakeRuntime; sessionId: string; lockId: string; row: SessionLockRow} {
+    const runtime = runtimeValue(input.runtime);
+    const sessionId = cleanText(input.session_id, "session_id");
+    const lockId = cleanText(input.lock_id, "lock_id");
+    const fencingEpoch = positiveInteger(input.fencing_epoch, "fencing_epoch");
+    const row = findSessionLock.get(runtime, sessionId) as SessionLockRow | undefined;
+    if (
+      !row
+      || row.state !== "active"
+      || row.lock_id !== lockId
+      || row.fencing_epoch !== fencingEpoch
+      || row.owner_pid !== processId
+      || row.owner_token !== ownerProcessToken
+    ) {
+      throw new CommonsError("runtime wake session lock is no longer owned", {
+        code: "runtime_wake_session_lock_lost",
+        details: {runtime, session_id: sessionId, fencing_epoch: fencingEpoch},
+      });
+    }
+    return {runtime, sessionId, lockId, row};
+  }
+
+  function requireOwnedClaim(input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+  }): {claimId: string; targetGeneration: number; rows: NotificationRow[]} {
+    requireScope(input);
+    const claimId = cleanText(input.claim_id, "claim_id");
+    const targetGeneration = positiveInteger(input.target_generation, "target_generation");
+    const target = findTarget.get(input.remote, input.project, input.subscriber) as
+      | TargetRow
+      | undefined;
+    if (!target || target.enabled !== 1 || target.generation !== targetGeneration) {
+      throw new CommonsError("runtime wake target changed while delivery was in progress", {
+        code: "runtime_wake_claim_lost",
+        details: {target_generation: targetGeneration},
+      });
+    }
+    const rows = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND cancel_requested = 0
+         ORDER BY first_event_id ASC, message_id ASC`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        claimId,
+        targetGeneration,
+        processId,
+        ownerProcessToken,
+      ) as NotificationRow[];
+    if (rows.length === 0) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return {claimId, targetGeneration, rows};
+  }
+
+  function claimResult(
+    scope: RuntimeWakeScope,
+    claimId: string,
+    targetGeneration: number,
+  ): RuntimeWakeClaim {
+    const rows = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+         ORDER BY first_event_id ASC, message_id ASC`,
+      )
+      .all(
+        scope.remote,
+        scope.project,
+        scope.subscriber,
+        claimId,
+        targetGeneration,
+      ) as NotificationRow[];
+    if (rows.length === 0 || rows[0]!.claim_expires_at === null) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return {
+      ...scope,
+      claim_id: claimId,
+      claim_expires_at: rows[0]!.claim_expires_at,
+      target_generation: targetGeneration,
+      notifications: rows.map(notificationFromRow),
+    };
+  }
+
+  const renewClaimTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    claim_ttl_seconds?: number;
+  }): RuntimeWakeClaim => {
+    const owned = requireOwnedClaim(input);
+    const ttl = positiveInteger(
+      input.claim_ttl_seconds ?? defaultClaimTtlSeconds,
+      "claim_ttl_seconds",
+      maximumSessionLockTtlSeconds,
+    );
+    const expiresAt = now().getTime() / 1_000 + ttl;
+    const timestamp = utcTimestamp(now);
+    const result = database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET claim_expires_at = ?, updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND cancel_requested = 0`,
+      )
+      .run(
+        expiresAt,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        owned.claimId,
+        owned.targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+    if (result.changes !== owned.rows.length) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return claimResult(input, owned.claimId, owned.targetGeneration);
+  });
+
+  const attachClaimProcessTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+    child_pid: number;
+    child_token: string;
+  }): RuntimeWakeClaim => {
+    const owned = requireOwnedClaim(input);
+    const result = database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET claim_child_pid = ?, claim_child_token = ?, updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND cancel_requested = 0`,
+      )
+      .run(
+        input.child_pid,
+        input.child_token,
+        utcTimestamp(now),
+        input.remote,
+        input.project,
+        input.subscriber,
+        owned.claimId,
+        owned.targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+    if (result.changes !== owned.rows.length) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return claimResult(input, owned.claimId, owned.targetGeneration);
+  });
+
+  const completeClaimTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+  }): number => {
+    const owned = requireOwnedClaim(input);
+    const timestamp = utcTimestamp(now);
+    const result = database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET state = 'delivered', claim_id = NULL, claim_expires_at = NULL,
+             claim_target_generation = NULL, claim_owner_pid = NULL,
+             claim_owner_token = NULL, claim_child_pid = NULL, claim_child_token = NULL,
+             cancel_requested = 0, last_error_code = NULL, updated_at = ?, delivered_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND cancel_requested = 0`,
+      )
+      .run(
+        timestamp,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        owned.claimId,
+        owned.targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+    if (result.changes !== owned.rows.length) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return result.changes;
+  });
+
+  return {
+    path,
+    schemaVersion: () => RUNTIME_WAKE_SCHEMA_VERSION,
+    upsertTarget: (input) => upsertTargetTransaction.immediate(input),
+    removeTarget: (scope) => removeTargetTransaction.immediate(scope),
+    getTarget: (scope) => {
+      requireScope(scope);
+      const row = findTarget.get(scope.remote, scope.project, scope.subscriber) as
+        | TargetRow
+        | undefined;
+      return row ? targetFromRow(row) : null;
+    },
+    listTargets: (enabledOnly = false) => {
+      const rows = database
+        .prepare(
+          `SELECT * FROM runtime_wake_targets ${enabledOnly ? "WHERE enabled = 1" : ""}
+           ORDER BY remote_name ASC, project_id ASC, subscriber_id ASC`,
+        )
+        .all() as TargetRow[];
+      return rows.map(targetFromRow);
+    },
+    reconcileUnreadMessages: (input) => reconcileTransaction.immediate(input),
+    listNotifications: (scope, states = []) => {
+      requireScope(scope);
+      for (const state of states) {
+        if (!["pending", "claimed", "delivered", "failed", "cleared"].includes(state)) {
+          throw new CommonsError("runtime wake notification state is invalid", {
+            code: "invalid_runtime_wake_state",
+          });
+        }
+      }
+      const rows = states.length === 0
+        ? database
+          .prepare(
+            `SELECT * FROM runtime_wake_notifications
+             WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+             ORDER BY first_event_id ASC, message_id ASC`,
+          )
+          .all(scope.remote, scope.project, scope.subscriber) as NotificationRow[]
+        : database
+          .prepare(
+            `SELECT * FROM runtime_wake_notifications
+             WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+               AND state IN (${states.map(() => "?").join(", ")})
+             ORDER BY first_event_id ASC, message_id ASC`,
+          )
+          .all(scope.remote, scope.project, scope.subscriber, ...states) as NotificationRow[];
+      return rows.map(notificationFromRow);
+    },
+    claimPending: claimPendingWithLiveness,
+    renewClaim: (input) => renewClaimTransaction.immediate(input),
+    attachClaimProcess: (input) => {
+      const childPid = positiveInteger(input.child_pid, "child_pid");
+      const childToken = processIdentityToken(childPid);
+      if (childToken === null) {
+        throw new CommonsError("runtime wake child process identity is unavailable", {
+          code: "runtime_wake_process_identity_unavailable",
+          details: {child_pid: childPid},
+        });
+      }
+      return attachClaimProcessTransaction.immediate({
+        ...input,
+        child_pid: childPid,
+        child_token: childToken,
+      });
+    },
+    completeClaim: (scope, rawClaimId, rawTargetGeneration) =>
+      completeClaimTransaction.immediate({
+        ...scope,
+        claim_id: rawClaimId,
+        target_generation: rawTargetGeneration,
+      }),
+    failClaim: (input) => failClaimTransaction.immediate(input),
+    acquireSessionLock: (input) => acquireSessionLockTransaction.immediate(input),
+    attachSessionProcess: (input) => {
+      const owned = requireOwnedSessionLock(input);
+      const seconds = now().getTime() / 1_000;
+      if ((owned.row.expires_at ?? 0) <= seconds) {
+        throw new CommonsError("runtime wake session lock expired before process start", {
+          code: "runtime_wake_session_lock_lost",
+        });
+      }
+      const childPid = positiveInteger(input.child_pid, "child_pid");
+      const childToken = processIdentityToken(childPid);
+      if (childToken === null) {
+        throw new CommonsError("runtime wake child process identity is unavailable", {
+          code: "runtime_wake_process_identity_unavailable",
+          details: {child_pid: childPid},
+        });
+      }
+      const result = database
+        .prepare(
+          `UPDATE runtime_wake_session_locks
+           SET child_pid = ?, child_token = ?, heartbeat_at = ?
+           WHERE runtime = ? AND session_id = ? AND state = 'active'
+             AND lock_id = ? AND fencing_epoch = ?`,
+        )
+        .run(
+          childPid,
+          childToken,
+          utcTimestamp(now),
+          owned.runtime,
+          owned.sessionId,
+          owned.lockId,
+          input.fencing_epoch,
+        );
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime wake session lock is no longer owned", {
+          code: "runtime_wake_session_lock_lost",
+        });
+      }
+      return sessionLockFromRow(findSessionLock.get(
+        owned.runtime,
+        owned.sessionId,
+      ) as SessionLockRow);
+    },
+    renewSessionLock: (input) => {
+      const owned = requireOwnedSessionLock(input);
+      const ttl = sessionLockTtlSeconds(input.ttl_seconds);
+      const seconds = now().getTime() / 1_000;
+      const result = database
+        .prepare(
+          `UPDATE runtime_wake_session_locks
+           SET heartbeat_at = ?, expires_at = ?
+           WHERE runtime = ? AND session_id = ? AND state = 'active'
+             AND lock_id = ? AND fencing_epoch = ?`,
+        )
+        .run(
+          utcTimestamp(now),
+          seconds + ttl,
+          owned.runtime,
+          owned.sessionId,
+          owned.lockId,
+          input.fencing_epoch,
+        );
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime wake session lock is no longer owned", {
+          code: "runtime_wake_session_lock_lost",
+        });
+      }
+      return sessionLockFromRow(findSessionLock.get(
+        owned.runtime,
+        owned.sessionId,
+      ) as SessionLockRow);
+    },
+    releaseSessionLock: (input) => {
+      const owned = requireOwnedSessionLock(input);
+      const timestamp = utcTimestamp(now);
+      const result = database
+        .prepare(
+          `UPDATE runtime_wake_session_locks
+           SET state = 'released', lock_id = NULL, owner_pid = NULL, owner_token = NULL,
+               child_pid = NULL, child_token = NULL,
+               heartbeat_at = ?, expires_at = NULL, released_at = ?
+           WHERE runtime = ? AND session_id = ? AND state = 'active'
+             AND lock_id = ? AND fencing_epoch = ?`,
+        )
+        .run(
+          timestamp,
+          timestamp,
+          owned.runtime,
+          owned.sessionId,
+          owned.lockId,
+          input.fencing_epoch,
+        );
+      if (result.changes !== 1) {
+        throw new CommonsError("runtime wake session lock is no longer owned", {
+          code: "runtime_wake_session_lock_lost",
+        });
+      }
+      return sessionLockFromRow(findSessionLock.get(
+        owned.runtime,
+        owned.sessionId,
+      ) as SessionLockRow);
+    },
+    getSessionLock: (runtime, rawSessionId) => {
+      const normalizedRuntime = runtimeValue(runtime);
+      const sessionId = cleanText(rawSessionId, "session_id");
+      const row = findSessionLock.get(normalizedRuntime, sessionId) as SessionLockRow | undefined;
+      return row ? sessionLockFromRow(row) : null;
+    },
+    close: () => database.close(),
+  };
+}

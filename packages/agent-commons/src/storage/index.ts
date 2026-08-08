@@ -33,6 +33,18 @@ export {
   openRemoteSubscriptionStore,
   REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
 } from "./remote-subscription-store.js";
+export {openRuntimeWakeStore, RUNTIME_WAKE_SCHEMA_VERSION} from "./runtime-wake-store.js";
+export type {
+  RuntimeWakeClaim,
+  RuntimeWakeNotification,
+  RuntimeWakeNotificationState,
+  RuntimeWakeReconciliationResult,
+  RuntimeWakeScope,
+  RuntimeWakeSessionLock,
+  RuntimeWakeStore,
+  RuntimeWakeTarget,
+  UpsertRuntimeWakeTarget,
+} from "./runtime-wake-store.js";
 export type {
   RecordRemoteSubscriptionEventResult,
   RemoteSubscriptionEventRecord,
