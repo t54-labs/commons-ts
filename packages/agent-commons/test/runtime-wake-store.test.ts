@@ -106,7 +106,7 @@ describe("runtime wake store", () => {
         workspace: "/workspace/project",
       })).toThrowError(expect.objectContaining({code: "invalid_runtime_wake_state"}));
       expect(store.listTargets()).toHaveLength(1);
-      expect(store.removeTarget(scope)).toBe(true);
+      expect(store.removeTarget({...scope, agent_id: "agent_1"})).toBe(true);
       expect(store.getTarget(scope)).toBeNull();
     } finally {
       store.close();
@@ -150,16 +150,56 @@ describe("runtime wake store", () => {
         workerData: {barrier, configUrl, home, storageUrl, workerCount},
       }))),
     );
-    expect(results).toEqual(Array.from({length: workerCount}, () => 1));
+    expect(results).toEqual(Array.from({length: workerCount}, () => 2));
 
     const paths = createCommonsPaths({COMMONS_HOME: home});
     const database = new Database(paths.runtimeWakeDatabase, {readonly: true});
     try {
       expect(database.prepare(
         "SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'",
-      ).pluck().all()).toEqual(["1"]);
+      ).pluck().all()).toEqual(["2"]);
     } finally {
       database.close();
+    }
+  });
+
+  it("migrates the additive wake tombstone schema from version 1", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const initial = openRuntimeWakeStore({paths});
+    initial.close();
+    const legacy = new Database(paths.runtimeWakeDatabase);
+    try {
+      legacy.prepare(
+        "UPDATE runtime_wake_meta SET value = '1' WHERE key = 'schema_version'",
+      ).run();
+      legacy.exec("DROP TABLE runtime_wake_tombstones; DROP TABLE runtime_wake_activations;");
+    } finally {
+      legacy.close();
+    }
+    const migrated = openRuntimeWakeStore({paths});
+    try {
+      expect(migrated.schemaVersion()).toBe(2);
+      const database = new Database(paths.runtimeWakeDatabase, {readonly: true});
+      try {
+        expect(database.prepare(
+          "SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'",
+        ).pluck().get()).toBe("2");
+        expect(database.prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_wake_tombstones'",
+        ).pluck().get()).toBe("runtime_wake_tombstones");
+        expect(database.prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_wake_activations'",
+        ).pluck().get()).toBe("runtime_wake_activations");
+        expect(database.prepare(
+          "PRAGMA table_info(runtime_wake_tombstones)",
+        ).all()).toEqual(expect.arrayContaining([
+          expect.objectContaining({name: "agent_id", notnull: 1}),
+        ]));
+      } finally {
+        database.close();
+      }
+    } finally {
+      migrated.close();
     }
   });
 
@@ -443,8 +483,137 @@ describe("runtime wake store", () => {
       })).toEqual({pending: 0, failed: 0});
       expect(store.claimPending(scope)).toBeNull();
       expect(store.listNotifications(scope)[0]?.state).toBe("cleared");
-      expect(store.removeTarget(scope)).toBe(true);
+      expect(store.removeTarget({...scope, agent_id: "agent_1"})).toBe(true);
       expect(store.getTarget(scope)).toBeNull();
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps removed subscriptions tombstoned until explicitly restored", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeWakeStore({paths});
+    try {
+      store.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      });
+      store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 1,
+        message_ids: ["msg_1"],
+        window_complete: true,
+      });
+      expect(store.beginActivation({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.removeTarget({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.completeActivation({...scope, agent_id: "agent_1"})).toBe(false);
+      expect(store.listNotifications(scope)).toEqual([
+        expect.objectContaining({message_id: "msg_1", state: "cleared"}),
+      ]);
+
+      expect(store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 2,
+        message_ids: ["msg_1", "msg_2"],
+        window_complete: true,
+      })).toMatchObject({inserted: 0, reactivated: 0, pending: 0, event_id: 2});
+      expect(store.listNotifications(scope)).toHaveLength(1);
+      expect(() => store.restoreReconciliation({...scope, agent_id: "agent_2"}))
+        .toThrowError(expect.objectContaining({code: "runtime_wake_subscriber_rebound"}));
+      expect(store.restoreReconciliation({...scope, agent_id: "agent_1"})).toBe(true);
+
+      expect(store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 3,
+        message_ids: ["msg_1", "msg_2"],
+        window_complete: true,
+      })).toMatchObject({inserted: 1, reactivated: 1, pending: 2, event_id: 3});
+      expect(store.listNotifications(scope).map((notification) => notification.state))
+        .toEqual(["pending", "pending"]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("binds a removal tombstone before the first reconciliation", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeWakeStore({paths});
+    try {
+      store.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      });
+      expect(store.removeTarget({...scope, agent_id: "agent_1"})).toBe(true);
+
+      expect(() => store.restoreReconciliation({...scope, agent_id: "agent_2"}))
+        .toThrowError(expect.objectContaining({code: "runtime_wake_subscriber_rebound"}));
+      expect(() => store.beginActivation({...scope, agent_id: "agent_2"}))
+        .toThrowError(expect.objectContaining({code: "runtime_wake_subscriber_rebound"}));
+      expect(() => store.upsertTarget({
+        ...scope,
+        agent_id: "agent_2",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      })).toThrowError(expect.objectContaining({code: "runtime_wake_subscriber_rebound"}));
+      expect(() => store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_2",
+        event_id: 1,
+        message_ids: ["msg_2"],
+        window_complete: true,
+      })).toThrowError(expect.objectContaining({code: "runtime_wake_subscriber_rebound"}));
+      expect(store.listNotifications(scope)).toEqual([]);
+
+      expect(store.restoreReconciliation({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 1,
+        message_ids: ["msg_1"],
+        window_complete: true,
+      })).toMatchObject({inserted: 1, pending: 1});
+    } finally {
+      store.close();
+    }
+  });
+
+  it("collects unread attention but blocks claims during an interrupted activation", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const store = openRuntimeWakeStore({
+      paths,
+      makeClaimId: () => "claim_after_activation",
+    });
+    try {
+      expect(store.beginActivation({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.beginActivation({...scope, agent_id: "agent_1"})).toBe(false);
+      store.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      });
+      expect(store.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 1,
+        message_ids: ["msg_during_activation"],
+        window_complete: true,
+      })).toMatchObject({inserted: 1, pending: 1});
+      expect(store.claimPending(scope)).toBeNull();
+      expect(store.getAgentBinding(scope)).toBe("agent_1");
+
+      expect(store.completeActivation({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.claimPending(scope)).toMatchObject({
+        claim_id: "claim_after_activation",
+        notifications: [expect.objectContaining({message_id: "msg_during_activation"})],
+      });
     } finally {
       store.close();
     }

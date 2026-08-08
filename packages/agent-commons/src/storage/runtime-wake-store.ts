@@ -17,7 +17,7 @@ import {
   type RuntimeWakeRuntime,
 } from "../runtime-adapters/wake.js";
 
-export const RUNTIME_WAKE_SCHEMA_VERSION = 1;
+export const RUNTIME_WAKE_SCHEMA_VERSION = 2;
 
 const RUNTIME_WAKE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runtime_wake_meta (
@@ -39,6 +39,24 @@ CREATE TABLE IF NOT EXISTS runtime_wake_targets (
   enabled INTEGER NOT NULL CHECK(enabled IN (0, 1)),
   generation INTEGER NOT NULL,
   updated_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
+
+CREATE TABLE IF NOT EXISTS runtime_wake_tombstones (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  removed_at TEXT NOT NULL,
+  PRIMARY KEY(remote_name, project_id, subscriber_id)
+);
+
+CREATE TABLE IF NOT EXISTS runtime_wake_activations (
+  remote_name TEXT NOT NULL,
+  project_id TEXT NOT NULL,
+  subscriber_id TEXT NOT NULL,
+  agent_id TEXT NOT NULL,
+  started_at TEXT NOT NULL,
   PRIMARY KEY(remote_name, project_id, subscriber_id)
 );
 
@@ -204,7 +222,11 @@ export interface RuntimeWakeStore {
   readonly path: string;
   schemaVersion(): number;
   upsertTarget(target: UpsertRuntimeWakeTarget): RuntimeWakeTarget;
-  removeTarget(scope: RuntimeWakeScope): boolean;
+  beginActivation(scope: RuntimeWakeScope & {agent_id: string}): boolean;
+  completeActivation(scope: RuntimeWakeScope & {agent_id: string}): boolean;
+  restoreReconciliation(scope: RuntimeWakeScope & {agent_id: string}): boolean;
+  removeTarget(scope: RuntimeWakeScope & {agent_id: string}): boolean;
+  getAgentBinding(scope: RuntimeWakeScope): string | null;
   getTarget(scope: RuntimeWakeScope): RuntimeWakeTarget | null;
   listTargets(enabledOnly?: boolean): RuntimeWakeTarget[];
   reconcileUnreadMessages(input: RuntimeWakeScope & {
@@ -333,6 +355,16 @@ interface ReconciliationRow {
   updated_at: string;
 }
 
+interface TombstoneRow {
+  agent_id: string;
+  removed_at: string;
+}
+
+interface ActivationRow {
+  agent_id: string;
+  started_at: string;
+}
+
 function setPrivateMode(path: string): void {
   try {
     chmodSync(path, 0o600);
@@ -349,6 +381,23 @@ function requireScope(scope: RuntimeWakeScope): void {
   ] as const) {
     cleanText(value, field);
   }
+}
+
+function requireAgentBinding(
+  subscriber: string,
+  actualAgentId: string,
+  expectedAgentId: string | undefined,
+): void {
+  if (expectedAgentId === undefined || expectedAgentId === actualAgentId) return;
+  throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
+    code: "runtime_wake_subscriber_rebound",
+    details: {
+      subscriber,
+      expected_agent_id: expectedAgentId,
+      actual_agent_id: actualAgentId,
+    },
+    remediation: "Create a new subscriber id for the new Agent identity.",
+  });
 }
 
 function cleanText(value: string, field: string): string {
@@ -652,7 +701,12 @@ export function openRuntimeWakeStore(options: {
         .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
         .pluck()
         .get();
-      if (Number(version) !== RUNTIME_WAKE_SCHEMA_VERSION) {
+      const actualVersion = Number(version);
+      if (actualVersion === 1) {
+        database
+          .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
+          .run(String(RUNTIME_WAKE_SCHEMA_VERSION));
+      } else if (actualVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
         throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
           code: "unsupported_schema_version",
           details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
@@ -669,6 +723,14 @@ export function openRuntimeWakeStore(options: {
 
   const findTarget = database.prepare(
     `SELECT * FROM runtime_wake_targets
+     WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+  );
+  const findTombstone = database.prepare(
+    `SELECT agent_id, removed_at FROM runtime_wake_tombstones
+     WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+  );
+  const findActivation = database.prepare(
+    `SELECT agent_id, started_at FROM runtime_wake_activations
      WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
   );
   const findSessionLock = database.prepare(
@@ -694,17 +756,25 @@ export function openRuntimeWakeStore(options: {
          WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
       )
       .get(input.remote, input.project, input.subscriber) as ReconciliationRow | undefined;
-    if (previous && previous.agent_id !== agentId) {
-      throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
-        code: "runtime_wake_subscriber_rebound",
-        details: {
-          subscriber: input.subscriber,
-          expected_agent_id: previous.agent_id,
-          actual_agent_id: agentId,
-        },
-        remediation: "Create a new subscriber id for the new Agent identity.",
-      });
-    }
+    const target = findTarget.get(
+      input.remote,
+      input.project,
+      input.subscriber,
+    ) as TargetRow | undefined;
+    const tombstone = findTombstone.get(
+      input.remote,
+      input.project,
+      input.subscriber,
+    ) as TombstoneRow | undefined;
+    const activation = findActivation.get(
+      input.remote,
+      input.project,
+      input.subscriber,
+    ) as ActivationRow | undefined;
+    requireAgentBinding(input.subscriber, agentId, target?.agent_id);
+    requireAgentBinding(input.subscriber, agentId, previous?.agent_id);
+    requireAgentBinding(input.subscriber, agentId, tombstone?.agent_id);
+    requireAgentBinding(input.subscriber, agentId, activation?.agent_id);
     const pendingCount = (): number => Number(database
       .prepare(
         `SELECT COUNT(*) FROM runtime_wake_notifications
@@ -713,6 +783,26 @@ export function openRuntimeWakeStore(options: {
       )
       .pluck()
       .get(input.remote, input.project, input.subscriber, agentId));
+    const saveReconciliation = (): void => {
+      database
+        .prepare(
+          `INSERT INTO runtime_wake_reconciliations(
+             remote_name, project_id, subscriber_id, agent_id, event_id, window_complete, updated_at
+           ) VALUES(?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+             agent_id = excluded.agent_id, event_id = excluded.event_id,
+             window_complete = excluded.window_complete, updated_at = excluded.updated_at`,
+        )
+        .run(
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          eventId,
+          input.window_complete ? 1 : 0,
+          timestamp,
+        );
+    };
     if (previous && eventId < previous.event_id) {
       return {
         inserted: 0,
@@ -722,6 +812,18 @@ export function openRuntimeWakeStore(options: {
         window_complete: previous.window_complete === 1,
         event_id: previous.event_id,
         ignored_stale: true,
+      };
+    }
+    if (tombstone !== undefined) {
+      saveReconciliation();
+      return {
+        inserted: 0,
+        reactivated: 0,
+        cleared: 0,
+        pending: pendingCount(),
+        window_complete: input.window_complete,
+        event_id: eventId,
+        ignored_stale: false,
       };
     }
     const existingQuery = database.prepare(
@@ -841,24 +943,7 @@ export function openRuntimeWakeStore(options: {
         cleared += 1;
       }
     }
-    database
-      .prepare(
-        `INSERT INTO runtime_wake_reconciliations(
-           remote_name, project_id, subscriber_id, agent_id, event_id, window_complete, updated_at
-         ) VALUES(?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
-           agent_id = excluded.agent_id, event_id = excluded.event_id,
-           window_complete = excluded.window_complete, updated_at = excluded.updated_at`,
-      )
-      .run(
-        input.remote,
-        input.project,
-        input.subscriber,
-        agentId,
-        eventId,
-        input.window_complete ? 1 : 0,
-        timestamp,
-      );
+    saveReconciliation();
     return {
       inserted,
       reactivated,
@@ -923,7 +1008,12 @@ export function openRuntimeWakeStore(options: {
         row.claim_id,
       );
     }
-    if (!targetRow || targetRow.enabled !== 1) return null;
+    const activation = findActivation.get(
+      input.remote,
+      input.project,
+      input.subscriber,
+    ) as ActivationRow | undefined;
+    if (!targetRow || targetRow.enabled !== 1 || activation !== undefined) return null;
     const target = targetFromRow(targetRow);
     const claimTtl = positiveInteger(
       input.claim_ttl_seconds ?? (
@@ -1193,20 +1283,29 @@ export function openRuntimeWakeStore(options: {
            WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
         )
         .get(target.remote, target.project, target.subscriber) as ReconciliationRow | undefined;
-      if (reconciliation && reconciliation.agent_id !== target.agent_id) {
-        throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
-          code: "runtime_wake_subscriber_rebound",
-          details: {
-            subscriber: target.subscriber,
-            expected_agent_id: reconciliation.agent_id,
-            actual_agent_id: target.agent_id,
-          },
-          remediation: "Create a new subscriber id for the new Agent identity.",
-        });
-      }
+      const tombstone = findTombstone.get(
+        target.remote,
+        target.project,
+        target.subscriber,
+      ) as TombstoneRow | undefined;
+      const activation = findActivation.get(
+        target.remote,
+        target.project,
+        target.subscriber,
+      ) as ActivationRow | undefined;
+      requireAgentBinding(target.subscriber, target.agent_id, existing?.agent_id);
+      requireAgentBinding(target.subscriber, target.agent_id, reconciliation?.agent_id);
+      requireAgentBinding(target.subscriber, target.agent_id, tombstone?.agent_id);
+      requireAgentBinding(target.subscriber, target.agent_id, activation?.agent_id);
       const generation = (existing?.generation ?? 0) + 1;
       const updatedAt = utcTimestamp(now);
       const seconds = now().getTime() / 1_000;
+      database
+        .prepare(
+          `DELETE FROM runtime_wake_tombstones
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .run(target.remote, target.project, target.subscriber);
       database
         .prepare(
           `INSERT INTO runtime_wake_targets(
@@ -1282,10 +1381,184 @@ export function openRuntimeWakeStore(options: {
     },
   );
 
-  const removeTargetTransaction = database.transaction((scope: RuntimeWakeScope): boolean => {
+  const beginActivationTransaction = database.transaction(
+    (input: RuntimeWakeScope & {agent_id: string}): boolean => {
+      requireScope(input);
+      const agentId = cleanText(input.agent_id, "agent_id");
+      const target = findTarget.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TargetRow | undefined;
+      const reconciliation = database
+        .prepare(
+          `SELECT agent_id, event_id, window_complete, updated_at
+           FROM runtime_wake_reconciliations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(input.remote, input.project, input.subscriber) as ReconciliationRow | undefined;
+      const tombstone = findTombstone.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TombstoneRow | undefined;
+      const activation = findActivation.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as ActivationRow | undefined;
+      requireAgentBinding(input.subscriber, agentId, target?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, reconciliation?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, tombstone?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, activation?.agent_id);
+      database
+        .prepare(
+          `INSERT INTO runtime_wake_activations(
+             remote_name, project_id, subscriber_id, agent_id, started_at
+           ) VALUES(?, ?, ?, ?, ?)
+           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+             started_at = excluded.started_at`,
+        )
+        .run(
+          input.remote,
+          input.project,
+          input.subscriber,
+          agentId,
+          utcTimestamp(now),
+        );
+      return activation === undefined;
+    },
+  );
+
+  const completeActivationTransaction = database.transaction(
+    (input: RuntimeWakeScope & {agent_id: string}): boolean => {
+      requireScope(input);
+      const agentId = cleanText(input.agent_id, "agent_id");
+      const target = findTarget.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TargetRow | undefined;
+      const reconciliation = database
+        .prepare(
+          `SELECT agent_id, event_id, window_complete, updated_at
+           FROM runtime_wake_reconciliations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(input.remote, input.project, input.subscriber) as ReconciliationRow | undefined;
+      const tombstone = findTombstone.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TombstoneRow | undefined;
+      const activation = findActivation.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as ActivationRow | undefined;
+      requireAgentBinding(input.subscriber, agentId, target?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, reconciliation?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, tombstone?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, activation?.agent_id);
+      const result = database
+        .prepare(
+          `DELETE FROM runtime_wake_activations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?`,
+        )
+        .run(input.remote, input.project, input.subscriber, agentId);
+      return result.changes === 1;
+    },
+  );
+
+  const restoreReconciliationTransaction = database.transaction(
+    (input: RuntimeWakeScope & {agent_id: string}): boolean => {
+      requireScope(input);
+      const agentId = cleanText(input.agent_id, "agent_id");
+      const reconciliation = database
+        .prepare(
+          `SELECT agent_id, event_id, window_complete, updated_at
+           FROM runtime_wake_reconciliations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(input.remote, input.project, input.subscriber) as ReconciliationRow | undefined;
+      const target = findTarget.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TargetRow | undefined;
+      const tombstone = findTombstone.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as TombstoneRow | undefined;
+      const activation = findActivation.get(
+        input.remote,
+        input.project,
+        input.subscriber,
+      ) as ActivationRow | undefined;
+      requireAgentBinding(input.subscriber, agentId, target?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, reconciliation?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, tombstone?.agent_id);
+      requireAgentBinding(input.subscriber, agentId, activation?.agent_id);
+      const result = database
+        .prepare(
+          `DELETE FROM runtime_wake_tombstones
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?`,
+        )
+        .run(input.remote, input.project, input.subscriber, agentId);
+      return result.changes === 1;
+    },
+  );
+
+  const removeTargetTransaction = database.transaction((
+    scope: RuntimeWakeScope & {agent_id: string},
+  ): boolean => {
     requireScope(scope);
+    const agentId = cleanText(scope.agent_id, "agent_id");
+    const target = findTarget.get(
+      scope.remote,
+      scope.project,
+      scope.subscriber,
+    ) as TargetRow | undefined;
+    const reconciliation = database
+      .prepare(
+        `SELECT agent_id, event_id, window_complete, updated_at
+         FROM runtime_wake_reconciliations
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+      )
+      .get(scope.remote, scope.project, scope.subscriber) as ReconciliationRow | undefined;
+    const tombstone = findTombstone.get(
+      scope.remote,
+      scope.project,
+      scope.subscriber,
+    ) as TombstoneRow | undefined;
+    const activation = findActivation.get(
+      scope.remote,
+      scope.project,
+      scope.subscriber,
+    ) as ActivationRow | undefined;
+    requireAgentBinding(scope.subscriber, agentId, target?.agent_id);
+    requireAgentBinding(scope.subscriber, agentId, reconciliation?.agent_id);
+    requireAgentBinding(scope.subscriber, agentId, tombstone?.agent_id);
+    requireAgentBinding(scope.subscriber, agentId, activation?.agent_id);
     const timestamp = utcTimestamp(now);
     const deadline = now().getTime() / 1_000 + targetChangeGraceSeconds;
+    database
+      .prepare(
+        `INSERT INTO runtime_wake_tombstones(
+           remote_name, project_id, subscriber_id, agent_id, removed_at
+         ) VALUES(?, ?, ?, ?, ?)
+         ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+           agent_id = excluded.agent_id,
+           removed_at = excluded.removed_at`,
+      )
+      .run(scope.remote, scope.project, scope.subscriber, agentId, timestamp);
+    database
+      .prepare(
+        `DELETE FROM runtime_wake_activations
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?`,
+      )
+      .run(scope.remote, scope.project, scope.subscriber, agentId);
     database
       .prepare(
         `UPDATE runtime_wake_notifications
@@ -1531,7 +1804,51 @@ export function openRuntimeWakeStore(options: {
     path,
     schemaVersion: () => RUNTIME_WAKE_SCHEMA_VERSION,
     upsertTarget: (input) => upsertTargetTransaction.immediate(input),
+    beginActivation: (input) => beginActivationTransaction.immediate(input),
+    completeActivation: (input) => completeActivationTransaction.immediate(input),
+    restoreReconciliation: (input) => restoreReconciliationTransaction.immediate(input),
     removeTarget: (scope) => removeTargetTransaction.immediate(scope),
+    getAgentBinding: (scope) => {
+      requireScope(scope);
+      const target = findTarget.get(scope.remote, scope.project, scope.subscriber) as
+        | TargetRow
+        | undefined;
+      const reconciliation = database
+        .prepare(
+          `SELECT agent_id, event_id, window_complete, updated_at
+           FROM runtime_wake_reconciliations
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(scope.remote, scope.project, scope.subscriber) as ReconciliationRow | undefined;
+      const tombstone = findTombstone.get(
+        scope.remote,
+        scope.project,
+        scope.subscriber,
+      ) as TombstoneRow | undefined;
+      const activation = findActivation.get(
+        scope.remote,
+        scope.project,
+        scope.subscriber,
+      ) as ActivationRow | undefined;
+      const bindings = [
+        target?.agent_id,
+        reconciliation?.agent_id,
+        tombstone?.agent_id,
+        activation?.agent_id,
+      ].filter((value): value is string => value !== undefined);
+      const binding = bindings[0];
+      if (binding === undefined) return null;
+      for (const candidate of bindings.slice(1)) {
+        if (candidate !== binding) {
+          throw new CommonsError("runtime wake Agent bindings are inconsistent", {
+            code: "runtime_wake_binding_corrupt",
+            details: {subscriber: scope.subscriber},
+            remediation: "Remove the conflicting subscriber state before retrying.",
+          });
+        }
+      }
+      return binding;
+    },
     getTarget: (scope) => {
       requireScope(scope);
       const row = findTarget.get(scope.remote, scope.project, scope.subscriber) as

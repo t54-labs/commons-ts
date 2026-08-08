@@ -16,7 +16,10 @@ export {
   readDaemonControlToken,
   removeOwnedDaemonControlToken,
 } from "./control-token.js";
-export {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
+export {
+  runtimeWakeReconciliationInput,
+  startRemoteSubscriptionSupervisor,
+} from "./subscription-supervisor.js";
 export type {
   RemoteSubscriptionSupervisorOptions,
   RemoteSubscriptionSupervisorStatus,

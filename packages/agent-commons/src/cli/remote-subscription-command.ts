@@ -1,6 +1,10 @@
-import {startSubscriptionDaemon, daemonSubscriptions} from "../daemon/index.js";
+import {createEventCursorStore} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
-import {openRemoteSubscriptionStore} from "../storage/index.js";
+import {startSubscriptionDaemon, daemonSubscriptions} from "../daemon/index.js";
+import {RUNTIME_WAKE_RUNTIMES} from "../runtime-adapters/index.js";
+import type {RuntimeWakeRuntime} from "../runtime-adapters/index.js";
+import {openRemoteSubscriptionStore, openRuntimeWakeStore} from "../storage/index.js";
+import type {RuntimeWakeStore} from "../storage/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
 import {
   remoteCommand,
@@ -27,6 +31,10 @@ function location(
     );
   }
   return {remote, project};
+}
+
+function errorCode(error: unknown): string {
+  return error instanceof CommonsError ? error.code : "unexpected_error";
 }
 
 export async function executeRemoteSubscriptionCommand(
@@ -91,14 +99,53 @@ export async function executeRemoteSubscriptionCommand(
       ...selectedLocation,
       subscriber: remoteOption(options, "subscriber") ?? "",
     };
-    const store = openRemoteSubscriptionStore({paths: context.paths});
+    const releaseMutation = createEventCursorStore({paths: context.paths})
+      .acquireSubscriptionMutation(scope.remote, scope.project, scope.subscriber);
     try {
-      return {
-        value: {ok: true, removed: store.removeTarget(scope), target: scope},
-        exitCode: 0,
-      };
+      const store = openRemoteSubscriptionStore({paths: context.paths});
+      let wakes: RuntimeWakeStore;
+      try {
+        wakes = openRuntimeWakeStore({paths: context.paths});
+      } catch (error: unknown) {
+        store.close();
+        throw error;
+      }
+      try {
+        const subscriptionBinding = store.getAgentBinding(scope);
+        const wakeBinding = wakes.getAgentBinding(scope);
+        if (
+          subscriptionBinding !== null
+          && wakeBinding !== null
+          && subscriptionBinding !== wakeBinding
+        ) {
+          throw new CommonsError("subscription and wake target Agent bindings disagree", {
+            code: "runtime_wake_subscriber_rebound",
+            details: {
+              subscriber: scope.subscriber,
+              expected_agent_id: subscriptionBinding,
+              actual_agent_id: wakeBinding,
+            },
+            remediation: "Repair the conflicting subscriber state before removing it.",
+          });
+        }
+        const agentId = subscriptionBinding ?? wakeBinding;
+        const wakeRemoved = agentId === null
+          ? false
+          : wakes.removeTarget({...scope, agent_id: agentId});
+        const removed = store.removeTarget(scope);
+        return {
+          value: {ok: true, removed, wake_removed: wakeRemoved, target: scope},
+          exitCode: 0,
+        };
+      } finally {
+        try {
+          store.close();
+        } finally {
+          wakes.close();
+        }
+      }
     } finally {
-      store.close();
+      releaseMutation();
     }
   }
 
@@ -123,30 +170,124 @@ export async function executeRemoteSubscriptionCommand(
     selectedLocation.project,
     async (client) => client.listAgents(selectedLocation.project),
   );
-  if (!agents.some((agent) => agent["agent_id"] === agentId)) {
+  const agent = agents.find((candidate) => candidate["agent_id"] === agentId);
+  if (!agent) {
     throw new CommonsError(`unknown remote Agent: ${agentId}`, {
       code: "unknown_agent",
       details: {...selectedLocation, agent_id: agentId},
       remediation: "Register the Agent before adding its durable subscription.",
     });
   }
-  const store = openRemoteSubscriptionStore({paths: context.paths});
   let target;
+  let wakeTarget = null;
+  const subscriber = remoteOption(options, "subscriber") ?? agentId;
+  const releaseMutation = createEventCursorStore({paths: context.paths})
+    .acquireSubscriptionMutation(
+      selectedLocation.remote,
+      selectedLocation.project,
+      subscriber,
+    );
   try {
-    target = store.upsertTarget({
-      ...selectedLocation,
-      subscriber: remoteOption(options, "subscriber") ?? agentId,
-      agent_id: agentId,
-    });
+    const store = openRemoteSubscriptionStore({paths: context.paths});
+    let wakes: RuntimeWakeStore;
+    try {
+      wakes = openRuntimeWakeStore({paths: context.paths});
+    } catch (error: unknown) {
+      store.close();
+      throw error;
+    }
+    try {
+      const scope = {...selectedLocation, subscriber};
+      const previousTarget = store.getTarget(scope);
+      const subscriptionBinding = store.getAgentBinding(scope);
+      if (subscriptionBinding !== null && subscriptionBinding !== agentId) {
+        throw new CommonsError("remote subscription cannot be rebound to another Agent", {
+          code: "remote_subscription_subscriber_rebound",
+          details: {
+            subscriber,
+            expected_agent_id: subscriptionBinding,
+            actual_agent_id: agentId,
+          },
+          remediation: "Create a new subscriber id for the new Agent identity.",
+        });
+      }
+      const wakeBinding = wakes.getAgentBinding(scope);
+      if (wakeBinding !== null && wakeBinding !== agentId) {
+        throw new CommonsError("runtime wake subscriber cannot be rebound to another Agent", {
+          code: "runtime_wake_subscriber_rebound",
+          details: {
+            subscriber,
+            expected_agent_id: wakeBinding,
+            actual_agent_id: agentId,
+          },
+          remediation: "Create a new subscriber id for the new Agent identity.",
+        });
+      }
+      const existingWakeTarget = wakes.getTarget(scope);
+      wakes.beginActivation({...scope, agent_id: agentId});
+      try {
+        store.upsertTarget({...scope, agent_id: agentId, enabled: false});
+        const runtime = agent["runtime"];
+        if (existingWakeTarget !== null) {
+          wakes.restoreReconciliation({...scope, agent_id: agentId});
+          wakeTarget = existingWakeTarget;
+        } else if (
+          typeof runtime === "string"
+          && (RUNTIME_WAKE_RUNTIMES as readonly string[]).includes(runtime)
+        ) {
+          wakeTarget = wakes.upsertTarget({
+            ...scope,
+            agent_id: agentId,
+            runtime: runtime as RuntimeWakeRuntime,
+            mode: "next_turn",
+            workspace: context.cwd,
+          });
+        } else {
+          wakes.restoreReconciliation({...scope, agent_id: agentId});
+        }
+        target = store.upsertTarget({...scope, agent_id: agentId, enabled: true});
+        wakes.completeActivation({...scope, agent_id: agentId});
+      } catch (error: unknown) {
+        try {
+          if (previousTarget === null) {
+            store.removeTarget(scope);
+          } else {
+            store.upsertTarget({
+              ...scope,
+              agent_id: previousTarget.agent_id,
+              enabled: previousTarget.enabled,
+            });
+          }
+        } catch (compensationError: unknown) {
+          throw new CommonsError("failed to compensate a rejected subscription activation", {
+            code: "remote_subscription_compensation_failed",
+            details: {
+              subscriber,
+              activation_error_code: errorCode(error),
+              compensation_error_code: errorCode(compensationError),
+            },
+            remediation: "Run remote subscribe list and remove the target before retrying.",
+            cause: compensationError,
+          });
+        }
+        throw error;
+      }
+    } finally {
+      try {
+        store.close();
+      } finally {
+        wakes.close();
+      }
+    }
   } finally {
-    store.close();
+    releaseMutation();
   }
   const supervision = await startSubscriptionDaemon({
     paths: context.paths,
     environment: context.environment,
   });
   return {
-    value: {...supervision, target},
+    value: {...supervision, target, wake_target: wakeTarget},
     exitCode: supervision["ok"] === true ? 0 : 2,
   };
 }

@@ -1,4 +1,5 @@
 import type {EventCursorStore} from "../config/index.js";
+import {CommonsError} from "../contracts/index.js";
 import type {RemoteClientError} from "../contracts/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
@@ -28,7 +29,7 @@ export interface RemoteReconciliationServiceOptions {
   taskLimit?: number;
   now?: DateFactory;
   onEventPersisted?(event: RelayEvent, result: RecordRemoteSubscriptionEventResult): void;
-  onReconciled?(snapshot: RemoteSubscriptionSnapshot): void;
+  onReconciled?(snapshot: RemoteSubscriptionSnapshot): Promise<void> | void;
 }
 
 export interface RemoteReconciliationService {
@@ -81,8 +82,19 @@ async function collectInbox(
     pagesFetched += result.page.pages_fetched;
     lastPage = result.page;
     for (const message of result.messages) {
-      const key = String(message["message_id"] ?? "");
-      if (!key || seen.has(key)) continue;
+      const key: unknown = message["message_id"];
+      if (
+        typeof key !== "string"
+        || key.length === 0
+        || key.length > 512
+        || key.trim() !== key
+        || key.includes("\0")
+      ) {
+        throw new CommonsError("Relay inbox contains a message without a valid id", {
+          code: "remote_inbox_invalid_message",
+        });
+      }
+      if (seen.has(key)) continue;
       seen.add(key);
       messages.push(message);
     }
@@ -178,7 +190,7 @@ export function createRemoteReconciliationService(
         reconciled_at: utcTimestamp(now),
       };
       options.store.saveSnapshot(snapshot);
-      options.onReconciled?.(snapshot);
+      await options.onReconciled?.(snapshot);
     },
   };
 }

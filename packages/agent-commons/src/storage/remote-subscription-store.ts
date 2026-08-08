@@ -103,6 +103,8 @@ export interface RemoteSubscriptionStore {
   getSnapshot(scope: RemoteSubscriptionScope): RemoteSubscriptionSnapshot | null;
   listEvents(scope: RemoteSubscriptionScope, afterEventId?: number): RemoteSubscriptionEventRecord[];
   upsertTarget(target: UpsertRemoteSubscriptionTarget): RemoteSubscriptionTarget;
+  getAgentBinding(scope: RemoteSubscriptionScope): string | null;
+  getTarget(scope: RemoteSubscriptionScope): RemoteSubscriptionTarget | null;
   removeTarget(scope: RemoteSubscriptionScope): boolean;
   listTargets(enabledOnly?: boolean): RemoteSubscriptionTarget[];
   close(): void;
@@ -165,6 +167,35 @@ function requireEventId(eventId: number, allowZero: boolean): void {
       details: {event_id: eventId},
     });
   }
+}
+
+function requireAgentBinding(
+  subscriber: string,
+  actualAgentId: string,
+  expectedAgentId: string | undefined,
+): void {
+  if (expectedAgentId === undefined || expectedAgentId === actualAgentId) return;
+  throw new CommonsError("remote subscription cannot be rebound to another Agent", {
+    code: "remote_subscription_subscriber_rebound",
+    details: {
+      subscriber,
+      expected_agent_id: expectedAgentId,
+      actual_agent_id: actualAgentId,
+    },
+    remediation: "Create a new subscriber id for the new Agent identity.",
+  });
+}
+
+function nextTargetTimestamp(now: DateFactory, previous: string | undefined): string {
+  const candidate = utcTimestamp(now);
+  if (previous === undefined || candidate > previous) return candidate;
+  const previousMilliseconds = Date.parse(previous);
+  if (!Number.isFinite(previousMilliseconds)) {
+    throw new CommonsError("remote subscription target timestamp is invalid", {
+      code: "remote_subscription_state_invalid",
+    });
+  }
+  return utcTimestamp(() => new Date(previousMilliseconds + 1_000));
 }
 
 function setPrivateMode(path: string): void {
@@ -338,7 +369,8 @@ export function openRemoteSubscriptionStore(options: {
 
   const saveSnapshotTransaction = database.transaction((snapshot: RemoteSubscriptionSnapshot) => {
     requireScope(snapshot);
-    if (!snapshot.agent_id.trim()) {
+    const agentId = snapshot.agent_id.trim();
+    if (!agentId) {
       throw new CommonsError("remote subscription Agent id is required", {
         code: "remote_subscription_agent_required",
       });
@@ -346,20 +378,28 @@ export function openRemoteSubscriptionStore(options: {
     requireEventId(snapshot.event_id, true);
     const existing = database
       .prepare(
-        `SELECT event_id FROM subscription_snapshots
+        `SELECT agent_id, event_id FROM subscription_snapshots
          WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
       )
-      .pluck()
-      .get(snapshot.remote, snapshot.project, snapshot.subscriber);
+      .get(snapshot.remote, snapshot.project, snapshot.subscriber) as
+        | Pick<SnapshotRow, "agent_id" | "event_id">
+        | undefined;
+    const target = database
+      .prepare(
+        `SELECT * FROM subscription_targets
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+      )
+      .get(snapshot.remote, snapshot.project, snapshot.subscriber) as TargetRow | undefined;
+    requireAgentBinding(snapshot.subscriber, agentId, existing?.agent_id);
+    requireAgentBinding(snapshot.subscriber, agentId, target?.agent_id);
     const persistedEventId =
-      existing === undefined ? snapshot.event_id : Math.max(Number(existing), snapshot.event_id);
+      existing === undefined ? snapshot.event_id : Math.max(existing.event_id, snapshot.event_id);
     database
       .prepare(
         `INSERT INTO subscription_snapshots(
            remote_name, project_id, subscriber_id, agent_id, event_id, reason, state, reconciled_at
          ) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
-           agent_id = excluded.agent_id,
            event_id = excluded.event_id,
            reason = excluded.reason,
            state = excluded.state,
@@ -369,13 +409,68 @@ export function openRemoteSubscriptionStore(options: {
         snapshot.remote,
         snapshot.project,
         snapshot.subscriber,
-        snapshot.agent_id,
+        agentId,
         persistedEventId,
         snapshot.reason,
         canonicalJson(snapshot.state),
         snapshot.reconciled_at,
       );
   });
+
+  const upsertTargetTransaction = database.transaction(
+    (target: UpsertRemoteSubscriptionTarget): RemoteSubscriptionTarget => {
+      requireScope(target);
+      const agentId = target.agent_id.trim();
+      if (!agentId) {
+        throw new CommonsError("remote subscription Agent id is required", {
+          code: "remote_subscription_agent_required",
+        });
+      }
+      const existing = database
+        .prepare(
+          `SELECT * FROM subscription_targets
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(target.remote, target.project, target.subscriber) as TargetRow | undefined;
+      const snapshot = database
+        .prepare(
+          `SELECT agent_id FROM subscription_snapshots
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(target.remote, target.project, target.subscriber) as
+          | Pick<SnapshotRow, "agent_id">
+          | undefined;
+      requireAgentBinding(target.subscriber, agentId, existing?.agent_id);
+      requireAgentBinding(target.subscriber, agentId, snapshot?.agent_id);
+      const enabled = target.enabled ?? true;
+      const updatedAt = nextTargetTimestamp(now, existing?.updated_at);
+      database
+        .prepare(
+          `INSERT INTO subscription_targets(
+             remote_name, project_id, subscriber_id, agent_id, enabled, updated_at
+           ) VALUES(?, ?, ?, ?, ?, ?)
+           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
+             enabled = excluded.enabled,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          target.remote,
+          target.project,
+          target.subscriber,
+          agentId,
+          enabled ? 1 : 0,
+          updatedAt,
+        );
+      return {
+        remote: target.remote,
+        project: target.project,
+        subscriber: target.subscriber,
+        agent_id: agentId,
+        enabled,
+        updated_at: updatedAt,
+      };
+    },
+  );
 
   return {
     path,
@@ -404,42 +499,47 @@ export function openRemoteSubscriptionStore(options: {
         .all(scope.remote, scope.project, scope.subscriber, afterEventId) as EventRow[];
       return rows.map(eventFromRow);
     },
-    upsertTarget: (target) => {
-      requireScope(target);
-      const agentId = target.agent_id.trim();
-      if (!agentId) {
-        throw new CommonsError("remote subscription Agent id is required", {
-          code: "remote_subscription_agent_required",
+    upsertTarget: (target) => upsertTargetTransaction.immediate(target),
+    getAgentBinding: (scope) => {
+      requireScope(scope);
+      const target = database
+        .prepare(
+          `SELECT agent_id FROM subscription_targets
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(scope.remote, scope.project, scope.subscriber) as
+          | Pick<TargetRow, "agent_id">
+          | undefined;
+      const snapshot = database
+        .prepare(
+          `SELECT agent_id FROM subscription_snapshots
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .get(scope.remote, scope.project, scope.subscriber) as
+          | Pick<SnapshotRow, "agent_id">
+          | undefined;
+      if (
+        target !== undefined
+        && snapshot !== undefined
+        && target.agent_id !== snapshot.agent_id
+      ) {
+        throw new CommonsError("remote subscription Agent bindings are inconsistent", {
+          code: "remote_subscription_binding_corrupt",
+          details: {subscriber: scope.subscriber},
+          remediation: "Remove the conflicting subscriber state before retrying.",
         });
       }
-      const enabled = target.enabled ?? true;
-      const updatedAt = utcTimestamp(now);
-      database
+      return target?.agent_id ?? snapshot?.agent_id ?? null;
+    },
+    getTarget: (scope) => {
+      requireScope(scope);
+      const row = database
         .prepare(
-          `INSERT INTO subscription_targets(
-             remote_name, project_id, subscriber_id, agent_id, enabled, updated_at
-           ) VALUES(?, ?, ?, ?, ?, ?)
-           ON CONFLICT(remote_name, project_id, subscriber_id) DO UPDATE SET
-             agent_id = excluded.agent_id,
-             enabled = excluded.enabled,
-             updated_at = excluded.updated_at`,
+          `SELECT * FROM subscription_targets
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
         )
-        .run(
-          target.remote,
-          target.project,
-          target.subscriber,
-          agentId,
-          enabled ? 1 : 0,
-          updatedAt,
-        );
-      return {
-        remote: target.remote,
-        project: target.project,
-        subscriber: target.subscriber,
-        agent_id: agentId,
-        enabled,
-        updated_at: updatedAt,
-      };
+        .get(scope.remote, scope.project, scope.subscriber) as TargetRow | undefined;
+      return row ? targetFromRow(row) : null;
     },
     removeTarget: (scope) => {
       requireScope(scope);

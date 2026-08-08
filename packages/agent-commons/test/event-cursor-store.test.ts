@@ -127,6 +127,67 @@ describe("durable event cursor store", () => {
     releaseReplacement();
   });
 
+  it("serializes cross-database subscription mutations without blocking the subscriber", async () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createEventCursorStore({paths});
+    const releaseSubscriber = store.acquireSubscriber("default", "platform", "agent_a");
+    const state = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+    const source = String.raw`
+      const {parentPort, workerData} = require("node:worker_threads");
+      void (async () => {
+        const {createCommonsPaths, createEventCursorStore} = await import(workerData.moduleUrl);
+        const store = createEventCursorStore({
+          paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+        });
+        const release = store.acquireSubscriptionMutation("default", "platform", "agent_a");
+        Atomics.store(new Int32Array(workerData.state), 0, 1);
+        parentPort.postMessage("acquired");
+        setTimeout(() => {
+          Atomics.store(new Int32Array(workerData.state), 0, 2);
+          release();
+          parentPort.postMessage("released");
+        }, 75);
+      })().catch((error) => {
+        throw error;
+      });
+    `;
+    const worker = new Worker(source, {
+      eval: true,
+      workerData: {
+        moduleUrl: new URL("../dist/config/index.js", import.meta.url).href,
+        home: paths.home,
+        state,
+      },
+    });
+    const acquired = new Promise<void>((resolve, reject) => {
+      worker.on("message", (message: unknown) => {
+        if (message === "acquired") resolve();
+      });
+      worker.once("error", reject);
+    });
+    const released = new Promise<void>((resolve, reject) => {
+      worker.on("message", (message: unknown) => {
+        if (message === "released") resolve();
+      });
+      worker.once("error", reject);
+      worker.once("exit", (code) => {
+        if (code !== 0) reject(new Error(`mutation-lock worker exited with ${code}`));
+      });
+    });
+
+    await acquired;
+    const releaseReplacement = store.acquireSubscriptionMutation(
+      "default",
+      "platform",
+      "agent_a",
+    );
+    expect(Atomics.load(new Int32Array(state), 0)).toBe(2);
+    releaseReplacement();
+    await released;
+    releaseSubscriber();
+  });
+
   it("preserves every cursor during concurrent process writes", async () => {
     const root = makeTemporaryDirectory();
     const home = join(root, "home");

@@ -11,8 +11,12 @@ import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
 import {
   openRemoteSubscriptionStore,
+  openRuntimeWakeStore,
   REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
+  RUNTIME_WAKE_SCHEMA_VERSION,
+  type RemoteSubscriptionSnapshot,
   type RemoteSubscriptionTarget,
+  type RuntimeWakeStore,
 } from "../storage/index.js";
 
 const DEFAULT_REFRESH_INTERVAL_MS = 1_000;
@@ -56,6 +60,8 @@ export interface RemoteSubscriptionSupervisorStatus {
   degraded: number;
   registry_schema_version: number;
   registry_supported_schema_version: number;
+  runtime_wake_schema_version: number;
+  runtime_wake_supported_schema_version: number;
   registry_error_code: string | null;
   workers: RemoteSubscriptionWorkerStatus[];
 }
@@ -68,6 +74,13 @@ export interface RemoteSubscriptionSupervisorOptions {
   eventStreamTimeoutMs?: number;
   restartDelaysMs?: readonly number[];
   now?: DateFactory;
+  onWakeReconciled?(scope: {
+    remote: string;
+    project: string;
+    subscriber: string;
+    agent_id: string;
+    event_id: number;
+  }): Promise<void> | void;
 }
 
 export interface RunningRemoteSubscriptionSupervisor {
@@ -95,7 +108,8 @@ function sameTarget(left: RemoteSubscriptionTarget, right: RemoteSubscriptionTar
     left.project === right.project &&
     left.subscriber === right.subscriber &&
     left.agent_id === right.agent_id &&
-    left.enabled === right.enabled
+    left.enabled === right.enabled &&
+    left.updated_at === right.updated_at
   );
 }
 
@@ -152,6 +166,57 @@ function copyStatus(status: RemoteSubscriptionWorkerStatus): RemoteSubscriptionW
   return {...status};
 }
 
+export function runtimeWakeReconciliationInput(snapshot: RemoteSubscriptionSnapshot): {
+  messageIds: string[];
+  windowComplete: boolean;
+} {
+  const inbox = snapshot.state["inbox"];
+  if (inbox === null || typeof inbox !== "object" || Array.isArray(inbox)) {
+    throw new CommonsError("subscription snapshot has no inbox state", {
+      code: "runtime_wake_reconciliation_invalid",
+    });
+  }
+  const messages = "messages" in inbox ? inbox.messages : null;
+  const page = "page" in inbox ? inbox.page : null;
+  if (
+    !Array.isArray(messages)
+    || page === null
+    || typeof page !== "object"
+    || Array.isArray(page)
+    || !("window_complete" in page)
+    || typeof page.window_complete !== "boolean"
+  ) {
+    throw new CommonsError("subscription snapshot inbox metadata is invalid", {
+      code: "runtime_wake_reconciliation_invalid",
+    });
+  }
+  const messageIds: string[] = [];
+  for (const message of messages) {
+    if (message === null || typeof message !== "object" || Array.isArray(message)) {
+      throw new CommonsError("subscription snapshot contains a malformed inbox message", {
+        code: "runtime_wake_reconciliation_invalid",
+      });
+    }
+    const messageId = "message_id" in message ? message.message_id : null;
+    if (
+      typeof messageId !== "string"
+      || messageId.length === 0
+      || messageId.length > 512
+      || messageId.trim() !== messageId
+      || messageId.includes("\0")
+    ) {
+      throw new CommonsError("subscription snapshot contains a message without an id", {
+        code: "runtime_wake_reconciliation_invalid",
+      });
+    }
+    messageIds.push(messageId);
+  }
+  return {
+    messageIds,
+    windowComplete: page.window_complete,
+  };
+}
+
 export async function startRemoteSubscriptionSupervisor(
   options: RemoteSubscriptionSupervisorOptions,
 ): Promise<RunningRemoteSubscriptionSupervisor> {
@@ -167,6 +232,13 @@ export async function startRemoteSubscriptionSupervisor(
   );
   const delays = retryDelays(options.restartDelaysMs ?? DEFAULT_RESTART_DELAYS_MS);
   const store = openRemoteSubscriptionStore({paths: options.paths, now});
+  let wakes: RuntimeWakeStore;
+  try {
+    wakes = openRuntimeWakeStore({paths: options.paths, now});
+  } catch (error: unknown) {
+    store.close();
+    throw error;
+  }
   const cursors = createEventCursorStore({paths: options.paths, now});
   const remotes = createRemoteConfigStore({paths: options.paths, environment});
   const controller = new AbortController();
@@ -207,7 +279,24 @@ export async function startRemoteSubscriptionSupervisor(
           onEventPersisted: (event) => {
             worker.status.last_event_id = event.event_id;
           },
-          onReconciled: (snapshot) => {
+          onReconciled: async (snapshot) => {
+            const unread = runtimeWakeReconciliationInput(snapshot);
+            wakes.reconcileUnreadMessages({
+              remote: snapshot.remote,
+              project: snapshot.project,
+              subscriber: snapshot.subscriber,
+              agent_id: snapshot.agent_id,
+              event_id: snapshot.event_id,
+              message_ids: unread.messageIds,
+              window_complete: unread.windowComplete,
+            });
+            await options.onWakeReconciled?.({
+              remote: snapshot.remote,
+              project: snapshot.project,
+              subscriber: snapshot.subscriber,
+              agent_id: snapshot.agent_id,
+              event_id: snapshot.event_id,
+            });
             worker.status.phase = "running";
             worker.status.last_reconciled_event_id = snapshot.event_id;
             worker.status.last_reconciled_at = snapshot.reconciled_at;
@@ -333,7 +422,11 @@ export async function startRemoteSubscriptionSupervisor(
     await loopPromise;
     await Promise.all([...workers.values()].map((worker) => worker.promise));
     workers.clear();
-    store.close();
+    try {
+      store.close();
+    } finally {
+      wakes.close();
+    }
   }
 
   return {
@@ -370,6 +463,8 @@ export async function startRemoteSubscriptionSupervisor(
         degraded,
         registry_schema_version: store.schemaVersion(),
         registry_supported_schema_version: REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
+        runtime_wake_schema_version: wakes.schemaVersion(),
+        runtime_wake_supported_schema_version: RUNTIME_WAKE_SCHEMA_VERSION,
         registry_error_code: registryErrorCode,
         workers: statuses,
       };

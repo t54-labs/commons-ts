@@ -7,7 +7,7 @@ import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
 import {createRelayClient, type RelayClient} from "../src/client/index.js";
 import {createCommonsPaths, createRemoteConfigStore} from "../src/config/index.js";
-import {openRemoteSubscriptionStore} from "../src/storage/index.js";
+import {openRemoteSubscriptionStore, openRuntimeWakeStore} from "../src/storage/index.js";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const commonsCli = join(packageRoot, "dist", "cli", "commons.js");
@@ -123,13 +123,13 @@ function fetchSubscriptionStatus(home: string, url: string): Promise<Response> {
   });
 }
 
-function invokeJson(
+function invokeJsonProcess(
   home: string,
   daemonPort: number,
   token: string,
   ...argv: string[]
-): Record<string, unknown> {
-  const result = spawnSync(process.execPath, [commonsCli, ...argv, "--json"], {
+) {
+  return spawnSync(process.execPath, [commonsCli, ...argv, "--json"], {
     cwd: home,
     encoding: "utf8",
     env: {
@@ -142,10 +142,32 @@ function invokeJson(
     },
     timeout: 10_000,
   });
+}
+
+function invokeJson(
+  home: string,
+  daemonPort: number,
+  token: string,
+  ...argv: string[]
+): Record<string, unknown> {
+  const result = invokeJsonProcess(home, daemonPort, token, ...argv);
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`CLI failed (${String(result.status)}): ${result.stdout}\n${result.stderr}`);
   }
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout) as Record<string, unknown>;
+}
+
+function invokeJsonFailure(
+  home: string,
+  daemonPort: number,
+  token: string,
+  ...argv: string[]
+): Record<string, unknown> {
+  const result = invokeJsonProcess(home, daemonPort, token, ...argv);
+  if (result.error) throw result.error;
+  expect(result.status).toBe(1);
   expect(result.stderr).toBe("");
   return JSON.parse(result.stdout) as Record<string, unknown>;
 }
@@ -205,6 +227,20 @@ function snapshotContains(home: string, body: string): boolean {
   }
 }
 
+function snapshotReconciledAt(home: string): string | null {
+  const paths = createCommonsPaths({COMMONS_HOME: home});
+  const store = openRemoteSubscriptionStore({paths});
+  try {
+    return store.getSnapshot({
+      remote: "default",
+      project: "fixture",
+      subscriber: "agent_reader",
+    })?.reconciled_at ?? null;
+  } finally {
+    store.close();
+  }
+}
+
 function messageEventCount(home: string): number {
   const paths = createCommonsPaths({COMMONS_HOME: home});
   const store = openRemoteSubscriptionStore({paths});
@@ -229,6 +265,20 @@ function subscriptionEvidenceCaughtUp(home: string, expectedMessageEvents: numbe
       messageEvents.length === expectedMessageEvents &&
       snapshot?.event_id === events.at(-1)?.event.event_id
     );
+  } finally {
+    store.close();
+  }
+}
+
+function runtimeWakeStates(home: string): string[] {
+  const paths = createCommonsPaths({COMMONS_HOME: home});
+  const store = openRuntimeWakeStore({paths});
+  try {
+    return store.listNotifications({
+      remote: "default",
+      project: "fixture",
+      subscriber: "agent_reader",
+    }).map((notification) => notification.state);
   } finally {
     store.close();
   }
@@ -476,6 +526,31 @@ describe("supervised daemon remote subscription", () => {
         const status = (await response.json()) as {running?: unknown};
         return status.running === 1;
       });
+      const initialReconciliation = snapshotReconciledAt(clientHome);
+      expect(initialReconciliation).not.toBeNull();
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 1_100));
+      expect(
+        invokeJson(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "add",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--agent",
+          String(reader["agent_id"]),
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({ok: true, target: {enabled: true}});
+      await waitFor("same-target add startup reconciliation", () => {
+        const reconciledAt = snapshotReconciledAt(clientHome);
+        return reconciledAt !== null && reconciledAt !== initialReconciliation;
+      });
       const publicReadiness = await fetch(`${daemonUrl}/ready`);
       expect(publicReadiness.status).toBe(200);
       const publicReadinessBody = await publicReadiness.text();
@@ -547,6 +622,9 @@ describe("supervised daemon remote subscription", () => {
       await waitFor("subscription evidence after daemon restart", () =>
         subscriptionEvidenceCaughtUp(clientHome, 4),
       );
+      await waitFor("durable runtime wake queue after daemon restart", () =>
+        runtimeWakeStates(clientHome).filter((state) => state === "pending").length === 4,
+      );
 
       const evidenceStore = openRemoteSubscriptionStore({paths});
       try {
@@ -574,6 +652,48 @@ describe("supervised daemon remote subscription", () => {
           "agent_reader",
         ),
       ).toMatchObject({ok: true, removed: true});
+      await waitFor("runtime wake queue cleared after subscription removal", () => {
+        const states = runtimeWakeStates(clientHome);
+        return states.length === 4 && states.every((state) => state === "cleared");
+      });
+      const replacement = await client.registerAgent({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-process-replacement",
+      });
+      expect(
+        invokeJsonFailure(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "add",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--agent",
+          String(replacement["agent_id"]),
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({error_code: "remote_subscription_subscriber_rebound"});
+      const compensatedSubscriptions = openRemoteSubscriptionStore({paths});
+      try {
+        expect(compensatedSubscriptions.getTarget({
+          remote: "default",
+          project: "fixture",
+          subscriber: "agent_reader",
+        })).toBeNull();
+      } finally {
+        compensatedSubscriptions.close();
+      }
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "after subscription removal",
+      });
       await waitFor("dynamic subscription removal", async () => {
         const response = await fetchSubscriptionStatus(clientHome, daemonUrl);
         if (!response.ok) return false;
@@ -583,9 +703,58 @@ describe("supervised daemon remote subscription", () => {
         };
         return status.configured === 0 && status.workers?.length === 0;
       });
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+      expect(runtimeWakeStates(clientHome)).toEqual([
+        "cleared",
+        "cleared",
+        "cleared",
+        "cleared",
+      ]);
       expect(
         invokeJson(clientHome, daemonPort, token, "remote", "subscribe", "status"),
       ).toMatchObject({ok: true, subscriptions: {configured: 0, workers: []}});
+      expect(
+        invokeJson(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "add",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--agent",
+          String(reader["agent_id"]),
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({
+        ok: true,
+        target: {subscriber: "agent_reader"},
+        wake_target: {mode: "next_turn", enabled: true},
+      });
+      await waitFor("restored subscription wake queue", () => {
+        const states = runtimeWakeStates(clientHome);
+        return states.length === 5 && states.every((state) => state === "pending");
+      });
+      expect(
+        invokeJson(
+          clientHome,
+          daemonPort,
+          token,
+          "remote",
+          "subscribe",
+          "remove",
+          "--remote",
+          "default",
+          "--project",
+          "fixture",
+          "--subscriber",
+          "agent_reader",
+        ),
+      ).toMatchObject({ok: true, removed: true, wake_removed: true});
       expect(await stopChild(daemon)).toEqual({forced: false});
       expect(daemon.exitCode).toBe(0);
     },

@@ -39,7 +39,7 @@ describe("remote subscription store", () => {
     const paths = createCommonsPaths({COMMONS_HOME: directory});
     const timestamps = [
       new Date("2026-08-07T09:31:00Z"),
-      new Date("2026-08-07T09:32:00Z"),
+      new Date("2026-08-07T09:31:00Z"),
     ];
     const store = openRemoteSubscriptionStore({paths, now: () => timestamps.shift()!});
     const scope = {remote: "default", project: "platform", subscriber: "agent_reader"};
@@ -52,21 +52,62 @@ describe("remote subscription store", () => {
         updated_at: "2026-08-07T09:31:00Z",
       });
       expect(store.listTargets(true)).toHaveLength(1);
-      expect(
-        store.upsertTarget({...scope, agent_id: "agent_reader_2", enabled: false}),
-      ).toEqual({
+      expect(store.getTarget(scope)).toEqual(expect.objectContaining({
         ...scope,
-        agent_id: "agent_reader_2",
+        agent_id: "agent_reader",
+        enabled: true,
+      }));
+      expect(store.getAgentBinding(scope)).toBe("agent_reader");
+      expect(() => store.upsertTarget({...scope, agent_id: "agent_reader_2"}))
+        .toThrowError(expect.objectContaining({code: "remote_subscription_subscriber_rebound"}));
+      expect(store.upsertTarget({...scope, agent_id: "agent_reader", enabled: false})).toEqual({
+        ...scope,
+        agent_id: "agent_reader",
         enabled: false,
-        updated_at: "2026-08-07T09:32:00Z",
+        updated_at: "2026-08-07T09:31:01Z",
       });
       expect(store.listTargets(true)).toEqual([]);
       expect(store.listTargets()).toEqual([
-        expect.objectContaining({...scope, agent_id: "agent_reader_2", enabled: false}),
+        expect.objectContaining({...scope, agent_id: "agent_reader", enabled: false}),
       ]);
       expect(store.removeTarget(scope)).toBe(true);
       expect(store.removeTarget(scope)).toBe(false);
+      expect(store.getTarget(scope)).toBeNull();
       expect(store.listTargets()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("rejects a snapshot from a different Agent without replacing durable evidence", () => {
+    const {store, scope} = fixture();
+    try {
+      store.upsertTarget({...scope, agent_id: "agent_reader"});
+      store.saveSnapshot({
+        ...scope,
+        agent_id: "agent_reader",
+        event_id: 7,
+        reason: "startup",
+        state: {inbox: {messages: [{message_id: "msg_7"}]}},
+        reconciled_at: "2026-08-07T09:30:03Z",
+      });
+      expect(() => store.saveSnapshot({
+        ...scope,
+        agent_id: "agent_other",
+        event_id: 8,
+        reason: "event",
+        state: {inbox: {messages: []}},
+        reconciled_at: "2026-08-07T09:30:04Z",
+      })).toThrowError(expect.objectContaining({code: "remote_subscription_subscriber_rebound"}));
+      expect(store.getSnapshot(scope)).toMatchObject({
+        agent_id: "agent_reader",
+        event_id: 7,
+        state: {inbox: {messages: [{message_id: "msg_7"}]}},
+      });
+      expect(store.removeTarget(scope)).toBe(true);
+      expect(store.getAgentBinding(scope)).toBe("agent_reader");
+      expect(() => store.upsertTarget({...scope, agent_id: "agent_other"}))
+        .toThrowError(expect.objectContaining({code: "remote_subscription_subscriber_rebound"}));
     } finally {
       store.close();
     }

@@ -61,6 +61,7 @@ export interface EventCursorStore {
   get(remote: string, project: string, subscriber: string): number;
   save(remote: string, project: string, subscriber: string, eventId: number): EventCursorSaveResult;
   acquireSubscriber(remote: string, project: string, subscriber: string): () => void;
+  acquireSubscriptionMutation(remote: string, project: string, subscriber: string): () => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -333,5 +334,23 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
     });
   }
 
-  return {get, save, acquireSubscriber};
+  function acquireSubscriptionMutation(
+    remote: string,
+    project: string,
+    subscriber: string,
+  ): () => void {
+    const key = cursorKey(remote, project, subscriber);
+    ensureBaseDirectories(options.paths);
+    const digest = createHash("sha256").update(key, "utf8").digest("hex");
+    return acquireFileLock(
+      join(dirname(options.paths.eventCursors), `subscription-mutation-${digest}.lock`),
+      {
+        timeoutMs: CONFIGURATION_LOCK_TIMEOUT_MS,
+        busyCode: "subscription_mutation_lock_timeout",
+        busyMessage: "timed out waiting for another subscription mutation",
+      },
+    );
+  }
+
+  return {get, save, acquireSubscriber, acquireSubscriptionMutation};
 }

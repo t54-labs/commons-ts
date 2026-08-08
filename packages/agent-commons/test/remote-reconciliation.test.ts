@@ -278,4 +278,120 @@ describe("remote reconciliation service", () => {
       store.close();
     }
   });
+
+  it("rejects a malformed Relay message before replacing the durable snapshot", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "commons-remote-reconciliation-invalid-"));
+    directories.push(directory);
+    const store = openRemoteSubscriptionStore({
+      paths: createCommonsPaths({COMMONS_HOME: directory}),
+    });
+    const scope = {remote: "default", project: "platform", subscriber: "agent_reader"};
+    store.saveSnapshot({
+      ...scope,
+      agent_id: "agent_reader",
+      event_id: 1,
+      reason: "startup",
+      state: {inbox: {messages: [message("msg_existing", 1)]}},
+      reconciled_at: "2026-08-07T09:30:01Z",
+    });
+    const onReconciled = vi.fn();
+    const client = {
+      remoteName: "default",
+      resolveProject: () => "platform",
+      status: vi.fn().mockResolvedValue({ok: true}),
+      listAgents: vi.fn().mockResolvedValue([]),
+      inbox: vi.fn().mockResolvedValue({
+        messages: [{...message("msg_invalid", 2), message_id: null}],
+        page: {
+          requested_limit: 200,
+          returned_count: 1,
+          server_limit: 200,
+          pages_fetched: 1,
+          has_more: false,
+          window_complete: true,
+          truncated: false,
+          next_cursor: null,
+          completeness: "complete",
+          legacy_response: false,
+        },
+      }),
+      listTasks: vi.fn().mockResolvedValue([]),
+      listLeases: vi.fn().mockResolvedValue([]),
+    } as unknown as RelayClient;
+    const service = createRemoteReconciliationService({
+      client,
+      store,
+      subscriber: scope.subscriber,
+      agentId: "agent_reader",
+      onReconciled,
+    });
+    try {
+      await expect(service.reconcile("event", 2)).rejects.toMatchObject({
+        code: "remote_inbox_invalid_message",
+      });
+      expect(onReconciled).not.toHaveBeenCalled();
+      expect(store.getSnapshot(scope)).toMatchObject({
+        event_id: 1,
+        state: {inbox: {messages: [expect.objectContaining({message_id: "msg_existing"})]}},
+      });
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each([
+    ["synchronous", () => {
+      throw new Error("sync wake callback failed");
+    }],
+    ["asynchronous", async () => {
+      await Promise.resolve();
+      throw new Error("async wake callback failed");
+    }],
+  ] as const)("propagates a %s reconciliation callback failure", async (_label, callback) => {
+    const directory = mkdtempSync(join(tmpdir(), "commons-remote-reconciliation-callback-"));
+    directories.push(directory);
+    const store = openRemoteSubscriptionStore({
+      paths: createCommonsPaths({COMMONS_HOME: directory}),
+    });
+    const client = {
+      remoteName: "default",
+      resolveProject: () => "platform",
+      status: vi.fn().mockResolvedValue({ok: true}),
+      listAgents: vi.fn().mockResolvedValue([]),
+      inbox: vi.fn().mockResolvedValue({
+        messages: [],
+        page: {
+          requested_limit: 200,
+          returned_count: 0,
+          server_limit: 200,
+          pages_fetched: 1,
+          has_more: false,
+          window_complete: true,
+          truncated: false,
+          next_cursor: null,
+          completeness: "complete_empty",
+          legacy_response: false,
+        },
+      }),
+      listTasks: vi.fn().mockResolvedValue([]),
+      listLeases: vi.fn().mockResolvedValue([]),
+    } as unknown as RelayClient;
+    const service = createRemoteReconciliationService({
+      client,
+      store,
+      subscriber: "agent_reader",
+      agentId: "agent_reader",
+      onReconciled: callback,
+    });
+    try {
+      await expect(service.reconcile("startup", 7)).rejects.toThrow("wake callback failed");
+      expect(store.getSnapshot({
+        remote: "default",
+        project: "platform",
+        subscriber: "agent_reader",
+      })).toMatchObject({event_id: 7});
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -11,8 +11,11 @@ and runtime-hook replay database:
 
 The database is private (`0600`) and uses WAL mode. It contains target
 configuration, unread-message identifiers, reconciliation high-water marks,
-delivery claims, and session-resume locks. It never copies a Relay message
-body, payload, transcript, prompt, credential, or runtime output.
+subscription-removal tombstones, activation intents, delivery claims, and
+session-resume locks. It
+never copies a Relay message body, payload, transcript, prompt, credential, or
+runtime output. Schema version 2 is an additive migration from the initial
+version 1 state file.
 
 ## Target generations
 
@@ -27,10 +30,40 @@ process until its original owner and child have exited or the original owner
 explicitly abandons it. Disabling or removing a target clears pending work and
 prevents new claims.
 
-The subscriber-to-Agent binding is immutable once the first reconciliation is
-recorded. A different Agent must use a new subscriber ID. This prevents unread
-messages observed for one Agent from being delivered after a configuration
-slot is reused.
+The subscriber-to-Agent binding is immutable from the first target,
+reconciliation, or removal tombstone. The tombstone itself stores the Agent
+ID, so removing a subscription before its first snapshot cannot leave an
+unbound slot for another Agent. A different Agent must use a new subscriber
+ID. This prevents unread messages observed for one Agent from being delivered
+after a configuration slot is reused.
+
+Subscription removal first writes a durable wake tombstone and clears pending
+attention, then removes the subscription target from its separate registry.
+Late snapshots from a worker that has not stopped yet may advance the event
+high-water mark, but cannot insert or reactivate notifications. Explicit
+subscription restoration removes the tombstone after revalidating the same
+Agent binding. Supported Codex, Claude Code, and Cline subscriptions receive a
+default `next_turn` wake target; repeating `subscribe add` preserves an existing
+opt-in resume or new-run target instead of downgrading it.
+
+Add and remove commands hold a private, scope-keyed mutation lock across both
+SQLite files. Add first writes an Agent-bound activation intent, writes a
+disabled subscription row, restores or creates wake state, enables the
+subscription row, and finally completes the intent. Unread IDs may enter the
+queue during this sequence, but claim acquisition is blocked while the intent
+exists. A crashed add can therefore be resumed or removed without delivering
+through a half-configured identity. A rejected activation restores the
+previous registry row and deliberately leaves the intent fail-closed.
+
+Every target update receives a monotonic `updated_at` revision. The daemon
+compares that revision as part of worker identity, so completing an add forces
+a fresh startup reconciliation even if the refresh loop did not observe the
+short disabled phase. Remove writes the Agent-bound wake tombstone, clears any
+activation intent, and only then deletes the registry row. A crash between
+databases therefore leaves either a subscribed target with claim delivery
+blocked or a removed target with a live tombstone, never an implicitly
+re-enabled runtime. Target and snapshot rows in the subscription registry also
+share one immutable Agent binding.
 
 ## Reconciliation ordering
 
@@ -40,7 +73,12 @@ notifications whose own event high-water mark is not newer than the snapshot.
 An incomplete window never clears an absent message.
 
 These rules preserve the subscriber ordering contract during reconnect,
-duplicate delivery, delayed API responses, and sleep/wake recovery.
+duplicate delivery, delayed API responses, sleep/wake recovery, and the
+cross-database subscription-removal window. A malformed inbox entry rejects
+the entire reconciliation; a claimed complete window is never manufactured by
+silently dropping records without valid message IDs. Synchronous and
+asynchronous post-reconciliation callbacks are awaited in the subscriber
+retry path, so their failure cannot escape as an unhandled rejection.
 
 ## Delivery claims
 
@@ -131,8 +169,13 @@ custom loader cannot execute that preload before claim attachment.
 `runtime-wake-store.test.ts` uses real SQLite connections and covers:
 
 - private storage and target capability validation;
+- version 1 migration plus concurrent version 2 first-open initialization;
 - complete versus incomplete inbox windows;
 - stale reconciliation rejection and Agent rebind denial;
+- Agent-bound removal tombstones, pre-reconciliation rebind denial, late
+  reconciliation suppression, and explicit restore;
+- crash-resumable activation intents that collect unread IDs while blocking
+  delivery claims;
 - coalesced claims, renewal, retry, terminal failure, and crash reclamation;
 - target generation changes, disable, and removal;
 - live owner and child suppression across independent database connections;

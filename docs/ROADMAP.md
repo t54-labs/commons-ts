@@ -1025,7 +1025,7 @@ implied by this result.
 **Objective:** make coordination deterministic at lifecycle and side-effect
 boundaries while keeping the Skill human-readable.
 
-**Implementation status (2026-08-07): in progress.** M8.1 is implemented by
+**Implementation status (2026-08-08): in progress.** M8.1 is implemented by
 the closed, TypeBox-validated protocol in `src/runtime-adapters`, with the
 event, privacy, idempotency, permission, and wake boundaries recorded in ADR
 0026. Its private SQLite state now reserves stable session identities before
@@ -1116,6 +1116,18 @@ built workspace CLI; the local account was unauthorized. Reproducible native
 host discovery and an authenticated model-generated tool call remain M8.10
 gates. The exact installed npm handler independently exercises protected lease
 acquisition and native cancellation.
+M8.8 now persists message-ID-only attention in a separate private SQLite
+database, reconciles it from the supervised Relay subscriber, and preserves it
+across Relay restart, daemon suspension, daemon restart, and subscription
+remove/re-add. Agent-bound tombstones reject late removed-worker writes;
+durable activation intents make cross-database add crash-resumable while
+blocking model claims; malformed inbox records cannot manufacture a complete
+window; and target/snapshot bindings are immutable. The supervised runtime
+runner separately proves attach-before-model-start, bounded output and
+environment isolation, target cancellation, claim renewal, and fenced session
+resume against real child processes. Automatic daemon scheduling of that
+runner, next-turn hook delivery, authenticated host receipt, and the complete
+M8.10 cross-runtime matrix remain open.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
