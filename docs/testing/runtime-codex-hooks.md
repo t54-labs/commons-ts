@@ -40,12 +40,17 @@ Before removing the npm package, run `commons runtime uninstall --target codex
 configuration.
 
 Commons writers are serialized by an exclusive marker lock and reject a
-destination digest change immediately before the atomic rename. A
+destination digest change immediately before the atomic rename. The lock keeps
+its descriptor open, records its process owner, process-start identity, and
+unique lock identity, preserves live pre-upgrade locks, detects a reused PID
+from the legacy timestamp when the host exposes process start time, reclaims
+locks whose owner has exited, and removes only the same filesystem object it
+acquired. A
 non-cooperating local editor can still race the final check-to-rename syscall
 window because POSIX does not expose a portable content-conditional rename.
 Run installation while hook configuration is otherwise quiescent and inspect
-the resulting diff. M8.9 and M10 own the wider concurrent-editor, stale-lock,
-and hostile local-filesystem matrix.
+the resulting diff. M10 owns simultaneous stale-lock reclaimer races and the
+wider hostile concurrent-editor and local-filesystem fault matrix.
 
 ## Native event mapping
 

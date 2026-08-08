@@ -159,11 +159,15 @@ paths remain external and the shared mapper denies them.
 
 Hook mutation rejects symlinked directory components, non-files, oversized
 files, exact-name collisions, and concurrent Commons writers. It uses a
-private exclusive lock held through its original file descriptor, digest
-verification, same-directory atomic rename, mode `0600` for every managed file,
-and marker-only removal. The current installer does not claim an atomic CAS
-against non-Commons writers between digest verification and replacement or
-deletion; cross-runtime manifest ownership, lock ABA, parent ownership, and
+private exclusive lock held through its original file descriptor, records a
+process owner, process-start identity, and unique lock identity, detects reused
+PIDs for current and legacy metadata when the host exposes process start time,
+recovers locks left by exited current- or pre-upgrade installers, verifies
+content digests, uses same-directory atomic rename and mode `0600` for every
+managed file, and performs marker-only removal.
+The current installer does not claim an atomic CAS against non-Commons writers
+between digest verification and replacement or deletion; cross-runtime
+manifest ownership, simultaneous stale-lock reclaim ABA, parent ownership, and
 hostile filesystem fault injection remain explicit M10.6 gates.
 
 ## Verification performed

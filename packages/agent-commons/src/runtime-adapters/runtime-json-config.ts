@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {CommonsError} from "../contracts/index.js";
+import {withRuntimeFileLock} from "./runtime-file-lock.js";
 
 export type RuntimeJsonObject = Record<string, unknown>;
 
@@ -189,37 +190,12 @@ export function withRuntimeJsonMutation<T>(
   mkdirSync(parent, {mode: 0o755, recursive: true});
   assertDirectoryTree(root, parent, policy);
   const lockPath = `${path}.commons.lock`;
-  let descriptor: number | null = null;
-  try {
-    descriptor = openSync(
-      lockPath,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-      0o600,
-    );
-    writeFileSync(
-      descriptor,
-      `${JSON.stringify({pid: process.pid, created_at: new Date().toISOString()})}\n`,
-    );
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = null;
-  } catch (error: unknown) {
-    if (descriptor !== null) closeSync(descriptor);
-    if (nodeErrorCode(error) === "EEXIST") {
-      throw new CommonsError(`${policy.label} is being changed by another process`, {
-        code: policy.busy_code,
-        details: {path},
-        remediation: "Wait for the other hook update to finish, then retry.",
-      });
-    }
-    throw error;
-  }
-  try {
-    return action();
-  } finally {
-    const lock = metadata(lockPath, policy);
-    if (lock?.isFile()) rmSync(lockPath, {force: true});
-  }
+  return withRuntimeFileLock(lockPath, {
+    label: policy.label,
+    busy_code: policy.busy_code,
+    busy_details: {path},
+    busy_remediation: "Wait for the other hook update to finish, then retry.",
+  }, action);
 }
 
 export function writeRuntimeJsonConfig(

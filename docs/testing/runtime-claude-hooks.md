@@ -122,11 +122,15 @@ outside the original cwd remain unchanged and are denied by the shared mapper.
 
 Settings mutation rejects oversized files, malformed JSON, symlinked
 destination directories, non-files, and concurrent Commons writers. It uses an
-exclusive marker lock, verifies a content digest immediately before atomic
-rename, creates new Claude settings with mode `0600`, and preserves the mode of
-an existing file. A non-cooperating editor can
+exclusive marker lock with process-owner, process-start, and unique lock
+identity, detects reused PIDs for current and legacy metadata when the host
+exposes process start time, reclaims a dead current- or pre-upgrade owner,
+removes only the filesystem object it acquired, verifies a content digest
+immediately before atomic rename, creates new Claude settings with mode `0600`,
+and preserves the mode of an existing file. A non-cooperating editor can
 still race the final digest-check-to-rename syscall window; the wider hostile
-filesystem and stale-lock matrix remains assigned to M8.9 and M10.
+filesystem and simultaneous stale-lock reclaimer matrix remains assigned to
+M10.
 
 ## Advisory session end boundary
 

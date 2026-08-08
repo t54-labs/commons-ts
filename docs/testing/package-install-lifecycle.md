@@ -97,5 +97,8 @@ Commons-owned paths after stopping Agent sessions:
 ```
 
 Project-scoped copies under `.agents`, `.claude`, or `.cline` are repository
-configuration and must be removed by that repository's owner. Cross-version
-and cross-runtime uninstall matrices remain part of M8.9.
+configuration and must be removed by that repository's owner. Automated M8.9
+coverage proves independent user/project removal for Codex, Claude Code, and
+Cline, duplicate-scope diagnosis, and recovery of locks left by current or
+pre-upgrade installers. Real host trust and authenticated execution remain
+separate runtime gates.

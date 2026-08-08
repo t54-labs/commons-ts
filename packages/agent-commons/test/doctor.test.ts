@@ -365,6 +365,41 @@ describe("Commons doctor", () => {
     );
   });
 
+  it("reports duplicate user and project runtime configuration for every supported host", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const userHome = join(root, "user-home");
+    const claudeConfig = join(root, "claude-config");
+    const clineConfig = join(root, "cline-config");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {
+        COMMONS_HOME: join(root, "commons-home"),
+        HOME: userHome,
+        CLAUDE_CONFIG_DIR: claudeConfig,
+        CLINE_DIR: clineConfig,
+        PATH: "",
+      },
+      workspace,
+    );
+
+    for (const target of ["codex", "claude-code", "cline"] as const) {
+      expect((await invoke(
+        "runtime", "install", "--target", target, "--scope", "user", "--json",
+      )).exitCode).toBe(0);
+      expect((await invoke(
+        "runtime", "install", "--target", target, "--scope", "project", "--json",
+      )).exitCode).toBe(0);
+    }
+
+    const report = parseReport((await invoke("doctor", "--json")).stdout);
+    expect(report.warnings).toEqual(expect.arrayContaining([
+      "Commons Codex runtime hooks are installed at both user and project scope",
+      "Commons Claude Code runtime hooks are installed at both user and project scope",
+      "Commons Cline runtime hooks are installed at both user and project scope",
+    ]));
+  });
+
   it("validates scope before --fix writes or migrates state", async () => {
     const root = makeTemporaryDirectory();
     const home = join(root, "commons-home");

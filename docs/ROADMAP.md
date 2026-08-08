@@ -1146,6 +1146,18 @@ targets settle atomically under one SQLite lock deadline. Real Relay/SQLite
 production CLI tests cover Codex, Claude Code, and Cline. Authenticated model
 receipt by each real host and the complete M8.10 cross-runtime matrix remain
 open.
+M8.9 now has a shared runtime-configuration lock used by Codex, Claude Code,
+and Cline installers. It preserves live locks written by both the previous and
+current metadata formats, records process-start identity to reject PID reuse,
+uses the legacy creation timestamp when upgrading old locks, recovers an exited
+installer, keeps the acquired file descriptor through mutation, and removes
+only the same lock identity. One
+cross-runtime test matrix proves crash recovery, user/project trust metadata,
+independent scope removal, and Doctor warnings for duplicate user/project
+configuration. The exact npm tarball separately proves upgrade, unrelated
+configuration preservation, marker-only uninstall, Skill refresh, and Python
+0.4 PATH coexistence. Native Codex trust/re-trust and authenticated host
+execution remain open and are not inferred from configuration files.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1172,7 +1184,9 @@ open.
   targets and native next-turn hook delivery are complete; authenticated model
   receipt remains.
 - **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
-  duplicates, uninstall, and coexistence with user hooks/plugins.
+  duplicates, uninstall, and coexistence with user hooks/plugins. In progress:
+  the automated configuration, crash recovery, upgrade, duplicate, coexistence,
+  and uninstall matrix is complete; native trust/re-trust remains open.
 - **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including
   disconnect, restart, stale cursor, sleep/wake, crash, conflicting lease,
   renewal, fenced release, and direct problem-solving handoff.

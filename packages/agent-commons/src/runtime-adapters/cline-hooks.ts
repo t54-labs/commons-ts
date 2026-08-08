@@ -20,6 +20,7 @@ import {
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import type {ClineHookEventName} from "./cline-adapter.js";
+import {withRuntimeFileLock} from "./runtime-file-lock.js";
 
 export const CLINE_RUNTIME_HOOK_MARKER = "commons-runtime-cline-v1";
 
@@ -333,47 +334,13 @@ function withMutation<T>(input: ClineRuntimeHookLocation, action: () => T): T {
   mkdirSync(directory, {mode: 0o755, recursive: true});
   assertDirectoryTree(root, directory);
   const lockPath = join(directory, ".commons-runtime-cline.lock");
-  let descriptor: number | null = null;
-  try {
-    try {
-      descriptor = openSync(
-        lockPath,
-        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-        0o600,
-      );
-    } catch (error: unknown) {
-      if (nodeErrorCode(error) === "EEXIST") {
-        throw new CommonsError("Cline hooks are being changed by another Commons process", {
-          code: "cline_hooks_busy",
-          details: {path: directory},
-          remediation: "Wait for the other hook update to finish, then retry.",
-        });
-      }
-      throw error;
-    }
-    writeFileSync(
-      descriptor,
-      `${JSON.stringify({pid: process.pid, created_at: new Date().toISOString()})}\n`,
-    );
-    fsyncSync(descriptor);
-    return action();
-  } finally {
-    if (descriptor !== null) {
-      try {
-        const lockIdentity = fstatSync(descriptor);
-        const current = metadata(lockPath);
-        if (
-          current?.isFile()
-          && current.dev === lockIdentity.dev
-          && current.ino === lockIdentity.ino
-        ) {
-          unlinkSync(lockPath);
-        }
-      } finally {
-        closeSync(descriptor);
-      }
-    }
-  }
+  return withRuntimeFileLock(lockPath, {
+    label: "Cline hooks",
+    busy_message: "Cline hooks are being changed by another Commons process",
+    busy_code: "cline_hooks_busy",
+    busy_details: {path: directory},
+    busy_remediation: "Wait for the other hook update to finish, then retry.",
+  }, action);
 }
 
 function writeHook(root: string, path: string, content: string, expectedDigest: string): void {
