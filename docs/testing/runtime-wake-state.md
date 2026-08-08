@@ -88,6 +88,44 @@ launch the model runtime, so the model cannot write a session during the
 spawn-to-attach window. Session lock TTLs are at least 30 seconds. Release
 requires the exact lock ID and fencing epoch.
 
+## Supervised model process
+
+An opt-in `session_resume` or `new_run` delivery never launches the model CLI
+directly from the subscription callback. The runner first claims the durable
+notification IDs and, for resume, acquires the fenced session lock. It then
+starts a private Node wrapper in its own process group. The wrapper remains
+inert until its exact process-start identity has been attached to both the
+claim and session lock. Only then does it receive the validated invocation over
+IPC and start the model CLI with `shell: false`.
+
+The wrapper owns model stdin and output. The neutral wake prompt is sent on
+stdin, never argv, and contains no Relay message body. Runtime output remains
+in memory and must contain the runtime's documented successful terminal event:
+Codex `turn.completed`, Claude Code's non-error `result/success`, or Cline's
+`agent_event/done`. Failure terminals and arbitrary valid JSON are rejected.
+Output is reduced to exit, byte-count, truncation, and validity metadata.
+Output above the fixed bound terminates the whole process group and is never
+persisted.
+
+While the model runs, the parent renews the claim and session lock. A failed
+renewal, target generation change, disable, caller abort, timeout, IPC loss, or
+parent exit terminates the process group. Normal and forced termination are
+waited to process exit before the claim is retried, cleared, or completed and
+before the session lock is released. If group exit cannot be confirmed within
+the final hard timeout, the claim stays claimed and a child-fenced session lock
+is deliberately retained; another runner cannot create a concurrent writer.
+
+The wrapper never serializes Relay credentials or message payloads into IPC or
+durable state. It starts with an explicit environment allowlist containing
+basic OS paths, runtime config/auth, proxy/CA, and Commons config/auth values.
+Unrelated cloud or database credentials are not inherited. Node preload,
+dynamic-linker injection, and language preload variables are always rejected,
+including when an embedding caller requests an additional credential key.
+Custom provider or remote-token environment names require an explicit safe-key
+allowlist entry from the embedding supervisor. The wrapper also starts with an
+empty Node `execArgv`, so a daemon launched with `--require`, `--import`, or a
+custom loader cannot execute that preload before claim attachment.
+
 ## Evidence
 
 `runtime-wake-store.test.ts` uses real SQLite connections and covers:
@@ -102,6 +140,11 @@ requires the exact lock ID and fencing epoch.
   reuse; and
 - schema inspection proving that notification rows have no message-body field.
 
-This suite proves durable state transitions. Runtime process parsing,
-termination, subscriber integration, real authenticated model receipt, and
-sleep/wake E2E are separate M8.8-M8.10 gates.
+`runtime-wake-runner.test.ts` additionally proves inert attach-before-start,
+coalesced success, next-turn deferral, fenced resume cleanup, structured-output
+validation, environment isolation, output-limit termination, target-disable
+cancellation, and kill-failure lock retention against real child processes.
+
+These suites prove durable state transitions plus the local supervised process
+boundary. Subscriber integration, real authenticated model receipt, and
+sleep/wake E2E remain separate M8.8-M8.10 gates.

@@ -112,6 +112,21 @@ export type {
   RuntimeWakeMode,
   RuntimeWakeRuntime,
 } from "./wake.js";
+export {createRuntimeWakeEnvironment, deliverPendingRuntimeWake} from "./wake-runner.js";
+export type {
+  DeliverPendingRuntimeWakeOptions,
+  RuntimeWakeDeliveryOutcome,
+  RuntimeWakeDeliveryResult,
+} from "./wake-runner.js";
+export {
+  DEFAULT_RUNTIME_WAKE_OUTPUT_LIMIT_BYTES,
+  DEFAULT_RUNTIME_WAKE_TERMINATION_GRACE_MS,
+  runtimeWakeOutputIsValid,
+} from "./wake-worker-protocol.js";
+export type {
+  RuntimeWakeWorkerResult,
+  RuntimeWakeWorkerResultReason,
+} from "./wake-worker-protocol.js";
 export {
   openRuntimeHookStateStore,
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,

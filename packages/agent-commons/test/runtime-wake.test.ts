@@ -2,6 +2,7 @@ import {describe, expect, it} from "vitest";
 import {
   createRuntimeWakeInvocation,
   RUNTIME_WAKE_CAPABILITIES,
+  runtimeWakeOutputIsValid,
   type RuntimeWakeRuntime,
 } from "../src/runtime-adapters/index.js";
 
@@ -90,6 +91,35 @@ describe("runtime wake contract", () => {
         "false",
         "Commons coordination update",
       ]));
+  });
+
+  it("validates only the documented structured output shape for each runtime", () => {
+    expect(runtimeWakeOutputIsValid("codex", '{"type":"thread.started"}\n{"type":"turn.completed"}\n'))
+      .toBe(true);
+    expect(runtimeWakeOutputIsValid(
+      "cline",
+      '{"type":"agent_event","event":{"type":"done","text":"complete"}}\n',
+    ))
+      .toBe(true);
+    expect(runtimeWakeOutputIsValid(
+      "claude-code",
+      '{"type":"result","subtype":"success","is_error":false}',
+    ))
+      .toBe(true);
+    expect(runtimeWakeOutputIsValid("claude-code", '{"ok":true}\n{"extra":true}'))
+      .toBe(false);
+    expect(runtimeWakeOutputIsValid(
+      "claude-code",
+      '{"type":"result","subtype":"error_max_turns","is_error":true}',
+    )).toBe(false);
+    expect(runtimeWakeOutputIsValid("codex", '{"type":"turn.failed"}\n')).toBe(false);
+    expect(runtimeWakeOutputIsValid(
+      "cline",
+      '{"type":"agent_event","event":{"type":"error"}}\n',
+    )).toBe(false);
+    expect(runtimeWakeOutputIsValid("codex", "{}\n")).toBe(false);
+    expect(runtimeWakeOutputIsValid("codex", "human-readable output")).toBe(false);
+    expect(runtimeWakeOutputIsValid("cline", "")).toBe(false);
   });
 
   it("rejects Cline headless session resume instead of claiming --id is automatable", () => {
