@@ -77,6 +77,38 @@ Successful native context includes the stable Agent ID. The bundled Skill
 adopts it and skips manual registration, preventing duplicate Agents for one
 Codex session.
 
+## Claude Code lifecycle hooks
+
+Enable the separate Claude Code adapter explicitly at one scope only:
+
+```bash
+commons runtime install --target claude-code --scope user --json
+commons runtime status --target claude-code --scope user --json
+commons doctor --json
+```
+
+User scope follows `CLAUDE_CONFIG_DIR` and otherwise writes
+`~/.claude/settings.json`. Project scope writes the workstation-local
+`.claude/settings.local.json` file so absolute Node/npm handler paths are not
+committed. The installer uses Claude Code exec-form hooks, preserves unrelated
+settings, removes only the Commons marker, and reports `disableAllHooks` as
+`configured_disabled` instead of claiming execution.
+
+The adapter covers current startup, resume, prompt, pre/post-tool, compaction,
+subagent start/stop, stop, and failure events. Every native subagent receives a
+separate Commons Agent and fenced ownership; `SubagentStop` cleans up only that
+identity. The adapter never emits `allow`, never persists prompt or tool result
+content, and reruns desired-state checks for repeated resume and cached neutral
+pre-tool delivery. The installer omits advisory top-level `SessionEnd`; `Stop`
+and `StopFailure` mark the main Agent idle while TTL or explicit Skill-owned
+cleanup preserves its leases.
+
+Review `/hooks` in Claude Code after installation. Before uninstalling the npm
+package, run `commons runtime uninstall --target claude-code --scope user`.
+See the [Claude Code hook test boundary](../../docs/testing/runtime-claude-hooks.md)
+for current `2.1.221` evidence and the remaining authenticated host-tool,
+passive-wake, and cross-runtime gates.
+
 ## Built-in verification
 
 Run deterministic local coordination scenarios or prepare a two-runtime Skill

@@ -39,6 +39,36 @@ export type {
   CodexRuntimeHookUninstallResult,
 } from "./codex-hooks.js";
 export {
+  CLAUDE_HOOK_EVENT_NAMES,
+  renderClaudeHookFailure,
+  renderClaudeHookOutput,
+  translateClaudeHookInput,
+} from "./claude-adapter.js";
+export type {
+  ClaudeHookEventName,
+  ClaudeHookTranslation,
+  TranslateClaudeHookOptions,
+} from "./claude-adapter.js";
+export {
+  CLAUDE_RUNTIME_HOOK_EVENTS,
+  CLAUDE_RUNTIME_HOOK_MARKER,
+  createClaudeRuntimeHookCommand,
+  inspectClaudeRuntimeHookDisablement,
+  inspectClaudeRuntimeHooks,
+  installClaudeRuntimeHooks,
+  mergeClaudeRuntimeHooks,
+  uninstallClaudeRuntimeHooks,
+} from "./claude-hooks.js";
+export type {
+  ClaudeRuntimeHookCommand,
+  ClaudeRuntimeHookDisablement,
+  ClaudeRuntimeHookInspection,
+  ClaudeRuntimeHookInstallResult,
+  ClaudeRuntimeHookLocation,
+  ClaudeRuntimeHookScope,
+  ClaudeRuntimeHookUninstallResult,
+} from "./claude-hooks.js";
+export {
   openRuntimeHookStateStore,
   RUNTIME_HOOK_STATE_SCHEMA_VERSION,
 } from "./state-store.js";

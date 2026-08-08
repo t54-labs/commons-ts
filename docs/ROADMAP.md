@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex adapter are complete; Claude Code, Cline, passive wake, and cross-runtime gates remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, shared lifecycle cleanup, and native Codex and Claude Code adapters are complete; Cline, passive wake, and cross-runtime gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1075,6 +1075,26 @@ process tests cover installation, trust-required configuration, startup,
 prompt, guarded mutation, stop, repeated resume, fencing revalidation, and
 marker-scoped uninstall. Older Codex builds and automatic shutdown are not
 covered by the current capability claim.
+M8.6 now installs current Claude Code command hooks at user or project-local
+scope with exec-form argument delivery, `CLAUDE_CONFIG_DIR` support, structural
+settings merge, explicit `disableAllHooks` diagnosis, and marker-only removal.
+Every installed handler binds its expected native event outside stdin, so
+malformed or relabelled protected tool input remains fail-closed.
+It maps startup, resume, prompt, tool, compaction, subagent start/stop, stop, and
+failure events into the shared protocol. Native subagents derive isolated
+Commons identities from the parent session and `agent_id`; parallel subagents
+therefore conflict instead of sharing one exclusive holder, and subagent stop
+releases only exact fenced ownership. It strips prompt/transcript/model/tool-
+result content and never emits native `allow`. Project configuration uses uncommitted
+`.claude/settings.local.json`; advisory `SessionEnd` is parsed but deliberately
+not installed because it lacks a causal delivery ID. Recorded payload,
+production-CLI, exact-tarball, and native Claude Code `2.1.221` tests cover the
+current boundary. The local Claude CLI was not authenticated, so native host
+startup, prompt, resume, and fork were observed; resume kept one stable Agent
+while fork created a new native session and Agent. The
+real model-generated tool event remains an explicit M8.10 gate. The exact
+installed npm handler independently exercises fenced pre-tool coordination and
+fail-closed native denial.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1091,6 +1111,7 @@ covered by the current capability claim.
   Complete.
 - **M8.6:** Add Claude Code Skill and opt-in hook/plugin integration without
   overwriting unrelated settings; exercise startup/resume and pre-tool denial.
+  Complete.
 - **M8.7:** Add Cline Skill, unique always-on rule, diagnostics, and plugin or
   hook adapter; close the asynchronous startup race with idempotent pre-tool
   preflight.

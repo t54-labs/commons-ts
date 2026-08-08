@@ -182,5 +182,11 @@ describe("frozen Python CLI command manifest", () => {
       const destinations = row.arguments.map((argument) => argument.dest);
       expect(new Set(destinations).size, row.path.join(" ")).toBe(destinations.length);
     }
+    for (const row of typeScriptCommandManifest.rows.filter(
+      (candidate) => candidate.path[0] === "runtime",
+    )) {
+      expect(row.arguments.find((argument) => argument.dest === "target")?.choices)
+        .toEqual(["codex", "claude-code"]);
+    }
   });
 });

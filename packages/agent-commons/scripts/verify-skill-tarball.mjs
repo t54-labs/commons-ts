@@ -123,6 +123,22 @@ function fileTreeSnapshot(root) {
   return snapshot;
 }
 
+function fileTreeContains(root, value) {
+  if (!existsSync(root)) return false;
+  const needle = Buffer.from(value);
+  let found = false;
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, {withFileTypes: true})) {
+      if (found) return;
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.isFile() && readFileSync(path).includes(needle)) found = true;
+    }
+  };
+  visit(root);
+  return found;
+}
+
 function runCommonsWithStatus(executable, args, environment, cwd, expectedStatus) {
   const result = spawnSync(executable, args, {
     cwd,
@@ -166,6 +182,27 @@ function runInstalledHook(command, input, environment, cwd) {
     result.status,
     0,
     `native Codex hook failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+  );
+  assert.equal(result.stderr, "");
+  return JSON.parse(result.stdout);
+}
+
+function runInstalledExecHook(handler, input, environment, cwd) {
+  const result = spawnSync(handler.command, handler.args, {
+    cwd,
+    encoding: "utf8",
+    env: environment,
+    input: JSON.stringify(input),
+    killSignal: "SIGKILL",
+    maxBuffer: 16 * 1024 * 1024,
+    shell: false,
+    timeout: 30_000,
+  });
+  if (result.error) throw result.error;
+  assert.equal(
+    result.status,
+    0,
+    `native Claude Code hook failed\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
   );
   assert.equal(result.stderr, "");
   return JSON.parse(result.stdout);
@@ -390,6 +427,7 @@ print(digest.hexdigest())`,
   environment.HOME = userHome;
   environment.USERPROFILE = userHome;
   environment.COMMONS_HOME = commonsHome;
+  environment.CLAUDE_CONFIG_DIR = join(temporaryRoot, "claude config & hooks");
   environment.PATH = minimalPath(binDirectory);
 
   const rowByPath = new Map(
@@ -574,6 +612,57 @@ print(digest.hexdigest())`,
   );
   assert.equal(existsSync(commonsHome), false);
 
+  const installedClaudeHooks = runCommons(
+    executable,
+    ["runtime", "install", "--target", "claude-code", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(installedClaudeHooks.configured, true);
+  assert.equal(installedClaudeHooks.disabled, false);
+  assert.equal(installedClaudeHooks.up_to_date, true);
+  assert.equal(installedClaudeHooks.owned_handler_count, 11);
+  assert.equal(
+    installedClaudeHooks.path,
+    join(environment.CLAUDE_CONFIG_DIR, "settings.json"),
+  );
+  const installedClaudePayload = JSON.parse(readFileSync(installedClaudeHooks.path, "utf8"));
+  assert.ok(JSON.stringify(installedClaudePayload).includes(installedPackage));
+  assert.equal(
+    JSON.stringify(installedClaudePayload.hooks.SessionEnd ?? null)
+      .includes("commons-runtime-claude-v1"),
+    false,
+  );
+  const installedClaudeHook = (event) => {
+    const handlers = installedClaudePayload.hooks[event]
+      .flatMap((group) => group.hooks)
+      .filter((handler) =>
+        Array.isArray(handler.args) && handler.args.includes("commons-runtime-claude-v1"),
+      );
+    assert.equal(handlers.length, 1, `missing packaged Claude Code ${event} handler`);
+    return handlers[0];
+  };
+  assert.deepEqual(
+    runCommons(
+      executable,
+      ["runtime", "status", "--target", "claude-code", "--scope", "user", "--json"],
+      environment,
+      workspace,
+    ),
+    {
+      configured: true,
+      disabled: false,
+      missing_events: [],
+      owned_handler_count: 11,
+      path: installedClaudeHooks.path,
+      scope: "user",
+      settings_scope: "user",
+      target: "claude-code",
+      up_to_date: true,
+    },
+  );
+  assert.equal(existsSync(commonsHome), false);
+
   const packagedSkill = join(installedPackage, "skill", "SKILL.md");
   const packagedRule = join(installedPackage, "skill", "cline-rule.md");
   const packagedSkillHash = sha256(packagedSkill);
@@ -597,6 +686,9 @@ print(digest.hexdigest())`,
   assert.equal(doctor.skills.cline_rule.user_up_to_date, true);
   assert.equal(doctor.runtime_adapters.codex.configured, true);
   assert.equal(doctor.runtime_adapters.codex.up_to_date, true);
+  assert.equal(doctor.runtime_adapters.claude.configured, true);
+  assert.equal(doctor.runtime_adapters.claude.execution_status, "configured_unverified");
+  assert.equal(doctor.runtime_adapters.claude.up_to_date, true);
   assert.equal(existsSync(commonsHome), false);
 
   assert.equal(
@@ -657,6 +749,140 @@ print(digest.hexdigest())`,
     runCommons(executable, ["agent", "list", "--json"], testEnvironment, workspace)
       .some((agent) => agent.status === "idle" && agent.runtime === "codex"),
   );
+  const packagedClaudeSession = "package_claude_session";
+  const packagedClaudeStartup = runInstalledExecHook(installedClaudeHook("SessionStart"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "SessionStart",
+    source: "startup",
+    model: "private-model",
+  }, testEnvironment, workspace);
+  assert.ok(
+    packagedClaudeStartup.hookSpecificOutput.additionalContext
+      .includes("Commons preflight complete"),
+  );
+  for (const agentId of ["package-worker-alpha", "package-worker-beta"]) {
+    const started = runInstalledExecHook(installedClaudeHook("SubagentStart"), {
+      session_id: packagedClaudeSession,
+      transcript_path: "/private/claude-transcript.jsonl",
+      cwd: workspace,
+      hook_event_name: "SubagentStart",
+      agent_id: agentId,
+      agent_type: "general-purpose",
+    }, testEnvironment, workspace);
+    assert.ok(started.hookSpecificOutput.additionalContext.includes("Commons preflight complete"));
+  }
+  const packagedSubagentPath = join(workspace, "package-claude-subagent.ts");
+  const packagedSubagentCall = (agentId, toolUseId) => ({
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "PreToolUse",
+    prompt_id: "package_claude_subagent_prompt",
+    agent_id: agentId,
+    agent_type: "general-purpose",
+    tool_name: "Write",
+    tool_use_id: toolUseId,
+    tool_input: {file_path: packagedSubagentPath, content: "PACKAGE_CLAUDE_PRIVATE_MARKER"},
+  });
+  const packagedSubagentAlpha = runInstalledExecHook(
+    installedClaudeHook("PreToolUse"),
+    packagedSubagentCall("package-worker-alpha", "package_subagent_alpha"),
+    testEnvironment,
+    workspace,
+  );
+  assert.ok(packagedSubagentAlpha.hookSpecificOutput.additionalContext.includes("epoch 1"));
+  const packagedSubagentBetaDenied = runInstalledExecHook(
+    installedClaudeHook("PreToolUse"),
+    packagedSubagentCall("package-worker-beta", "package_subagent_beta_denied"),
+    testEnvironment,
+    workspace,
+  );
+  assert.equal(packagedSubagentBetaDenied.hookSpecificOutput.permissionDecision, "deny");
+  assert.ok(
+    packagedSubagentBetaDenied.hookSpecificOutput.permissionDecisionReason
+      .includes("currently holds a conflicting lease"),
+  );
+  assert.deepEqual(runInstalledExecHook(installedClaudeHook("SubagentStop"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "SubagentStop",
+    agent_id: "package-worker-alpha",
+    agent_type: "general-purpose",
+    agent_transcript_path: "/private/subagents/package-worker-alpha.jsonl",
+    last_assistant_message: "PACKAGE_CLAUDE_PRIVATE_MARKER",
+    stop_hook_active: false,
+  }, testEnvironment, workspace), {});
+  const packagedSubagentBetaGranted = runInstalledExecHook(
+    installedClaudeHook("PreToolUse"),
+    packagedSubagentCall("package-worker-beta", "package_subagent_beta_granted"),
+    testEnvironment,
+    workspace,
+  );
+  assert.ok(packagedSubagentBetaGranted.hookSpecificOutput.additionalContext.includes("epoch 2"));
+  assert.deepEqual(runInstalledExecHook(installedClaudeHook("SubagentStop"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "SubagentStop",
+    agent_id: "package-worker-beta",
+    agent_type: "general-purpose",
+    agent_transcript_path: "/private/subagents/package-worker-beta.jsonl",
+    last_assistant_message: "PACKAGE_CLAUDE_PRIVATE_MARKER",
+    stop_hook_active: false,
+  }, testEnvironment, workspace), {});
+  const packagedClaudeBefore = runInstalledExecHook(installedClaudeHook("PreToolUse"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "PreToolUse",
+    prompt_id: "package_claude_prompt",
+    tool_name: "Write",
+    tool_use_id: "package_claude_tool",
+    tool_input: {
+      file_path: join(workspace, "package-claude.ts"),
+      content: "PACKAGE_CLAUDE_PRIVATE_MARKER",
+    },
+  }, testEnvironment, workspace);
+  assert.ok(packagedClaudeBefore.hookSpecificOutput.additionalContext.includes("epoch 1"));
+  const packagedClaudeDenied = runInstalledExecHook(installedClaudeHook("PreToolUse"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "PreToolUse",
+    tool_name: "Write",
+  }, testEnvironment, workspace);
+  assert.equal(packagedClaudeDenied.hookSpecificOutput.permissionDecision, "deny");
+  assert.ok(
+    packagedClaudeDenied.hookSpecificOutput.permissionDecisionReason
+      .includes("runtime_hook_invalid"),
+  );
+  assert.deepEqual(runInstalledExecHook(installedClaudeHook("PostToolUse"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "PostToolUse",
+    prompt_id: "package_claude_prompt",
+    tool_name: "Write",
+    tool_use_id: "package_claude_tool",
+    tool_input: {file_path: join(workspace, "package-claude.ts")},
+    tool_response: {content: "PACKAGE_CLAUDE_PRIVATE_MARKER"},
+  }, testEnvironment, workspace), {});
+  assert.deepEqual(runInstalledExecHook(installedClaudeHook("Stop"), {
+    session_id: packagedClaudeSession,
+    transcript_path: "/private/claude-transcript.jsonl",
+    cwd: workspace,
+    hook_event_name: "Stop",
+    prompt_id: "package_claude_prompt",
+    last_assistant_message: "PACKAGE_CLAUDE_PRIVATE_MARKER",
+  }, testEnvironment, workspace), {});
+  assert.ok(
+    runCommons(executable, ["agent", "list", "--json"], testEnvironment, workspace)
+      .some((agent) => agent.status === "idle" && agent.runtime === "claude-code"),
+  );
+  assert.equal(fileTreeContains(commonsHome, "PACKAGE_CLAUDE_PRIVATE_MARKER"), false);
   const e2e = runCommons(
     executable,
     [
@@ -1108,6 +1334,18 @@ process.exitCode = 97;
   assert.equal(uninstalledHooks.removed_handler_count, 7);
   assert.equal(uninstalledHooks.configured, false);
   assert.equal(readFileSync(installedHooks.path, "utf8").includes("commons-runtime-codex-v1"), false);
+  const uninstalledClaudeHooks = runCommons(
+    executable,
+    ["runtime", "uninstall", "--target", "claude-code", "--scope", "user", "--json"],
+    environment,
+    workspace,
+  );
+  assert.equal(uninstalledClaudeHooks.removed_handler_count, 11);
+  assert.equal(uninstalledClaudeHooks.configured, false);
+  assert.equal(
+    readFileSync(installedClaudeHooks.path, "utf8").includes("commons-runtime-claude-v1"),
+    false,
+  );
   const commonsStateBeforeUninstall = fileTreeSnapshot(commonsHome);
   const userSkillsBeforeUninstall = fileTreeSnapshot(userHome);
   runNpm(
@@ -1147,6 +1385,8 @@ process.exitCode = 97;
       skills_refreshed: true,
       codex_hooks_exercised: true,
       codex_hooks_uninstalled: true,
+      claude_hooks_exercised: true,
+      claude_hooks_uninstalled: true,
       virtualenv_isolated: true,
       uninstall_preserved_user_state: true,
     })}\n`,

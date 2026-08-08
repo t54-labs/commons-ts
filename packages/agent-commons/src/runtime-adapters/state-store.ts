@@ -838,7 +838,7 @@ export function openRuntimeHookStateStore(
           const requiresFreshDecision = (
             (
               envelope.event === "session_resume"
-              && envelope.runtime === "codex"
+              && (envelope.runtime === "codex" || envelope.runtime === "claude-code")
             )
             || (
               envelope.event === "session_start"

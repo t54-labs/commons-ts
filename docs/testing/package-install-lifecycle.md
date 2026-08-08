@@ -23,9 +23,11 @@ The isolated test proves:
   prefix comes first;
 - byte-identical refresh of the Codex, Claude Code, and Cline Skills plus the
   Cline bootstrap rule, while preserving unrelated user files;
-- installation and status inspection of the packaged Codex lifecycle hook,
-  execution of its exact generated shell command for startup and idle, and
-  marker-scoped hook removal before package uninstall;
+- installation and status inspection of the packaged Codex and Claude Code
+  lifecycle hooks, execution of the exact generated Codex shell command and
+  Claude Code exec-form command for startup, isolated parallel subagent
+  contention and cleanup, fenced pre-tool, denial, and idle, plus marker-scoped
+  removal before package uninstall;
 - execution with an active Python virtual environment and poisoned
   `PYTHONPATH` without invoking or importing Python; and
 - npm uninstall removes package executables while preserving `COMMONS_HOME`
@@ -48,9 +50,10 @@ During the mixed-version window, use this order for an opt-in workstation:
    any legacy Python path remains visible as a duplicate.
 5. Run `commons install-skill --target all --scope user` so every runtime gets
    the Skill bundled with that exact package.
-6. Optionally enable the current Codex lifecycle adapter at one scope with
-   `commons runtime install --target codex --scope user`; inspect it with
-   `commons runtime status --target codex --scope user` and `commons doctor`.
+6. Optionally enable each current lifecycle adapter at one scope. Use
+   `commons runtime install --target codex --scope user` for Codex and
+   `commons runtime install --target claude-code --scope user` for Claude Code;
+   inspect each with `runtime status` and `commons doctor`.
 7. Restart existing Codex, Claude Code, and Cline sessions. Skill files are
    loaded by the host runtime, not hot-swapped into an existing context.
 8. Run the local and Relay smoke gates before enrolling additional workspaces.
@@ -71,14 +74,16 @@ Remove the npm runtime with:
 
 ```bash
 commons runtime uninstall --target codex --scope user
+commons runtime uninstall --target claude-code --scope user
 npm uninstall --global agent-commons
 ```
 
 This intentionally does not delete `~/.commons`, Relay configuration, SQLite
 state, message history, or Agent Skill files. Destructive data removal is never
-part of package uninstall. Run the marker-scoped runtime uninstall first so
-Codex does not retain a command that points to a removed npm package. Project
-hooks require the corresponding `--scope project --project-dir <path>` command.
+part of package uninstall. Run both marker-scoped runtime uninstalls first so
+Codex or Claude Code does not retain a command that points to a removed npm
+package. Project hooks require the corresponding `--scope project
+--project-dir <path>` command.
 If the user also wants to remove the copied Skills, remove only the
 Commons-owned paths after stopping Agent sessions:
 

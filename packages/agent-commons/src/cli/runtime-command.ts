@@ -1,7 +1,7 @@
 import {spawnSync} from "node:child_process";
 import {createHash} from "node:crypto";
 import {homedir, hostname} from "node:os";
-import {basename, resolve} from "node:path";
+import {basename, join, resolve} from "node:path";
 import type {
   CommonsEnvironment,
   CommonsPaths,
@@ -12,7 +12,10 @@ import type {
 import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {
+  CLAUDE_HOOK_EVENT_NAMES,
+  CLAUDE_RUNTIME_HOOK_MARKER,
   CODEX_RUNTIME_HOOK_MARKER,
+  createClaudeRuntimeHookCommand,
   createCodexRuntimeHookCommands,
   createRuntimeLifecycleGateway,
   createRuntimeLifecycleService,
@@ -20,17 +23,25 @@ import {
   createRuntimePreflightService,
   createRuntimeSideEffectGateway,
   createRuntimeSideEffectGuard,
+  inspectClaudeRuntimeHooks,
   inspectCodexRuntimeHooks,
+  installClaudeRuntimeHooks,
   installCodexRuntimeHooks,
   openRuntimeHookStateStore,
+  renderClaudeHookFailure,
+  renderClaudeHookOutput,
   renderCodexHookFailure,
   renderCodexHookOutput,
+  translateClaudeHookInput,
   translateCodexHookInput,
+  uninstallClaudeRuntimeHooks,
   uninstallCodexRuntimeHooks,
 } from "../runtime-adapters/index.js";
 import type {
-  CodexRuntimeHookCommands,
+  ClaudeHookEventName,
   CodexRuntimeHookScope,
+  RuntimeHookEnvelope,
+  RuntimeHookResult,
   RuntimeResourceMappingContext,
   RuntimeSideEffectGuardInput,
 } from "../runtime-adapters/index.js";
@@ -57,7 +68,13 @@ interface CommandResult {
   exitCode: number;
 }
 
+type RuntimeHookTarget = "codex" | "claude-code";
+
 const maximumNativeInputBytes = 1_048_576;
+const failClosedInputCodes = new Set([
+  "runtime_hook_input_too_large",
+  "runtime_hook_invalid_json",
+]);
 
 function selectedCommand(argv: readonly string[]): {command: string; rest: readonly string[]} {
   const command = argv[0];
@@ -77,7 +94,13 @@ function configuredHome(environment: CommonsEnvironment): string {
   return resolve(environment["HOME"] ?? environment["USERPROFILE"] ?? homedir());
 }
 
-function hookCommands(dependencies: RuntimeCommandDependencies): CodexRuntimeHookCommands {
+function configuredClaudeDirectory(environment: CommonsEnvironment, home: string): string {
+  return resolve(environment["CLAUDE_CONFIG_DIR"] ?? join(home, ".claude"));
+}
+
+function hookEntrypoints(
+  dependencies: RuntimeCommandDependencies,
+): {node: string; entrypoint: string} {
   const node = dependencies.nodeExecutable ?? process.execPath;
   const entrypoint = dependencies.cliEntrypoint;
   if (!entrypoint) {
@@ -86,7 +109,7 @@ function hookCommands(dependencies: RuntimeCommandDependencies): CodexRuntimeHoo
       remediation: "Reinstall the agent-commons npm package before installing runtime hooks.",
     });
   }
-  return createCodexRuntimeHookCommands(node, entrypoint);
+  return {node, entrypoint};
 }
 
 function locationOptions(
@@ -94,28 +117,29 @@ function locationOptions(
   argv: readonly string[],
   dependencies: RuntimeCommandDependencies,
 ): {
+  target: RuntimeHookTarget;
   home: string;
   project: string;
   scope: CodexRuntimeHookScope;
-  commands: CodexRuntimeHookCommands;
 } {
   const usage =
-    `usage: commons runtime ${command} [--target {codex}] [--scope {user,project}] `
+    `usage: commons runtime ${command} [--target {codex,claude-code}] `
+    + "[--scope {user,project}] "
     + "[--project-dir PROJECT_DIR]";
   const options = parseOptions(
     argv,
     [
-      {name: "--target", choices: ["codex"]},
+      {name: "--target", choices: ["codex", "claude-code"]},
       {name: "--scope", choices: ["user", "project"]},
       {name: "--project-dir"},
     ],
     usage,
   );
   return {
+    target: (options["target"] ?? "codex") as RuntimeHookTarget,
     home: configuredHome(dependencies.environment),
     project: resolve(dependencies.cwd, options["project_dir"] ?? "."),
     scope: (options["scope"] ?? "user") as CodexRuntimeHookScope,
-    commands: hookCommands(dependencies),
   };
 }
 
@@ -134,7 +158,7 @@ async function readProcessStdin(): Promise<string> {
     }
     bytes += buffer.length;
     if (bytes > maximumNativeInputBytes) {
-      throw new CommonsError("Codex hook input exceeds the 1 MiB limit", {
+      throw new CommonsError("Runtime hook input exceeds the 1 MiB limit", {
         code: "runtime_hook_input_too_large",
         details: {event_hint: eventHint(Buffer.concat(hintChunks).toString("utf8"))},
       });
@@ -171,7 +195,7 @@ function sessionEndInputFailure(error: unknown): CommonsError {
 
 function parseNativeInput(content: string): unknown {
   if (Buffer.byteLength(content, "utf8") > maximumNativeInputBytes) {
-    throw new CommonsError("Codex hook input exceeds the 1 MiB limit", {
+    throw new CommonsError("Runtime hook input exceeds the 1 MiB limit", {
       code: "runtime_hook_input_too_large",
       details: {event_hint: eventHint(content)},
     });
@@ -179,8 +203,9 @@ function parseNativeInput(content: string): unknown {
   try {
     return JSON.parse(content);
   } catch (error: unknown) {
-    throw new CommonsError("Codex hook input is not valid JSON", {
+    throw new CommonsError("Runtime hook input is not valid JSON", {
       code: "runtime_hook_invalid_json",
+      details: {event_hint: eventHint(content)},
       cause: error,
     });
   }
@@ -215,65 +240,97 @@ function mappingContext(input: RuntimeSideEffectGuardInput): RuntimeResourceMapp
   };
 }
 
-async function executeCodexHook(dependencies: RuntimeCommandDependencies): Promise<CommandResult> {
-  let nativeInput: unknown = {};
+async function coordinateRuntimeHook(
+  dependencies: RuntimeCommandDependencies,
+  envelope: RuntimeHookEnvelope,
+): Promise<RuntimeHookResult> {
+  const state = openRuntimeHookStateStore({paths: dependencies.paths});
   try {
-    const content = await (dependencies.readStdin ?? readProcessStdin)();
-    nativeInput = parseNativeInput(content);
-    const translated = translateCodexHookInput(nativeInput);
-    if (translated.native_event === "SessionEnd") {
-      return {value: {}, exitCode: 0};
-    }
-    const state = openRuntimeHookStateStore({
-      paths: dependencies.paths,
-    });
-    try {
-      const preflight = createRuntimePreflightService({
+    const preflight = createRuntimePreflightService({
+      state,
+      identity: dependencies.identity,
+      scope: dependencies.scope,
+      gateway: createRuntimePreflightGateway({
+        environment: dependencies.environment,
+        remotes: dependencies.remotes,
+        version: dependencies.version,
+        local: () => dependencies.local(),
+      }),
+      sideEffects: createRuntimeSideEffectGuard({
         state,
-        identity: dependencies.identity,
-        scope: dependencies.scope,
-        gateway: createRuntimePreflightGateway({
+        gateway: createRuntimeSideEffectGateway({
           environment: dependencies.environment,
           remotes: dependencies.remotes,
           version: dependencies.version,
           local: () => dependencies.local(),
         }),
-        sideEffects: createRuntimeSideEffectGuard({
-          state,
-          gateway: createRuntimeSideEffectGateway({
-            environment: dependencies.environment,
-            remotes: dependencies.remotes,
-            version: dependencies.version,
-            local: () => dependencies.local(),
-          }),
-          mappingContext,
+        mappingContext,
+      }),
+      lifecycle: createRuntimeLifecycleService({
+        state,
+        gateway: createRuntimeLifecycleGateway({
+          environment: dependencies.environment,
+          remotes: dependencies.remotes,
+          version: dependencies.version,
+          local: () => dependencies.local(),
         }),
-        lifecycle: createRuntimeLifecycleService({
-          state,
-          gateway: createRuntimeLifecycleGateway({
-            environment: dependencies.environment,
-            remotes: dependencies.remotes,
-            version: dependencies.version,
-            local: () => dependencies.local(),
-          }),
-        }),
-      });
-      const result = await preflight.preflight(translated.envelope);
+      }),
+    });
+    return await preflight.preflight(envelope);
+  } finally {
+    state.close();
+  }
+}
+
+async function executeNativeHook(
+  dependencies: RuntimeCommandDependencies,
+  target: RuntimeHookTarget,
+  expectedEvent: ClaudeHookEventName | null,
+): Promise<CommandResult> {
+  let nativeInput: unknown = {};
+  try {
+    const content = await (dependencies.readStdin ?? readProcessStdin)();
+    nativeInput = parseNativeInput(content);
+    if (target === "codex") {
+      const translated = translateCodexHookInput(nativeInput);
+      if (translated.native_event === "SessionEnd") return {value: {}, exitCode: 0};
+      const result = await coordinateRuntimeHook(dependencies, translated.envelope);
       return {value: renderCodexHookOutput(translated.native_event, result), exitCode: 0};
-    } finally {
-      state.close();
     }
+    const translated = translateClaudeHookInput(nativeInput);
+    if (expectedEvent !== null && translated.native_event !== expectedEvent) {
+      throw new CommonsError(
+        `Claude Code hook event '${translated.native_event}' does not match '${expectedEvent}'`,
+        {
+          code: "runtime_hook_event_mismatch",
+          details: {expected_event: expectedEvent, observed_event: translated.native_event},
+        },
+      );
+    }
+    if (translated.native_event === "SessionEnd") return {value: {}, exitCode: 0};
+    const result = await coordinateRuntimeHook(dependencies, translated.envelope);
+    return {value: renderClaudeHookOutput(translated.native_event, result), exitCode: 0};
   } catch (error: unknown) {
-    if (nativeEventHint(nativeInput, error) === "SessionEnd") {
+    const hint = target === "claude-code" && expectedEvent !== null
+      ? expectedEvent
+      : nativeEventHint(nativeInput, error);
+    if (hint === "SessionEnd") {
       throw sessionEndInputFailure(error);
     }
     if (
-      error instanceof CommonsError
-      && error.details["event_hint"] === "PreToolUse"
+      hint === "PreToolUse"
+      || (error instanceof CommonsError && failClosedInputCodes.has(error.code))
     ) {
       nativeInput = {hook_event_name: "PreToolUse"};
+    } else if (target === "claude-code" && expectedEvent !== null) {
+      nativeInput = {hook_event_name: expectedEvent};
     }
-    return {value: renderCodexHookFailure(nativeInput, error), exitCode: 0};
+    return {
+      value: target === "codex"
+        ? renderCodexHookFailure(nativeInput, error)
+        : renderClaudeHookFailure(nativeInput, error),
+      exitCode: 0,
+    };
   }
 }
 
@@ -287,29 +344,65 @@ export async function executeRuntimeCommand(
   const {command, rest} = selectedCommand(argv);
   if (command === "hook") {
     const usage =
-      "usage: commons runtime hook [--target {codex}] --managed-by commons-runtime-codex-v1";
+      "usage: commons runtime hook [--target {codex,claude-code}] --managed-by MARKER "
+      + "[--expected-event EVENT]";
     const options = parseOptions(
       rest,
       [
-        {name: "--target", choices: ["codex"]},
+        {name: "--target", choices: ["codex", "claude-code"]},
         {name: "--managed-by", required: true},
+        {name: "--expected-event", choices: [...CLAUDE_HOOK_EVENT_NAMES]},
       ],
       usage,
     );
-    if (options["managed_by"] !== CODEX_RUNTIME_HOOK_MARKER) {
+    const target = (options["target"] ?? "codex") as RuntimeHookTarget;
+    const expectedMarker = target === "codex"
+      ? CODEX_RUNTIME_HOOK_MARKER
+      : CLAUDE_RUNTIME_HOOK_MARKER;
+    if (options["managed_by"] !== expectedMarker) {
       throw new CliUsageError(
         `argument --managed-by: invalid value: '${options["managed_by"] ?? ""}'`,
         usage,
       );
     }
-    return executeCodexHook(dependencies);
+    const expectedEvent = options["expected_event"] as ClaudeHookEventName | undefined;
+    if (target === "claude-code" && expectedEvent === undefined) {
+      throw new CliUsageError("the following arguments are required: --expected-event", usage);
+    }
+    if (target === "codex" && expectedEvent !== undefined) {
+      throw new CliUsageError("argument --expected-event: only valid for target 'claude-code'", usage);
+    }
+    return executeNativeHook(dependencies, target, expectedEvent ?? null);
   }
   const options = locationOptions(command as "install" | "status" | "uninstall", rest, dependencies);
-  const location = {...options, ...options.commands};
+  const entrypoints = hookEntrypoints(dependencies);
+  const action = command === "install" ? "install" : command === "uninstall" ? "uninstall" : "status";
+  if (options.target === "claude-code") {
+    const location = {
+      config: configuredClaudeDirectory(dependencies.environment, options.home),
+      project: options.project,
+      scope: options.scope,
+      ...createClaudeRuntimeHookCommand(entrypoints.node, entrypoints.entrypoint),
+    };
+    return {
+      value: action === "install"
+        ? installClaudeRuntimeHooks(location)
+        : action === "uninstall"
+          ? uninstallClaudeRuntimeHooks(location)
+          : inspectClaudeRuntimeHooks(location),
+      exitCode: 0,
+    };
+  }
+  const location = {
+    home: options.home,
+    project: options.project,
+    scope: options.scope,
+    ...createCodexRuntimeHookCommands(entrypoints.node, entrypoints.entrypoint),
+  };
   return {
-    value: command === "install"
+    value: action === "install"
       ? installCodexRuntimeHooks(location)
-      : command === "uninstall"
+      : action === "uninstall"
         ? uninstallCodexRuntimeHooks(location)
         : inspectCodexRuntimeHooks(location),
     exitCode: 0,

@@ -343,12 +343,18 @@ export function createRuntimePreflightService(
         let resumedAfterCleanup = false;
         if (envelope.event === "session_resume") {
           const lifecycleState = options.state.sessionLifecycleState(reservation);
-          if (envelope.runtime === "codex" && lifecycleState !== "active") {
-            throw new CommonsError("closed Codex session cannot be reactivated safely", {
-              code: "codex_session_requires_new_session",
+          if (
+            (envelope.runtime === "codex" || envelope.runtime === "claude-code")
+            && lifecycleState !== "active"
+          ) {
+            const runtimeLabel = envelope.runtime === "codex" ? "Codex" : "Claude Code";
+            throw new CommonsError(`closed ${runtimeLabel} session cannot be reactivated safely`, {
+              code: envelope.runtime === "codex"
+                ? "codex_session_requires_new_session"
+                : "claude_session_requires_new_session",
               details: {lifecycle_state: lifecycleState},
               remediation:
-                "Start a new Codex session because native resume events have no causal delivery id.",
+                `Start a new ${runtimeLabel} session because native resume events have no causal delivery id.`,
             });
           }
           if (lifecycleState === "cleaning") {

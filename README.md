@@ -57,10 +57,15 @@ The completed vertical slices currently include:
   binds one stable Agent identity to each session, performs fail-closed
   pre-tool fencing, refreshes repeated resume/compact events, keeps `Stop`
   non-destructive, and has been exercised through a real current Codex process.
+- an opt-in Claude Code lifecycle adapter that uses shell-free exec handlers,
+  respects `CLAUDE_CONFIG_DIR`, preserves unrelated settings, reports disabled
+  hooks honestly, reuses one Agent through native startup/resume, isolates every
+  native subagent as a separate fenced holder, and exercises coordination and
+  subagent conflict cleanup through the exact installed npm package.
 
-Claude Code and Cline lifecycle adapters, passive wake, Console completion,
-the remaining operational-hardening signals, and production cutover gates
-remain open.
+Cline lifecycle integration, passive wake, authenticated cross-runtime host
+tool scenarios, Console completion, the remaining hardening gates, and
+production cutover remain open.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
@@ -74,6 +79,7 @@ remain open.
 - [Runtime side-effect guard](docs/testing/runtime-side-effect-guard.md)
 - [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
 - [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)
+- [Claude Code lifecycle hook boundary](docs/testing/runtime-claude-hooks.md)
 
 ## Non-negotiable outcomes
 

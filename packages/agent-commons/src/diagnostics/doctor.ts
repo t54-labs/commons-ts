@@ -30,7 +30,10 @@ import {CommonsError} from "../contracts/index.js";
 import {redactSecrets} from "../core/index.js";
 import {inspectRuntimeAdapterHint} from "../runtime/index.js";
 import {
+  createClaudeRuntimeHookCommand,
   createCodexRuntimeHookCommands,
+  inspectClaudeRuntimeHookDisablement,
+  inspectClaudeRuntimeHooks,
   inspectCodexRuntimeHooks,
 } from "../runtime-adapters/index.js";
 import {
@@ -231,12 +234,13 @@ export interface DoctorRuntimeAdapterReport {
   runtime: string;
   status: "available" | "not_implemented";
   enforcement: "configured-lifecycle-hooks" | "skill-only";
-  execution_status: "configured_unverified" | "not_configured";
+  execution_status: "configured_disabled" | "configured_unverified" | "not_configured";
   trust_status: "required_unverified" | "not_applicable";
   hook_scope: "user" | "project" | null;
   hook_path: string | null;
   up_to_date: boolean;
   requires_trust: boolean;
+  disabled_by: string[];
 }
 
 export interface DoctorRuntimeAdaptersReport {
@@ -1498,6 +1502,7 @@ function runtimeAdapters(
       hook_path: null,
       up_to_date: false,
       requires_trust: false,
+      disabled_by: [],
     };
   };
   const home = resolve(
@@ -1506,6 +1511,10 @@ function runtimeAdapters(
   const entrypoint = options.currentExecutable
     ?? fileURLToPath(new URL("../cli/commons.js", import.meta.url));
   const commands = createCodexRuntimeHookCommands(
+    options.nodeExecutable ?? process.execPath,
+    entrypoint,
+  );
+  const claudeCommand = createClaudeRuntimeHookCommand(
     options.nodeExecutable ?? process.execPath,
     entrypoint,
   );
@@ -1556,9 +1565,71 @@ function runtimeAdapters(
     issues.warnings.push(`unable to inspect Codex runtime hooks: ${errorMessage(error)}`);
     codex = {...codex, status: "available"};
   }
+  let claude = adapter("claude-code");
+  try {
+    const config = resolve(environment["CLAUDE_CONFIG_DIR"] ?? join(home, ".claude"));
+    const user = inspectClaudeRuntimeHooks({
+      config,
+      project: options.workspace,
+      scope: "user",
+      ...claudeCommand,
+    });
+    const project = inspectClaudeRuntimeHooks({
+      config,
+      project: options.workspace,
+      scope: "project",
+      ...claudeCommand,
+    });
+    const disablement = inspectClaudeRuntimeHookDisablement({
+      config,
+      project: options.workspace,
+    });
+    const selected = user.configured ? user : project.configured ? project : null;
+    if (user.configured && project.configured) {
+      issues.warnings.push(
+        "Commons Claude Code runtime hooks are installed at both user and project scope",
+      );
+    }
+    if (selected?.configured && !selected.up_to_date) {
+      issues.warnings.push(
+        `Commons Claude Code runtime hooks are stale at ${selected.path}; run commons runtime install --target claude-code --scope ${selected.scope}`,
+      );
+    }
+    if (selected?.configured && disablement.disabled) {
+      issues.warnings.push(
+        `Commons Claude Code hooks are configured at ${selected.path}, but disableAllHooks is true in ${disablement.paths.join(", ")}; enable hooks in Claude Code before relying on automatic coordination`,
+      );
+    } else if (selected?.configured) {
+      issues.warnings.push(
+        `Commons Claude Code hooks are configured at ${selected.path}, but execution is not verifiable from settings.json; review /hooks in Claude Code`,
+      );
+    }
+    const requiresTrust = selected?.scope === "project";
+    claude = {
+      ...claude,
+      configured: selected !== null,
+      installed: selected !== null,
+      status: "available",
+      enforcement: selected === null ? "skill-only" : "configured-lifecycle-hooks",
+      execution_status: selected === null
+        ? "not_configured"
+        : disablement.disabled
+          ? "configured_disabled"
+          : "configured_unverified",
+      trust_status: requiresTrust ? "required_unverified" : "not_applicable",
+      hook_scope: selected?.scope ?? null,
+      hook_path: selected?.path ?? null,
+      up_to_date: selected?.up_to_date ?? false,
+      requires_trust: requiresTrust,
+      disabled_by: disablement.paths,
+    };
+  } catch (error: unknown) {
+    issues.warnings.push(`unable to inspect Claude Code runtime hooks: ${errorMessage(error)}`);
+    claude = {...claude, status: "available"};
+  }
   return {
     codex,
-    claude: adapter("claude-code"),
+    claude,
     cline: adapter("cline"),
   };
 }
@@ -1674,6 +1745,7 @@ export function renderDoctorReport(report: DoctorReport): string {
   const remote = record(report.remotes);
   const connectivity = record(report.connectivity);
   const codexAdapter = record(report.runtime_adapters.codex);
+  const claudeAdapter = record(report.runtime_adapters.claude);
   const scopeName = report.scope.mode;
   const lines = [
     `Commons doctor: ${report.ok ? "OK" : "ISSUES FOUND"}`,
@@ -1685,6 +1757,7 @@ export function renderDoctorReport(report: DoctorReport): string {
     `Relay: ${terminalSafe(remote["selected"] ?? "not selected")}${connectivity["attempted"] === true ? connectivity["ok"] === true ? " (connected)" : " (unreachable)" : ""}`,
     `Remote subscriptions: ${Number(daemon["subscription_targets"] ?? 0) === 0 ? "not configured" : `${terminalSafe(daemon["subscription_targets"])} configured, daemon ${daemon["http_healthy"] === true && daemon["pid_alive"] === true ? daemon["subscriptions_ready"] === true ? "ready" : "not ready" : "unavailable"}`}`,
     `Codex lifecycle hooks: ${codexAdapter["configured"] === true ? `${terminalSafe(codexAdapter["hook_scope"] ?? "unknown")} scope, ${codexAdapter["up_to_date"] === true ? "current" : "stale"}, trust/enablement/execution unverified` : "not installed (Skill-only)"}`,
+    `Claude Code lifecycle hooks: ${claudeAdapter["configured"] === true ? `${terminalSafe(claudeAdapter["hook_scope"] ?? "unknown")} scope, ${claudeAdapter["up_to_date"] === true ? "current" : "stale"}, ${claudeAdapter["execution_status"] === "configured_disabled" ? "disabled by settings" : "execution unverified"}` : "not installed (Skill-only)"}`,
   ];
   if (report.repaired.length > 0) {
     lines.push("", "Repaired:", ...report.repaired.map((item) => `- ${terminalSafe(item)}`));

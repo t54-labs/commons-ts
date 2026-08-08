@@ -258,6 +258,63 @@ describe("Commons doctor", () => {
     );
   });
 
+  it("reports Claude Code hooks, explicit config directories, and disabled execution honestly", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const userHome = join(root, "user-home");
+    const claudeConfig = join(root, "isolated-claude-config");
+    mkdirSync(workspace);
+    const invoke = invocation(
+      {
+        COMMONS_HOME: join(root, "commons-home"),
+        HOME: userHome,
+        CLAUDE_CONFIG_DIR: claudeConfig,
+        PATH: "",
+      },
+      workspace,
+    );
+
+    expect((await invoke(
+      "runtime", "install", "--target", "claude-code", "--scope", "user", "--json",
+    )).exitCode).toBe(0);
+    const settingsPath = join(claudeConfig, "settings.json");
+    let report = parseReport((await invoke("doctor", "--json")).stdout);
+    expect(report.runtime_adapters.claude).toMatchObject({
+      configured: true,
+      installed: true,
+      status: "available",
+      enforcement: "configured-lifecycle-hooks",
+      execution_status: "configured_unverified",
+      trust_status: "not_applicable",
+      hook_scope: "user",
+      hook_path: settingsPath,
+      up_to_date: true,
+      requires_trust: false,
+      disabled_by: [],
+    });
+    expect(report.warnings).toContain(
+      `Commons Claude Code hooks are configured at ${settingsPath}, but execution is not verifiable from settings.json; review /hooks in Claude Code`,
+    );
+    const human = await invoke("doctor");
+    expect(human.stdout).toContain(
+      "Claude Code lifecycle hooks: user scope, current, execution unverified",
+    );
+
+    const projectSettings = join(workspace, ".claude", "settings.json");
+    mkdirSync(join(workspace, ".claude"), {recursive: true});
+    writeFileSync(projectSettings, '{"disableAllHooks":true}\n');
+    report = parseReport((await invoke("doctor", "--json")).stdout);
+    expect(report.runtime_adapters.claude).toMatchObject({
+      configured: true,
+      execution_status: "configured_disabled",
+      up_to_date: true,
+      disabled_by: [projectSettings],
+    });
+    expect(report.warnings).toContain(
+      `Commons Claude Code hooks are configured at ${settingsPath}, but disableAllHooks is true in ${projectSettings}; enable hooks in Claude Code before relying on automatic coordination`,
+    );
+  });
+
   it("validates scope before --fix writes or migrates state", async () => {
     const root = makeTemporaryDirectory();
     const home = join(root, "commons-home");

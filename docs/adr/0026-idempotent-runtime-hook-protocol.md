@@ -77,7 +77,7 @@ to automatically:
 | Runtime | Native events parsed by the adapter | Automatically installed events |
 | --- | --- | --- |
 | Codex | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `SessionEnd` | All listed events except `SessionEnd` |
-| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `PostCompact`, `Stop`, `StopFailure`, `SessionEnd` | Decided and validated by M8.6 |
+| Claude Code | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PreCompact`, `PostCompact`, `SubagentStart`, `SubagentStop`, `Stop`, `StopFailure`, `SessionEnd` | All listed events except `SessionEnd` |
 | Cline | `TaskStart`, `TaskResume`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `TaskComplete`, `TaskCancel` | Decided and validated by M8.7 |
 
 An adapter omits events its runtime does not expose. It does not synthesize a
@@ -100,14 +100,14 @@ or human owner changes is rejected and requires a new Agent session. Native
 session IDs are also bound to one Workspace; moving one session to another
 Workspace cannot silently create a second Commons identity.
 
-Codex does not expose unique delivery IDs for repeated resume, clear, compact,
-or end notifications. Resume, clear, and compact starts therefore rerun
+Codex and Claude Code do not expose unique delivery IDs for repeated resume,
+clear, compact, or end notifications. Resume, clear, and compact starts therefore rerun
 desired-state preflight rather than trusting an old neutral replay. A neutral
 `PreToolUse` replay also revalidates the active session, canonical resources,
 lease ownership, and fencing epochs before returning. A previous denial may be
-replayed because it cannot grant authority. A closed Codex session cannot be
-ambiguously revived by a later resume notification; the runtime must start a
-new session with a new native session ID.
+replayed because it cannot grant authority. A closed Codex or Claude Code
+session cannot be ambiguously revived by a later resume notification; the
+runtime must start a new session with a new native session ID.
 
 Codex `SessionEnd` is advisory, has a maximum three-second execution budget,
 and carries no causal delivery ID that distinguishes a delayed end from an end
@@ -119,6 +119,13 @@ explicit Skill-owned cleanup, and the later supervised cleanup-intent work in
 M8.8-M8.10 are the safe fallback. This deliberately gives up automatic Codex
 shutdown cleanup rather than allowing a stale callback to release current
 ownership.
+
+Claude Code `SessionEnd` provides an explicit reason and a configurable time
+budget, but likewise lacks a causal delivery ID that distinguishes delayed
+cleanup from newer resumed activity. The Claude Code installer also omits that
+event. Valid direct payloads are non-destructive and malformed payloads fail
+nonzero. `Stop` and `StopFailure` keep the Agent idle while TTL and explicit
+Skill-owned cleanup retain the same safe fallback.
 
 The result contract has a bounded status, optional context and identity, and
 only two permission decisions:
@@ -205,6 +212,18 @@ new run.
   stop, repeated resume, fencing revalidation, and the non-destructive end
   boundary. Automatic Codex shutdown cleanup and older Codex builds are not
   part of the M8.5 capability claim.
-- M8.6-M8.10 will differential-test remaining native adapters with recorded and real
-  runtime events, including retries, restart, compaction, cancellation, crash,
-  and denied side effects.
+- M8.6 adds the opt-in Claude Code adapter and structural settings installer.
+  It uses exec-form handlers, respects `CLAUDE_CONFIG_DIR`, writes project
+  configuration only to `.claude/settings.local.json`, preserves unrelated
+  settings, reports `disableAllHooks`, omits advisory `SessionEnd`, strips
+  prompt/transcript/model/tool-result content, and never emits an `allow`
+  decision. Hooks executing inside a native subagent derive an isolated Commons
+  session from the parent session and `agent_id`; `SubagentStop` releases only
+  that Agent's exact fenced ownership. Recorded payload, production-CLI,
+  exact-package, and native Claude Code `2.1.221` startup/resume tests cover the
+  current claim. The local Claude CLI was not authenticated, so real
+  model-generated tool and subagent events remain explicit M8.10 gates rather
+  than implied passes.
+- M8.7-M8.10 will differential-test the remaining native adapter and shared
+  runtime behavior with recorded and real events, including retries, restart,
+  compaction, cancellation, crash, and denied side effects.
