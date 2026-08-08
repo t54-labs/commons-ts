@@ -190,6 +190,32 @@
       "status": "pending"
     },
     {
+      "source": "web/src",
+      "owners": ["apps/console", "packages/agent-commons/src/contracts"],
+      "milestones": ["M9"],
+      "evidence": ["frozen source parity", "schema-derived protocol types", "generated JSON Schema freshness", "frozen Python response validation", "Console production build", "Phaser navigation and sprite tests"],
+      "status": "implemented",
+      "implementedEvidence": [
+        "all runtime UI implementation except type-only API annotations is byte-identical to source commit 88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+        "the type facade and API annotations consume TypeBox schema-derived agent-commons Console contracts",
+        "a committed JSON Schema document is generated from and freshness-checked against those TypeBox sources",
+        "all 14 session and Console endpoints exercised by the frozen Python fixture validate against the response allowlists",
+        "Vite production build passes with the preserved /app/ base path",
+        "eight imported Phaser navigation and sprite geometry tests pass"
+      ]
+    },
+    {
+      "source": "web/public",
+      "owners": ["apps/console"],
+      "milestones": ["M9"],
+      "evidence": ["frozen asset tree parity", "Console production bundle"],
+      "status": "implemented",
+      "implementedEvidence": [
+        "the complete public asset tree is byte-identical to source commit 88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+        "Vite emits the imported assets from the production Console build"
+      ]
+    },
+    {
       "source": "web/e2e/fixture_server.py",
       "owners": ["packages/agent-commons/test", "apps/console"],
       "milestones": ["M9"],

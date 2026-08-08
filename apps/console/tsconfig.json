@@ -1,0 +1,7 @@
+{
+  "files": [],
+  "references": [
+    {"path": "../../packages/agent-commons"},
+    {"path": "./tsconfig.app.json"}
+  ]
+}

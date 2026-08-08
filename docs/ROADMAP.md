@@ -1223,8 +1223,25 @@ support claim depends only on copying a Skill file.
 
 **Objective:** move existing TypeScript apps and eliminate Python support tools.
 
+M9.1 is complete. The React/Phaser Console was imported without a UI redesign
+from the frozen source commit into `apps/console`; every visual asset, map
+definition, and runtime UI implementation is byte-identical to that baseline.
+The former hand-written `types.ts` now re-exports schema-derived Console
+protocol types from `agent-commons`, and `api.ts` has type-only signature
+changes to consume the session contracts. The Console
+production build and its eight navigation/sprite unit tests pass. A committed,
+framework-independent JSON Schema artifact is regenerated from the same
+TypeBox sources and freshness-checked by the gate. The complete response
+allowlists also validate all 14 authenticated endpoints exercised from the
+frozen Python Console fixture. OpenAPI path generation remains in M9.2 because
+the TypeScript route definitions do not exist yet. Browser E2E continues under
+M9.2 when the Python fixture server is replaced by a real TypeScript Relay
+testkit. The current
+bounded gate is `npm run test:gate:m9:console`; M9.2 extends that same gate with
+Playwright.
+
 - **M9.1:** Move the React/Phaser Console into `apps/console` without UI redesign
-  and bind it to generated protocol types.
+  and bind it to generated protocol types. Complete.
 - **M9.2:** Replace the Python Console fixture server with the TypeScript Relay
   testkit and reproduce every seeded scenario.
 - **M9.3:** Preserve project-switch request cancellation, large-project bounds,

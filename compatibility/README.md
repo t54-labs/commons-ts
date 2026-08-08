@@ -18,3 +18,8 @@ Rules:
 `source-baseline.json` identifies the exact source tree and the complete Python
 surface that must be replaced before the zero-Python gate can close.
 
+`fixtures/console/python-0.4.json` captures all 14 authenticated responses used
+by the frozen Python Console fixture. Human owner, handle prefix, and host
+labels are normalized to synthetic values; session cookies and access tokens
+are omitted. Contract tests use the fixture to prevent incomplete TypeBox
+response allowlists from silently dropping compatible fields.

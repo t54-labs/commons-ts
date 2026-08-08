@@ -23,6 +23,22 @@
       "purpose": "Reference dependency and script manifest"
     },
     {
+      "path": "web/index.html",
+      "purpose": "Existing Console HTML entry point"
+    },
+    {
+      "path": "web/vite.config.ts",
+      "purpose": "Existing Console build and local proxy behavior"
+    },
+    {
+      "path": "web/tsconfig.app.json",
+      "purpose": "Existing browser compiler behavior adapted to the TypeScript workspace"
+    },
+    {
+      "path": "web/assets-source/village/level-v3.json",
+      "purpose": "Existing Phaser map geometry and collision metadata"
+    },
+    {
       "path": "video",
       "purpose": "Existing Remotion TypeScript application and reviewed media"
     },

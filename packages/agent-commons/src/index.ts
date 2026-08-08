@@ -1,2 +1,2 @@
-// Public exports are added only after their contracts pass compatibility tests.
-export {};
+export * from "./contracts/console.js";
+export {CONSOLE_CONTRACT_VERSION, consoleContractDocument} from "./contracts/console-artifacts.js";
