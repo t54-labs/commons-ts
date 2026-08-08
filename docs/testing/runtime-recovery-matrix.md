@@ -105,4 +105,10 @@ package. It does not prove that:
   `SIGSTOP`/`SIGCONT` fault; or
 - Windows, production Relay credentials, or production data passed this gate.
 
+Codex has an additional explicit authenticated exact-package gate documented
+in `runtime-codex-hooks.md`. That separate gate proves one real model-generated
+protected file action on Codex `0.147.0-alpha.6.5`; it does not change the
+cross-runtime recovery matrix boundary above or provide authenticated Claude
+Code/Cline evidence.
+
 Those claims require their own host, staging, and release evidence.

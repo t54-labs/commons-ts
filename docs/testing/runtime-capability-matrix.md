@@ -32,18 +32,32 @@ real-time Agent wake-up."
 | Resume a known idle session automatically | Yes, explicit target and fenced session lock | Yes, explicit target and fenced session lock | No supported non-interactive resume surface in Cline CLI 3.0.51 |
 | Start a separate new model run | Yes, explicit opt-in | Yes, explicit opt-in | Yes, explicit opt-in |
 | Exact-package macOS/Linux Commons recovery matrix | Pass | Pass | Pass |
-| Authenticated model-generated tool-call gate | Open | Open | Open |
+| Authenticated model-generated tool-call gate | Pass, Codex `0.147.0-alpha.6.5` | Open | Open |
+| Native project trust/re-trust gate | Open | Open, host-specific | Open, host-specific |
 
 "Pass" in the recovery row means the installed package executed that runtime's
 native hook protocol while real Commons Relay, daemon, and SQLite processes
 were faulted and recovered. It does not mean the corresponding model binary
 was authenticated or launched in that matrix.
 
+The Codex authenticated row is a separate opt-in release gate. It installs the
+exact npm tarball into an isolated prefix, copies an explicitly selected
+private `auth.json` into a temporary `CODEX_HOME`, and launches the real
+authenticated Codex binary. Codex generated one protected file edit; the
+installed hooks recorded startup, prompt, pre-tool, post-tool, and stop; the
+write held an epoch-1 lease; and the Agent ended idle. The gate then released
+the fenced lease, removed all seven owned hooks, removed the credential copy,
+and deleted the temporary root. Runtime SQLite files passed integrity and did
+not retain the randomized prompt sentinel or file body. The run deliberately used
+`--dangerously-bypass-hook-trust`, so it does not close the separate native
+trust/re-trust gate.
+
 ## Validated host versions and boundaries
 
 - Codex hook discovery and lifecycle behavior have native evidence for the
-  versions recorded in `runtime-codex-hooks.md`; the capability research for
-  automatic new-run/resume currently targets Codex `0.135.0`.
+  versions recorded in `runtime-codex-hooks.md`. The authenticated exact-package
+  gate passes on `0.147.0-alpha.6.5`; automatic new-run/resume research also
+  includes the older `0.135.0` surface.
 - Claude Code native hook evidence is limited to `2.1.221`; automatic
   new-run/resume capability research currently targets `2.1.226`.
 - Cline native file-hook discovery has an isolated `3.0.51` observation. That

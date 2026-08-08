@@ -21,6 +21,7 @@
     "test": "npm run test --workspaces --if-present",
     "test:gate:m7": "node scripts/run-m7-gate.mjs",
     "test:gate:m8": "npm run test:runtime:recovery:package --workspace agent-commons",
+    "test:gate:m8:codex-authenticated": "npm run test:runtime:host:codex --workspace agent-commons",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {

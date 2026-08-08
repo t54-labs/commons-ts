@@ -75,12 +75,17 @@ The completed vertical slices currently include:
   proves direct cross-runtime handoff, suspend/resume, daemon and Relay crash
   recovery, stale-cursor replay deduplication, durable next-turn attention,
   lease conflict/renewal, fenced release, and post-release takeover.
+- an explicit authenticated Codex release gate that installs the exact npm
+  tarball, runs a real model-generated protected file edit, verifies native
+  hook events and fencing state, and removes its credential copy and all
+  temporary state. It is excluded from ordinary CI and does not claim native
+  hook trust.
 
-Current-session prompt injection, authenticated model-generated host-tool
-scenarios, causal Cline terminal cleanup, Console completion, the remaining
-hardening gates, and production cutover remain open. The recovery matrix drives
-the exact native hook protocols; it does not claim to launch or authenticate
-the three model hosts.
+Current-session prompt injection, authenticated Claude Code/Cline host-tool
+scenarios, native Codex hook trust, causal Cline terminal cleanup, Console
+completion, the remaining hardening gates, and production cutover remain open.
+The recovery matrix drives the exact native hook protocols; only the separate
+opt-in Codex gate launches an authenticated model host.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)

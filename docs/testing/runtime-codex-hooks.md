@@ -143,6 +143,60 @@ The older local Codex `0.135.0` build exercised startup and duplicate-scope
 behavior. Commons claims only the current tested non-terminal Codex hook
 surface, not universal behavior for older clients or automatic shutdown.
 
+## Authenticated exact-package gate
+
+The authenticated host gate is deliberately excluded from ordinary CI. It
+uses model quota and reads an existing login credential, so a release operator
+must opt in with both absolute paths:
+
+```bash
+COMMONS_TEST_CODEX_BIN=/absolute/path/to/codex \
+COMMONS_TEST_CODEX_AUTH_FILE=/absolute/path/to/auth.json \
+COMMONS_TEST_CODEX_SHA256=<independently-verified-sha256> \
+COMMONS_TEST_CODEX_TEAM_ID=<expected-macos-team-id> \
+npm run test:gate:m8:codex-authenticated
+```
+
+`COMMONS_TEST_CODEX_TEAM_ID` is required on macOS and omitted on platforms
+without Apple code signing. A successful macOS gate verifies the pinned copy's
+designated signature and expected OpenAI signing authority in addition to the
+independently supplied executable digest. The report records both attestations.
+The no-credential fake-host regression suite emits `fixture-codex-host` with
+`authenticated: false`; it cannot satisfy the authenticated release gate.
+
+The source credential must be a current-user-owned, single-link regular file,
+must not be readable by group or other users, and must be no larger than 1
+MiB. It must remain outside the npm package root. Before the package is used,
+the gate extracts the exact archive and verifies that no packaged file contains
+the selected credential bytes. The gate never prints the contents. It installs
+that exact tarball under a path containing spaces, runs the cross-runtime
+recovery matrix, and invokes only the installed Commons entrypoint for the
+authenticated host check.
+
+The host process receives a bounded environment allowlist and isolated
+`HOME`, `CODEX_HOME`, and `COMMONS_HOME`. A private copy of the credential is
+created with mode `0600`, held only while Codex runs, and removed before the
+SQLite assertions. The selected Codex executable and its available Code Mode
+host are first copied into a private `0500` directory and identified by SHA-256,
+so a later path replacement cannot receive the credential. Timeouts and output
+are bounded. The outer runner drains the isolated process group even after its
+leader exits. Success and failure both remove the copy, exact fenced lease,
+owned hooks, and temporary host root; a cleanup failure retains the private
+recovery pointer instead of claiming success.
+
+The 2026-08-08 gate passed with Codex `0.147.0-alpha.6.5`. The model created
+the requested file through exactly one JSONL-reported file-change item. The
+exact installed hook set recorded exactly one completed startup, prompt,
+pre-tool, post-tool, and stop event; every result was neutral; the exact
+canonical file resource held the epoch-1 write lease; and the local Agent ended
+idle. Release is re-read from SQLite before cleanup is reported. Both SQLite
+databases passed integrity checks without retaining file or randomized
+privacy-sentinel content. The gate uses
+`--dangerously-bypass-hook-trust` after
+verifying all seven hook commands point to the exact installed entrypoint.
+Native trust, definition-change, and re-trust behavior therefore remain a
+separate open gate.
+
 ## What this does not prove
 
 - A hook does not wake a stopped Codex process or inject into its current

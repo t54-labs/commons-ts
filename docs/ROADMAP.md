@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, and the capability matrix are complete; authenticated host and native trust gates remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1147,9 +1147,11 @@ production CLI tests cover Codex, Claude Code, and Cline. The exact npm tarball
 now passes the full M8.10 process-recovery matrix on macOS and Linux. It starts
 one real Relay, three supervised daemons, and ten SQLite databases and covers
 direct handoff, suspension, daemon/Relay crash recovery, stale-cursor replay,
-durable next-turn attention, and fenced lease ownership. Authenticated model
-receipt by each real host remains open and is not inferred from protocol-level
-hook execution.
+durable next-turn attention, and fenced lease ownership. An explicit
+exact-tarball gate separately proves an authenticated model-generated protected
+file action for Codex `0.147.0-alpha.6.5`; it does not prove Relay-attention
+receipt. Authenticated receipt remains open for every host and is not inferred
+from protocol-level hook execution.
 The recovery gate also hardened process ownership: daemon stop uses a private
 process-start marker while preserving the numeric legacy PID file; Linux
 tokens include boot ID and start ticks without treating procfs ctime as a start
@@ -1167,9 +1169,11 @@ only the same lock identity. One
 cross-runtime test matrix proves crash recovery, user/project trust metadata,
 independent scope removal, and Doctor warnings for duplicate user/project
 configuration. The exact npm tarball separately proves upgrade, unrelated
-configuration preservation, marker-only uninstall, Skill refresh, and Python
-0.4 PATH coexistence. Native Codex trust/re-trust and authenticated host
-execution remain open and are not inferred from configuration files.
+  configuration preservation, marker-only uninstall, Skill refresh, and Python
+  0.4 PATH coexistence. Native Codex trust/re-trust remains open and is not
+  inferred from configuration files. The separate authenticated Codex host
+  gate passes while deliberately bypassing hook trust after checking all seven
+  handlers point to the exact installed entrypoint.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1194,7 +1198,8 @@ execution remain open and are not inferred from configuration files.
   surface and document whether it injects context, resumes a session, or starts
   a new run. In progress: durable scheduling for explicit resume/new-run
   targets and native next-turn hook delivery are complete; authenticated model
-  receipt remains.
+  receipt of Relay-delivered attention remains open for every host. The
+  separate Codex tool-action gate does not claim receipt.
 - **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
   duplicates, uninstall, and coexistence with user hooks/plugins. In progress:
   the automated configuration, crash recovery, upgrade, duplicate, coexistence,
@@ -1203,9 +1208,10 @@ execution remain open and are not inferred from configuration files.
   disconnect, restart, stale cursor, sleep/wake, crash, conflicting lease,
   renewal, fenced release, and direct problem-solving handoff. The Relay,
   daemon, SQLite, CLI, native-hook protocol, and threaded direct-message portion
-  is complete through the exact installed npm tarball. Authenticated
-  model-generated host actions and problem-solving remain in the
-  runtime-specific exit gates.
+  is complete through the exact installed npm tarball. The authenticated Codex
+  model-generated file action passes through that exact artifact;
+  authenticated Claude Code/Cline actions and cross-Agent host problem-solving
+  remain in the runtime-specific exit gates.
 - **M8.11:** Publish an honest capability matrix: `works with`, `automatic
   lifecycle`, and `passive wake` are separate claims. Complete; see
   `docs/testing/runtime-capability-matrix.md`.

@@ -106,8 +106,8 @@ cleanup preserves its leases.
 Review `/hooks` in Claude Code after installation. Before uninstalling the npm
 package, run `commons runtime uninstall --target claude-code --scope user`.
 See the [Claude Code hook test boundary](../../docs/testing/runtime-claude-hooks.md)
-for current `2.1.221` evidence and the remaining authenticated host-tool,
-passive-wake, and cross-runtime gates.
+for current `2.1.221` evidence and the remaining authenticated host-tool and
+native cross-runtime gates.
 
 ## Cline lifecycle hooks
 
