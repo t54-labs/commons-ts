@@ -1,0 +1,31 @@
+{
+  "name": "@agent-commons/video",
+  "version": "0.5.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "audio": "bash scripts/generate-audio.sh",
+    "check": "npm run typecheck && node --experimental-strip-types scripts/check-media.ts",
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts CommonsIntroduction out/commons-introduction.mp4 --codec=h264 --audio-codec=aac --pixel-format=yuv420p --crf=17 --x264-preset=medium --concurrency=50%",
+    "render:poster": "remotion still src/index.ts CommonsPoster out/commons-poster.png",
+    "render:smoke": "node --experimental-strip-types scripts/render-smoke.ts",
+    "test": "npm run check",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@remotion/media": "4.0.499",
+    "lucide-react": "1.26.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "remotion": "4.0.499"
+  },
+  "devDependencies": {
+    "@remotion/cli": "4.0.499",
+    "@types/node": "24.13.3",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "sharp": "0.35.3",
+    "typescript": "5.9.3"
+  }
+}

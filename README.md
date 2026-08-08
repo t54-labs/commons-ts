@@ -98,6 +98,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Relay operational observability](docs/testing/relay-operational-observability.md)
 - [Console Relay E2E](docs/testing/console-relay-e2e.md)
 - [Village asset parity](docs/testing/village-asset-parity.md)
+- [Remotion video parity](docs/testing/remotion-video-parity.md)
 - [Runtime side-effect guard](docs/testing/runtime-side-effect-guard.md)
 - [Runtime lifecycle cleanup](docs/testing/runtime-lifecycle-cleanup.md)
 - [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)

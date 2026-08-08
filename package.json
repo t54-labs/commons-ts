@@ -24,6 +24,7 @@
     "test:gate:m8:codex-authenticated": "npm run test:runtime:host:codex --workspace agent-commons",
     "test:gate:m9:console": "npm run test:console:relay --workspace agent-commons && npm run build --workspace @agent-commons/console && npm run test:unit --workspace @agent-commons/console && npm run test:e2e --workspace @agent-commons/console",
     "test:gate:m9:assets": "npm run typecheck --workspace @agent-commons/console && npm run test:assets --workspace @agent-commons/console",
+    "test:gate:m9:video": "npm run check --workspace @agent-commons/video && npm run render:smoke --workspace @agent-commons/video",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {

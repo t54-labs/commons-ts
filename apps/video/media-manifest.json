@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+  "files": {
+    "public/commons-bed.m4a": {
+      "sha256": "d0e728ae2e142fed6aa20d252c667c22e738f5fe5e5b7e6d021afc08799f3734",
+      "bytes": 1406479,
+      "mediaType": "audio/mp4",
+      "durationSeconds": 55
+    },
+    "public/commons-console-overview.png": {
+      "sha256": "be997360f592be0dca79ce624ccfd1d77b907fa266616de4018d15f3eb7c1689",
+      "bytes": 314905,
+      "mediaType": "image/png",
+      "width": 1440,
+      "height": 1000
+    }
+  }
+}

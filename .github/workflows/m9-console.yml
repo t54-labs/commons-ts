@@ -1,4 +1,4 @@
-name: M9 Console and assets
+name: M9 Console, assets, and video
 
 on:
   pull_request:
@@ -11,12 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: m9-console-assets-${{ github.ref }}
+  group: m9-console-assets-video-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   console-gate:
-    name: TypeScript Relay, assets, and Console E2E
+    name: TypeScript Relay, assets, video, and Console E2E
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -45,6 +45,9 @@ jobs:
 
       - name: Install Playwright Chromium
         run: npm exec --workspace @agent-commons/console -- playwright install --with-deps chromium
+
+      - name: Run Remotion media and render parity
+        run: npm run test:gate:m9:video
 
       - name: Run the M9 Console gate
         run: npm run test:gate:m9:console

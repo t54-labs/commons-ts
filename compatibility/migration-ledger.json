@@ -289,6 +289,18 @@
         "deterministic raw-pixel renderer covers v2 walkability, object masks, collision bodies, depth pivots, and stable bitmap labels",
         "reviewed 836x471 level debug golden is a blocking exact-pixel comparison"
       ]
+    },
+    {
+      "source": "video",
+      "owners": ["apps/video"],
+      "milestones": ["M9"],
+      "evidence": ["frozen source and media parity", "real Remotion render gate"],
+      "status": "implemented",
+      "implementedEvidence": [
+        "the product film, timed script, original procedural score, and synthetic Console fixture moved into an isolated private workspace without Relay runtime dependencies",
+        "a committed manifest pins both media inputs by source commit, SHA-256, byte size, format, and reviewed dimensions or duration",
+        "the bounded gate type-checks the application, verifies media inputs, renders one 1920x1080 frame from every scene, encodes a short H.264/AAC segment with populated tracks, and proves descendant-process cleanup"
+      ]
     }
   ]
 }
