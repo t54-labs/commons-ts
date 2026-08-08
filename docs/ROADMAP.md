@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, and count-only next-turn delivery are complete; authenticated host and cross-runtime recovery gates remain |
+| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, and the capability matrix are complete; authenticated host and native trust gates remain |
 | M9-M13 | Pending: Console/tool migration, hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1143,9 +1143,21 @@ validation claims new work first and uses a recent invocation-scoped count only
 as a bounded retry fallback. That metadata is stored outside the unchanged V1
 result JSON at schema version 3 for rollback compatibility. All matching
 targets settle atomically under one SQLite lock deadline. Real Relay/SQLite
-production CLI tests cover Codex, Claude Code, and Cline. Authenticated model
-receipt by each real host and the complete M8.10 cross-runtime matrix remain
-open.
+production CLI tests cover Codex, Claude Code, and Cline. The exact npm tarball
+now passes the full M8.10 process-recovery matrix on macOS and Linux. It starts
+one real Relay, three supervised daemons, and ten SQLite databases and covers
+direct handoff, suspension, daemon/Relay crash recovery, stale-cursor replay,
+durable next-turn attention, and fenced lease ownership. Authenticated model
+receipt by each real host remains open and is not inferred from protocol-level
+hook execution.
+The recovery gate also hardened process ownership: daemon stop uses a private
+process-start marker while preserving the numeric legacy PID file; Linux
+tokens include boot ID and start ticks without treating procfs ctime as a start
+time; markerless Linux rollback daemons must match the resolved Commons home;
+every signal revalidates the captured process token; unavailable procfs fails
+closed; and stale cursor or runtime-configuration lock reclamation is
+serialized by a no-follow private SQLite acquisition mutex in an already
+validated parent before compatibility lock files are changed.
 M8.9 now has a shared runtime-configuration lock used by Codex, Claude Code,
 and Cline installers. It preserves live locks written by both the previous and
 current metadata formats, records process-start identity to reject PID reuse,
@@ -1189,9 +1201,14 @@ execution remain open and are not inferred from configuration files.
   and uninstall matrix is complete; native trust/re-trust remains open.
 - **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including
   disconnect, restart, stale cursor, sleep/wake, crash, conflicting lease,
-  renewal, fenced release, and direct problem-solving handoff.
+  renewal, fenced release, and direct problem-solving handoff. The Relay,
+  daemon, SQLite, CLI, native-hook protocol, and threaded direct-message portion
+  is complete through the exact installed npm tarball. Authenticated
+  model-generated host actions and problem-solving remain in the
+  runtime-specific exit gates.
 - **M8.11:** Publish an honest capability matrix: `works with`, `automatic
-  lifecycle`, and `passive wake` are separate claims.
+  lifecycle`, and `passive wake` are separate claims. Complete; see
+  `docs/testing/runtime-capability-matrix.md`.
 
 **Exit gate:** all claimed runtimes pass real E2E and lifecycle recovery; no
 support claim depends only on copying a Skill file.

@@ -1,7 +1,6 @@
 import Database from "better-sqlite3";
-import {spawnSync} from "node:child_process";
-import {createHash, randomUUID} from "node:crypto";
-import {chmodSync, existsSync, readFileSync} from "node:fs";
+import {randomUUID} from "node:crypto";
+import {chmodSync, existsSync} from "node:fs";
 import {isAbsolute, resolve} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
@@ -9,6 +8,7 @@ import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
+import {inspectProcess} from "../process/process-identity.js";
 import {
   RUNTIME_WAKE_CAPABILITIES,
   RUNTIME_WAKE_MODES,
@@ -651,56 +651,11 @@ function errorCode(value: string): string {
 }
 
 function defaultProcessIdentityToken(pid: number): string | null {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return null;
-  if (process.platform === "linux") {
-    try {
-      const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8").trim();
-      const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/u);
-      const started = fields[19];
-      if (started) {
-        return createHash("sha256")
-          .update(`linux\0${String(pid)}\0${started}`)
-          .digest("hex");
-      }
-    } catch {
-      return null;
-    }
-  }
-  const command = process.platform === "win32"
-    ? {
-      executable: "powershell.exe",
-      argv: [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `(Get-Process -Id ${String(pid)} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks`,
-      ],
-    }
-    : {executable: "ps", argv: ["-p", String(pid), "-o", "lstart="]};
-  const result = spawnSync(command.executable, command.argv, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    timeout: 1_000,
-  });
-  const started = result.status === 0 ? result.stdout.trim() : "";
-  if (!started) return null;
-  return createHash("sha256")
-    .update(`${process.platform}\0${String(pid)}\0${started}`)
-    .digest("hex");
+  return pid > 1 ? inspectProcess(pid).token : null;
 }
 
 function defaultProcessExists(pid: number): boolean | null {
-  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: unknown) {
-    if (error !== null && typeof error === "object" && "code" in error) {
-      if (error.code === "ESRCH") return false;
-      if (error.code === "EPERM") return true;
-    }
-    return null;
-  }
+  return pid > 1 ? inspectProcess(pid).alive : false;
 }
 
 export function openRuntimeWakeStore(options: {

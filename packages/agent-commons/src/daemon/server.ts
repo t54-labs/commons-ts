@@ -1,4 +1,4 @@
-import {chmodSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {chmodSync, readFileSync, rmSync} from "node:fs";
 import {createServer, type Server, type ServerResponse} from "node:http";
 import {fileURLToPath} from "node:url";
 import {ensureDefaultCommonsConfig} from "../config/index.js";
@@ -15,6 +15,12 @@ import {
   daemonControlTokenMatches,
   removeOwnedDaemonControlToken,
 } from "./control-token.js";
+import {
+  type DaemonProcessMarker,
+  removeOwnedDaemonProcessMarker,
+  writeDaemonPidFile,
+  writeDaemonProcessMarker,
+} from "./process-marker.js";
 
 export interface CommonsDaemonServerOptions {
   paths: CommonsPaths;
@@ -154,6 +160,7 @@ export async function startCommonsDaemonServer(
     throw error;
   }
   let daemonToken: string | null = null;
+  let daemonMarker: DaemonProcessMarker | null = null;
   let startupComplete = false;
   let closing = false;
 
@@ -260,12 +267,13 @@ export async function startCommonsDaemonServer(
   }
   try {
     daemonToken = createDaemonControlToken(options.paths);
-    writeFileSync(options.paths.daemonPid, String(process.pid), {encoding: "utf8", mode: 0o600});
+    writeDaemonPidFile(options.paths, process.pid);
     try {
       chmodSync(options.paths.daemonPid, 0o600);
     } catch (error: unknown) {
       if (!isPermissionError(error)) throw error;
     }
+    daemonMarker = writeDaemonProcessMarker(options.paths, process.pid);
     startupComplete = true;
   } catch (error: unknown) {
     try {
@@ -277,6 +285,10 @@ export async function startCommonsDaemonServer(
         try {
           await runtimeWakes.close();
         } finally {
+          removeOwnedPid(options.paths.daemonPid, process.pid);
+          if (daemonMarker !== null) {
+            removeOwnedDaemonProcessMarker(options.paths, daemonMarker);
+          }
           if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
         }
       }
@@ -303,6 +315,9 @@ export async function startCommonsDaemonServer(
             await runtimeWakes.close();
           } finally {
             removeOwnedPid(options.paths.daemonPid, process.pid);
+            if (daemonMarker !== null) {
+              removeOwnedDaemonProcessMarker(options.paths, daemonMarker);
+            }
             if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
             resolveWait?.();
           }

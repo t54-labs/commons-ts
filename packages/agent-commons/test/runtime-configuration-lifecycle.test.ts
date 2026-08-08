@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -285,4 +286,21 @@ describe("runtime configuration lock ownership", () => {
 
     expect(readFileSync(lock, "utf8")).toBe(replacement);
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a symlinked acquisition-mutex database without touching its target",
+    () => {
+      const root = temporaryRoot();
+      const lock = join(root, "runtime.lock");
+      const mutex = `${lock}.mutex.db`;
+      const external = join(root, "external.db");
+      writeFileSync(external, "external-sentinel\n", {mode: 0o600});
+      symlinkSync(external, mutex);
+
+      expect(() => withRuntimeFileLock(lock, policy, () => undefined))
+        .toThrowError(/unsafe file-lock mutex database/u);
+      expect(readFileSync(external, "utf8")).toBe("external-sentinel\n");
+      expect(existsSync(lock)).toBe(false);
+    },
+  );
 });

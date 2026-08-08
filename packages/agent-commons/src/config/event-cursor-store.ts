@@ -1,19 +1,22 @@
-import {createHash} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import {basename, dirname, join} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import {prettyJson, utcTimestamp} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
+import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
+import {inspectProcess} from "../process/process-identity.js";
 import {isPermissionError} from "./filesystem.js";
 import type {CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
@@ -33,12 +36,15 @@ interface EventCursorConfiguration {
 
 interface FileLockMetadata {
   pid: number;
+  lock_id: string | null;
+  process_token: string | null;
   created_at: string;
 }
 
 const CONFIGURATION_LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_INTERVAL_MS = 10;
 const MALFORMED_LOCK_GRACE_MS = 30_000;
+const MAXIMUM_LOCK_BYTES = 16 * 1024;
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
 export interface EventCursorSaveResult {
@@ -95,47 +101,98 @@ function hasErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
 }
 
-function processIsAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+function metadataFrom(value: unknown): FileLockMetadata | null {
+  if (
+    !isRecord(value)
+    || !Number.isSafeInteger(value["pid"])
+    || Number(value["pid"]) <= 0
+    || typeof value["created_at"] !== "string"
+    || (
+      value["lock_id"] !== undefined
+      && (typeof value["lock_id"] !== "string" || value["lock_id"].length < 8)
+    )
+    || (
+      value["process_token"] !== undefined
+      && value["process_token"] !== null
+      && (
+        typeof value["process_token"] !== "string"
+        || !/^[0-9a-f]{64}$/u.test(value["process_token"])
+      )
+    )
+  ) {
+    return null;
+  }
+  return {
+    pid: Number(value["pid"]),
+    lock_id: typeof value["lock_id"] === "string" ? value["lock_id"] : null,
+    process_token:
+      typeof value["process_token"] === "string" ? value["process_token"] : null,
+    created_at: value["created_at"],
+  };
+}
+
+function ownerIsStale(metadata: FileLockMetadata): boolean {
+  const inspection = inspectProcess(metadata.pid);
+  if (inspection.alive === false) return true;
+  if (inspection.alive !== true) return false;
+  if (metadata.process_token !== null && inspection.token !== null) {
+    return metadata.process_token !== inspection.token;
+  }
+  const createdAt = Date.parse(metadata.created_at);
+  return inspection.started_at_ms !== null
+    && Number.isFinite(createdAt)
+    && inspection.started_at_ms > createdAt;
+}
+
+function lockStillMatches(
+  path: string,
+  opened: ReturnType<typeof fstatSync>,
+  expectedContent: string,
+): boolean {
+  let descriptor: number | null = null;
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error: unknown) {
-    return !hasErrorCode(error, "ESRCH");
+    try {
+      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch {
+      return false;
+    }
+    const current = fstatSync(descriptor);
+    return current.isFile()
+      && current.dev === opened.dev
+      && current.ino === opened.ino
+      && readFileSync(descriptor, "utf8") === expectedContent;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
   }
 }
 
 function removeStaleLock(path: string): boolean {
-  let modifiedAt: number;
+  let descriptor: number | null = null;
   try {
-    modifiedAt = statSync(path).mtimeMs;
-  } catch (error: unknown) {
-    if (hasErrorCode(error, "ENOENT")) return true;
-    throw error;
-  }
-  let metadata: FileLockMetadata | null = null;
-  try {
-    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (
-      isRecord(value) &&
-      Number.isSafeInteger(value["pid"]) &&
-      Number(value["pid"]) > 0 &&
-      typeof value["created_at"] === "string"
-    ) {
-      metadata = {pid: Number(value["pid"]), created_at: value["created_at"]};
+    try {
+      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch (error: unknown) {
+      return hasErrorCode(error, "ENOENT");
     }
-  } catch (error: unknown) {
-    if (hasErrorCode(error, "ENOENT")) return true;
-  }
-  if (metadata ? processIsAlive(metadata.pid) : Date.now() - modifiedAt < MALFORMED_LOCK_GRACE_MS) {
-    return false;
-  }
-  try {
+    const opened = fstatSync(descriptor);
+    if (!opened.isFile() || opened.size > MAXIMUM_LOCK_BYTES) return false;
+    const content = readFileSync(descriptor, "utf8");
+    let metadata: FileLockMetadata | null = null;
+    try {
+      metadata = metadataFrom(JSON.parse(content) as unknown);
+    } catch {
+      metadata = null;
+    }
+    if (metadata !== null) {
+      if (!ownerIsStale(metadata)) return false;
+    } else if (Date.now() - opened.mtimeMs < MALFORMED_LOCK_GRACE_MS) {
+      return false;
+    }
+    if (!lockStillMatches(path, opened, content)) return false;
     rmSync(path, {force: true});
     return true;
-  } catch (error: unknown) {
-    if (hasErrorCode(error, "ENOENT")) return true;
-    throw error;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
   }
 }
 
@@ -144,36 +201,76 @@ function acquireFileLock(
   options: {timeoutMs: number; busyCode: string; busyMessage: string},
 ): () => void {
   const deadline = Date.now() + options.timeoutMs;
+  const processId = process.pid;
+  const processToken = inspectProcess(processId).token;
   while (true) {
-    let descriptor: number | undefined;
-    let created = false;
     try {
-      descriptor = openSync(path, "wx", 0o600);
-      created = true;
-      writeFileSync(
-        descriptor,
-        `${prettyJson({pid: process.pid, created_at: new Date().toISOString()})}\n`,
-        "utf8",
+      return withFileLockAcquisitionMutex(
+        join(dirname(path), ".commons-file-lock-mutex.db"),
+        () => {
+          let descriptor: number | null = null;
+          let created = false;
+          let content = "";
+          try {
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+              try {
+                descriptor = openSync(
+                  path,
+                  constants.O_CREAT
+                    | constants.O_EXCL
+                    | constants.O_RDWR
+                    | (constants.O_NOFOLLOW ?? 0),
+                  0o600,
+                );
+                created = true;
+                break;
+              } catch (error: unknown) {
+                if (!hasErrorCode(error, "EEXIST")) throw error;
+                if (attempt === 0 && removeStaleLock(path)) continue;
+                throw error;
+              }
+            }
+            if (descriptor === null) {
+              throw new CommonsError(options.busyMessage, {code: options.busyCode});
+            }
+            content = `${prettyJson({
+              pid: processId,
+              lock_id: `cursor_lock_${randomUUID().replaceAll("-", "")}`,
+              process_token: processToken,
+              created_at: new Date().toISOString(),
+            })}\n`;
+            writeFileSync(descriptor, content, "utf8");
+            let released = false;
+            return () => {
+              if (released) return;
+              released = true;
+              try {
+                const owned = fstatSync(descriptor ?? -1);
+                if (lockStillMatches(path, owned, content)) rmSync(path, {force: true});
+              } finally {
+                if (descriptor !== null) closeSync(descriptor);
+                descriptor = null;
+              }
+            };
+          } catch (error: unknown) {
+            if (descriptor !== null) {
+              if (created) {
+                try {
+                  const owned = fstatSync(descriptor);
+                  if (lockStillMatches(path, owned, content)) rmSync(path, {force: true});
+                } catch {
+                  // Preserve the original lock acquisition error.
+                }
+              }
+              closeSync(descriptor);
+            }
+            throw error;
+          }
+        },
+        Math.max(1_000, options.timeoutMs),
       );
-      closeSync(descriptor);
-      descriptor = undefined;
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        rmSync(path, {force: true});
-      };
     } catch (error: unknown) {
-      if (descriptor !== undefined) {
-        try {
-          closeSync(descriptor);
-        } catch {
-          // Preserve the original lock acquisition error.
-        }
-      }
-      if (created) rmSync(path, {force: true});
       if (!hasErrorCode(error, "EEXIST")) throw error;
-      if (removeStaleLock(path)) continue;
       if (Date.now() >= deadline) {
         throw new CommonsError(options.busyMessage, {code: options.busyCode});
       }

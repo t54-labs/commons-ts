@@ -74,3 +74,6 @@ jobs:
 
       - name: Run the M7 compatibility gate
         run: npm run test:gate:m7
+
+      - name: Run the M8 exact-package recovery gate
+        run: npm run test:gate:m8

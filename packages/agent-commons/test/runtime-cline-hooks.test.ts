@@ -157,7 +157,7 @@ describe("Cline runtime hook installation", () => {
     };
     expect(() => installClineRuntimeHooks(location)).toThrowError(/already owned/u);
     expect(readFileSync(collision, "utf8")).toBe("// user-owned hook\n");
-    expect(readdirSync(hooks)).toEqual(["PreToolUse.mjs"]);
+    expect(readdirSync(hooks)).toEqual([".commons-file-lock-mutex.db", "PreToolUse.mjs"]);
     expect(inspectClineRuntimeHooks(location)).toMatchObject({
       configured: false,
       up_to_date: false,

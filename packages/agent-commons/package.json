@@ -28,6 +28,8 @@
   "scripts": {
     "build": "tsc -b",
     "test": "npm run build && vitest run --maxWorkers=2",
+    "test:runtime:recovery": "npm run build && node dist/testing/runtime-recovery-runner.js",
+    "test:runtime:recovery:package": "npm run build && node dist/testing/runtime-recovery-package-runner.js",
     "test:package:install": "node scripts/verify-skill-tarball.mjs",
     "test:package:skill": "npm run test:package:install",
     "test:compat:cli-manifest": "node scripts/verify-python-cli-manifest.mjs",

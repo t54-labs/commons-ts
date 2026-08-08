@@ -1,12 +1,21 @@
 import {spawn, spawnSync, type ChildProcess} from "node:child_process";
 import Database from "better-sqlite3";
-import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import {createServer as createHttpServer} from "node:http";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
+import {inspectProcess} from "../src/process/process-identity.js";
 
 interface Invocation {
   exitCode: number | null;
@@ -88,14 +97,29 @@ async function waitForHealth(url: string, expected: boolean): Promise<void> {
 
 async function stopChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolvePromise) => child.once("exit", () => resolvePromise()));
   child.kill("SIGTERM");
+  let timer: NodeJS.Timeout | null = null;
   const stopped = await Promise.race([
-    new Promise<boolean>((resolvePromise) => child.once("exit", () => resolvePromise(true))),
-    new Promise<boolean>((resolvePromise) => setTimeout(() => resolvePromise(false), 2_000)),
-  ]);
+    exited.then(() => true),
+    new Promise<boolean>((resolvePromise) => {
+      timer = setTimeout(() => resolvePromise(false), 2_000);
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
   if (stopped) return;
   child.kill("SIGKILL");
-  await new Promise<void>((resolvePromise) => child.once("exit", () => resolvePromise()));
+  timer = null;
+  const killed = await Promise.race([
+    exited.then(() => true),
+    new Promise<boolean>((resolvePromise) => {
+      timer = setTimeout(() => resolvePromise(false), 2_000);
+    }),
+  ]).finally(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
+  if (!killed) throw new Error(`child ${String(child.pid)} did not exit after SIGKILL`);
 }
 
 async function waitForOutput(
@@ -203,6 +227,14 @@ describe("commonsd real process lifecycle", () => {
       events: [],
     });
     expect(readFileSync(join(home, "commonsd.pid"), "utf8")).toBe(String(child.pid));
+    const daemonIdentityPath = join(home, "commonsd.pid.identity");
+    expect(JSON.parse(readFileSync(daemonIdentityPath, "utf8"))).toMatchObject({
+      version: 1,
+      pid: child.pid,
+      process_token: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      created_at: expect.any(String),
+    });
+    expect(statSync(daemonIdentityPath).mode & 0o777).toBe(0o600);
 
     child.kill("SIGTERM");
     const exit = await new Promise<{code: number | null; signal: NodeJS.Signals | null}>(
@@ -216,6 +248,7 @@ describe("commonsd real process lifecycle", () => {
     expect(exit).toEqual({code: 0, signal: null});
     await waitForHealth(url, false);
     expect(existsSync(join(home, "commonsd.pid"))).toBe(false);
+    expect(existsSync(daemonIdentityPath)).toBe(false);
     expect(existsSync(daemonTokenPath)).toBe(false);
   });
 
@@ -350,6 +383,95 @@ describe("commonsd real process lifecycle", () => {
     });
   });
 
+  it.skipIf(process.platform === "win32")(
+    "stops an unresponsive daemon by its exact process marker",
+    async () => {
+      const home = makeTemporaryDirectory();
+      const port = await reservePort();
+      const url = `http://127.0.0.1:${String(port)}`;
+      const started = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+      const pid = Number(started["pid"]);
+      expect(pid).toEqual(expect.any(Number));
+      await waitForHealth(url, true);
+
+      process.kill(pid, "SIGSTOP");
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (inspectProcess(pid).state?.startsWith("T")) break;
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+      }
+      expect(inspectProcess(pid).state).toMatch(/^T/u);
+
+      expect(invokeJson(home, port, "daemon", "stop")).toMatchObject({
+        ok: true,
+        stopped: true,
+        pid,
+        killed: true,
+      });
+      expect(existsSync(join(home, "commonsd.pid"))).toBe(false);
+      expect(existsSync(join(home, "commonsd.pid.identity"))).toBe(false);
+    },
+    15_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "recovers a stale TypeScript marker around a markerless legacy daemon",
+    async () => {
+      const home = makeTemporaryDirectory();
+      const port = await reservePort();
+      const url = `http://127.0.0.1:${String(port)}`;
+      const started = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+      const typescriptPid = Number(started["pid"]);
+      expect(typescriptPid).toEqual(expect.any(Number));
+      await waitForHealth(url, true);
+      const markerPath = join(home, "commonsd.pid.identity");
+      expect(existsSync(markerPath)).toBe(true);
+
+      process.kill(typescriptPid, "SIGKILL");
+      await waitForHealth(url, false);
+
+      const legacyScript = [
+        "const fs=require('node:fs');",
+        "const http=require('node:http');",
+        "const path=require('node:path');",
+        "const home=process.env.COMMONS_HOME;",
+        "const port=Number(process.env.COMMONS_DAEMON_PORT);",
+        "fs.writeFileSync(path.join(home,'commonsd.pid'),String(process.pid),{mode:0o600});",
+        "const server=http.createServer((request,response)=>{",
+        "if(request.url==='/health'){response.writeHead(200,{'Content-Type':'application/json'});",
+        "response.end(JSON.stringify({ok:true}));return;}",
+        "response.writeHead(404);response.end();});",
+        "server.listen(port,'127.0.0.1',()=>process.stdout.write('legacy-ready\\n'));",
+        "process.once('SIGTERM',()=>server.close(()=>process.exit(0)));",
+      ].join("");
+      const legacy = spawn(process.execPath, ["-e", legacyScript, "commons.daemon"], {
+        cwd: home,
+        env: {...process.env, COMMONS_HOME: home, COMMONS_DAEMON_PORT: String(port)},
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      foregroundProcesses.push(legacy);
+      const stdout: string[] = [];
+      legacy.stdout?.setEncoding("utf8");
+      legacy.stdout?.on("data", (chunk: string) => stdout.push(chunk));
+      await waitForOutput(legacy, () => stdout.join(""), (value) => value.includes("legacy-ready"));
+      await waitForHealth(url, true);
+      expect(existsSync(markerPath)).toBe(true);
+
+      expect(invokeJson(home, port, "daemon", "start")).toMatchObject({
+        ok: true,
+        already_running: true,
+        pid: legacy.pid,
+      });
+      expect(existsSync(markerPath)).toBe(false);
+      expect(invokeJson(home, port, "daemon", "stop")).toMatchObject({
+        ok: true,
+        stopped: true,
+        pid: legacy.pid,
+      });
+      expect(existsSync(join(home, "commonsd.pid"))).toBe(false);
+    },
+    20_000,
+  );
+
   it("removes stale PID files but refuses to signal an unrelated live process", async () => {
     const home = makeTemporaryDirectory();
     const port = await reservePort();
@@ -425,6 +547,35 @@ describe("commonsd real process lifecycle", () => {
         spoof.close((error) => (error ? reject(error) : resolvePromise())),
       );
     }
+  }, 15_000);
+
+  it("refuses a markerless PID reused by another Commons home", async () => {
+    const firstHome = makeTemporaryDirectory();
+    const secondHome = makeTemporaryDirectory();
+    const port = await reservePort();
+    const started = invokeJson<Record<string, unknown>>(secondHome, port, "daemon", "start");
+    const pid = Number(started["pid"]);
+    expect(pid).toEqual(expect.any(Number));
+    await waitForHealth(`http://127.0.0.1:${String(port)}`, true);
+
+    invokeJson(firstHome, await reservePort(), "init");
+    const stalePid = join(firstHome, "commonsd.pid");
+    writeFileSync(stalePid, String(pid), {encoding: "utf8", mode: 0o600});
+    utimesSync(stalePid, new Date(0), new Date(0));
+    const refused = invoke(firstHome, port, "daemon", "stop");
+    expect(refused.exitCode).toBe(2);
+    expect(JSON.parse(refused.stdout)).toMatchObject({
+      ok: false,
+      stopped: false,
+      pid,
+      error: "pid does not belong to commonsd",
+    });
+    await waitForHealth(`http://127.0.0.1:${String(port)}`, true);
+    expect(invokeJson(secondHome, port, "daemon", "stop")).toMatchObject({
+      ok: true,
+      stopped: true,
+      pid,
+    });
   }, 15_000);
 
   it("fails startup cleanly when the configured port cannot be bound", async () => {

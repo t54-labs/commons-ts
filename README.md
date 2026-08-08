@@ -70,10 +70,17 @@ The completed vertical slices currently include:
   Codex, Claude Code, and Cline: the next native startup, resume, or prompt hook
   receives a count-only notice while Relay content stays unread and requires
   explicit authenticated inspection.
+- an exact npm-tarball recovery matrix on macOS and Linux that starts a real
+  Relay, three real supervised daemons, and ten real SQLite databases; it
+  proves direct cross-runtime handoff, suspend/resume, daemon and Relay crash
+  recovery, stale-cursor replay deduplication, durable next-turn attention,
+  lease conflict/renewal, fenced release, and post-release takeover.
 
-Current-session prompt injection, authenticated cross-runtime host-tool
+Current-session prompt injection, authenticated model-generated host-tool
 scenarios, causal Cline terminal cleanup, Console completion, the remaining
-hardening gates, and production cutover remain open.
+hardening gates, and production cutover remain open. The recovery matrix drives
+the exact native hook protocols; it does not claim to launch or authenticate
+the three model hosts.
 
 - [Rewrite roadmap](docs/ROADMAP.md)
 - [Runtime stack research](docs/research/typescript-runtime-stack.md)
@@ -89,6 +96,8 @@ hardening gates, and production cutover remain open.
 - [Codex lifecycle hook boundary](docs/testing/runtime-codex-hooks.md)
 - [Claude Code lifecycle hook boundary](docs/testing/runtime-claude-hooks.md)
 - [Cline lifecycle hook boundary](docs/testing/runtime-cline-hooks.md)
+- [Cross-runtime recovery matrix](docs/testing/runtime-recovery-matrix.md)
+- [Runtime capability matrix](docs/testing/runtime-capability-matrix.md)
 
 ## Non-negotiable outcomes
 

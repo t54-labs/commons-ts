@@ -195,6 +195,7 @@ export function withRuntimeJsonMutation<T>(
     busy_code: policy.busy_code,
     busy_details: {path},
     busy_remediation: "Wait for the other hook update to finish, then retry.",
+    mutex_database: join(parent, ".commons-file-lock-mutex.db"),
   }, action);
 }
 

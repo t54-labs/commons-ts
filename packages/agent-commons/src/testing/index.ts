@@ -11,6 +11,11 @@ export {
   prepareRuntimeSmoke,
   verifyRuntimeSmoke,
 } from "./runtime-smoke.js";
+export {runRuntimeRecoveryProcessMatrix} from "./runtime-recovery-process.js";
+export type {
+  RuntimeRecoveryProcessOptions,
+  RuntimeRecoveryProcessReport,
+} from "./runtime-recovery-process.js";
 export type {
   RuntimeSmokeAgent,
   RuntimeSmokeDependencies,

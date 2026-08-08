@@ -1,4 +1,4 @@
-import {mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Worker} from "node:worker_threads";
@@ -107,6 +107,27 @@ describe("durable event cursor store", () => {
     expect(() => store.save("default", "platform", "agent_a", -1)).toThrowError(
       expect.objectContaining({code: "invalid_event_cursor"}),
     );
+  });
+
+  it("recovers a PID-reused cursor lock under the acquisition mutex", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createEventCursorStore({paths});
+    const lock = `${paths.eventCursors}.lock`;
+    expect(store.get("default", "platform", "agent_a")).toBe(0);
+    writeFileSync(lock, `${JSON.stringify({
+      pid: process.pid,
+      lock_id: "cursor_lock_stale_identity",
+      process_token: "0".repeat(64),
+      created_at: new Date().toISOString(),
+    })}\n`, {encoding: "utf8", mode: 0o600});
+
+    expect(store.save("default", "platform", "agent_a", 1)).toMatchObject({
+      ok: true,
+      event_id: 1,
+    });
+    expect(existsSync(lock)).toBe(false);
+    expect(statSync(join(paths.state, ".commons-file-lock-mutex.db")).mode & 0o777).toBe(0o600);
   });
 
   it("allows only one live subscriber for the same durable cursor", () => {

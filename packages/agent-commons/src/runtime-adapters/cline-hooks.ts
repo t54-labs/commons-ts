@@ -340,6 +340,7 @@ function withMutation<T>(input: ClineRuntimeHookLocation, action: () => T): T {
     busy_code: "cline_hooks_busy",
     busy_details: {path: directory},
     busy_remediation: "Wait for the other hook update to finish, then retry.",
+    mutex_database: join(directory, ".commons-file-lock-mutex.db"),
   }, action);
 }
 
