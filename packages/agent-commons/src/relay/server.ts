@@ -5,8 +5,8 @@ import {performance} from "node:perf_hooks";
 import Fastify from "fastify";
 import type {FastifyError, FastifyInstance, FastifyReply, FastifyRequest} from "fastify";
 import type {CommonsPaths} from "../config/index.js";
-import {RelayDenied, RelayError} from "../contracts/index.js";
-import type {RelayLeasePayload} from "../contracts/index.js";
+import {ConsoleLoginRequestSchema, RelayDenied, RelayError} from "../contracts/index.js";
+import type {ConsoleWorkspace, RelayLeasePayload} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import {openRelayStore} from "../storage/index.js";
 import type {RelayAgentPayload, RelayStore} from "../storage/index.js";
@@ -22,6 +22,14 @@ import {
   type RelayDatabaseOperation,
   type RelayOperationalLogSink,
 } from "./operational-observability.js";
+import {
+  CONSOLE_COOKIE_NAME,
+  CONSOLE_SESSION_TTL_SECONDS,
+  consoleSessionCookie,
+  cookieValue,
+  encodeConsoleSession,
+  verifyConsoleSession,
+} from "./console-session.js";
 
 const MAX_REQUEST_BODY_BYTES = 1_048_576;
 const MAX_QUERY_LIMIT = 10_000;
@@ -29,6 +37,9 @@ const MAX_QUERY_LIMIT = 10_000;
 export interface CreateRelayServerOptions {
   paths: CommonsPaths;
   token: string;
+  consoleToken?: string;
+  workspaceId?: string;
+  workspaceName?: string;
   databasePath?: string;
   store?: RelayStore;
   eventPollIntervalMs?: number;
@@ -316,6 +327,13 @@ function configureErrors(
 
 export function createRelayServer(options: CreateRelayServerOptions): RelayServer {
   if (!options.token) throw new RelayError("COMMONS_RELAY_TOKEN is required");
+  const consoleToken = options.consoleToken ?? options.token;
+  if (!consoleToken) throw new RelayError("COMMONS_CONSOLE_TOKEN is required");
+  const consoleWorkspace: ConsoleWorkspace = {
+    id: options.workspaceId ?? "default",
+    name: options.workspaceName ?? "Commons Team",
+    relay: "commons-relay",
+  };
   const eventPollIntervalMs = options.eventPollIntervalMs ?? 1_000;
   const eventStreamLifetimeMs = options.eventStreamLifetimeMs ?? 25_000;
   const eventBatchSize = options.eventBatchSize ?? 100;
@@ -407,6 +425,80 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
     });
   }
 
+  function requireConsoleAuth(request: FastifyRequest): void {
+    const session = cookieValue(request.headers.cookie, CONSOLE_COOKIE_NAME);
+    if (verifyConsoleSession(consoleToken, session)) return;
+    throw new RelayError("console authentication required", {
+      code: "console_unauthorized",
+      statusCode: 401,
+    });
+  }
+
+  function consoleCookieHeader(request: FastifyRequest, value: string, maxAge: number): string {
+    const host = request.headers.host;
+    const forwarded = request.headers["x-forwarded-proto"];
+    return consoleSessionCookie(value, maxAge, {
+      ...(host === undefined ? {} : {host}),
+      ...(forwarded === undefined
+        ? {}
+        : {forwardedProto: Array.isArray(forwarded) ? forwarded[0] : forwarded}),
+    });
+  }
+
+  async function streamActivityEvents(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    loadEvents: (afterEventId: number) => ReturnType<RelayStore["consoleEventsAfter"]>,
+  ): Promise<void> {
+    const query = request.query as Record<string, unknown>;
+    let afterEventId = eventCursor(request, query);
+    const controller = new AbortController();
+    const response = reply.raw;
+    const closeStream = (): void => controller.abort();
+    let streamRegistered = false;
+    eventStreams.add(controller);
+    response.once("close", closeStream);
+    reply.hijack();
+    response.writeHead(200, {
+      "Cache-Control": "no-cache, no-store",
+      Connection: "keep-alive",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+      "X-Request-ID": String(request.id),
+    });
+    response.flushHeaders();
+    streamRegistered = true;
+    observability.streamOpened(String(request.id));
+    const deadline = Date.now() + eventStreamLifetimeMs;
+    try {
+      while (!controller.signal.aborted && Date.now() < deadline) {
+        const events = loadEvents(afterEventId);
+        if (events.length > 0) {
+          for (const event of events) {
+            afterEventId = event.event_id;
+            await writeStreamChunk(
+              response,
+              `id: ${event.event_id}\nevent: activity\ndata: ${canonicalJson(event)}\n\n`,
+              controller.signal,
+            );
+          }
+        } else {
+          await writeStreamChunk(response, ": keep-alive\n\n", controller.signal);
+        }
+        await abortableDelay(eventPollIntervalMs, controller.signal);
+      }
+    } catch (error: unknown) {
+      if (!controller.signal.aborted && !response.destroyed) response.destroy(error as Error);
+    } finally {
+      eventStreams.delete(controller);
+      if (streamRegistered) observability.streamClosed(String(request.id));
+      response.off("close", closeStream);
+      if (!response.destroyed && !response.writableEnded) response.end();
+      finishRequest(request, reply);
+    }
+  }
+
   app.addHook("onRequest", async (request, reply) => {
     requestStartedAt.set(request, performance.now());
     observability.requestStarted();
@@ -435,6 +527,158 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       ready: status.ready,
       ...(status.reason === null ? {} : {reason: status.reason}),
     };
+  });
+
+  app.post(
+    "/v1/console/session",
+    {schema: {body: ConsoleLoginRequestSchema}},
+    async (request, reply) => {
+      const supplied = String((request.body as {token?: unknown}).token ?? "");
+      if (!supplied || !secureEqual(supplied, consoleToken)) {
+        throw new RelayError("invalid console access token", {
+          code: "console_invalid_token",
+          statusCode: 401,
+        });
+      }
+      const session = encodeConsoleSession(consoleToken);
+      void reply.header(
+        "Set-Cookie",
+        consoleCookieHeader(request, session, CONSOLE_SESSION_TTL_SECONDS),
+      );
+      return {ok: true, role: "operator", expires_in: CONSOLE_SESSION_TTL_SECONDS};
+    },
+  );
+
+  app.get("/v1/console/session", async (request) => {
+    requireConsoleAuth(request);
+    return {ok: true, role: "operator"};
+  });
+
+  app.delete("/v1/console/session", async (request, reply) => {
+    void reply.header("Set-Cookie", consoleCookieHeader(request, "", 0));
+    return {ok: true};
+  });
+
+  app.get("/v1/console/overview", async (request) => {
+    requireConsoleAuth(request);
+    return store.consoleOverview(consoleWorkspace);
+  });
+
+  app.get("/v1/console/projects", async (request) => {
+    requireConsoleAuth(request);
+    return {projects: store.consoleProjects()};
+  });
+
+  app.get("/v1/console/village", async (request) => {
+    requireConsoleAuth(request);
+    return store.consoleVillage(consoleWorkspace);
+  });
+
+  app.get("/v1/console/directory", async (request) => {
+    requireConsoleAuth(request);
+    return store.consoleDirectory(consoleWorkspace);
+  });
+
+  app.get("/v1/console/day", async (request) => {
+    requireConsoleAuth(request);
+    const query = request.query as Record<string, unknown>;
+    const before = integerQuery(query, "before", 0, 0, Number.MAX_SAFE_INTEGER);
+    return store.consoleDayActivity(queryValue(query, "date"), {
+      ...(query["project_id"] ? {projectId: String(query["project_id"])} : {}),
+      limit: integerQuery(query, "limit", 200, 1, 500),
+      ...(before > 0 ? {beforeEventId: before} : {}),
+    });
+  });
+
+  app.get("/v1/console/projects/:projectId", async (request) => {
+    requireConsoleAuth(request);
+    const params = request.params as {projectId: string};
+    return store.consoleProject(params.projectId);
+  });
+
+  app.get("/v1/console/projects/:projectId/agents/:agentId", async (request) => {
+    requireConsoleAuth(request);
+    const params = request.params as {projectId: string; agentId: string};
+    const query = request.query as Record<string, unknown>;
+    return store.consoleAgentDetail(params.projectId, params.agentId, {
+      limit: integerQuery(query, "limit", 20, 1, 100),
+      ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+    });
+  });
+
+  app.get("/v1/console/projects/:projectId/:view", async (request) => {
+    requireConsoleAuth(request);
+    const params = request.params as {projectId: string; view: string};
+    const query = request.query as Record<string, unknown>;
+    const projectId = params.projectId;
+    const view = params.view;
+    if (view === "summary") return store.consoleProjectOverview(projectId);
+    const paginated = ["limit", "cursor", "filter", "q"].some((key) => Object.hasOwn(query, key));
+    if (view === "agents") {
+      if (!paginated) return {project: store.consoleProjectSummary(projectId), agents: store.consoleAgents(projectId)};
+      return store.consoleAgentsPage(projectId, {
+        limit: integerQuery(query, "limit", 50, 1, 100),
+        ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+        filter: queryValue(query, "filter", "active"),
+        query: queryValue(query, "q", ""),
+      });
+    }
+    if (view === "tasks") {
+      if (!paginated) return {project: store.consoleProjectSummary(projectId), tasks: store.consoleTasks(projectId)};
+      return store.consoleTasksPage(projectId, {
+        limit: integerQuery(query, "limit", 50, 1, 100),
+        ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+        filter: queryValue(query, "filter", "all"),
+        query: queryValue(query, "q", ""),
+      });
+    }
+    if (["messages", "broadcasts", "direct_messages"].includes(view)) {
+      const audience =
+        view === "broadcasts" ? "broadcast" : view === "direct_messages" ? "direct" : "all";
+      if (!paginated) {
+        return {
+          project: store.consoleProjectSummary(projectId),
+          [view]: store.consoleMessages(projectId, 200, audience),
+        };
+      }
+      const page = store.consoleMessagesPage(projectId, audience, {
+        limit: integerQuery(query, "limit", 50, 1, 100),
+        ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+        query: queryValue(query, "q", ""),
+      });
+      return {project: page.project, [view]: page.broadcasts, page: page.page};
+    }
+    if (view === "leases") {
+      if (!paginated) return {project: store.consoleProjectSummary(projectId), leases: store.consoleLeases(projectId)};
+      return store.consoleLeasesPage(projectId, {
+        limit: integerQuery(query, "limit", 50, 1, 100),
+        ...(query["cursor"] ? {cursor: String(query["cursor"])} : {}),
+        filter: queryValue(query, "filter", "all"),
+        query: queryValue(query, "q", ""),
+      });
+    }
+    if (view === "activity") {
+      return {
+        project: store.consoleProjectSummary(projectId),
+        activity: store.consoleActivity(
+          projectId,
+          integerQuery(query, "limit", 80, 1, 100),
+        ),
+      };
+    }
+    throw new RelayError(`unknown console project view: ${view}`, {
+      code: "not_found",
+      statusCode: 404,
+    });
+  });
+
+  app.get("/v1/console/events", async (request, reply) => {
+    requireConsoleAuth(request);
+    const query = request.query as Record<string, unknown>;
+    const projectId = query["project_id"] ? String(query["project_id"]) : null;
+    await streamActivityEvents(request, reply, (afterEventId) =>
+      store.consoleEventsAfter(projectId, afterEventId, eventBatchSize),
+    );
   });
 
   app.get("/v1/operations", async (request) => {
@@ -514,52 +758,9 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       requireAuth(request);
       const query = request.query as Record<string, unknown>;
       const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
-      let afterEventId = eventCursor(request, query);
-      const controller = new AbortController();
-      const response = reply.raw;
-      const closeStream = (): void => controller.abort();
-      let streamRegistered = false;
-      eventStreams.add(controller);
-      response.once("close", closeStream);
-      reply.hijack();
-      response.writeHead(200, {
-        "Cache-Control": "no-cache, no-store",
-        Connection: "keep-alive",
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "X-Accel-Buffering": "no",
-        "X-Content-Type-Options": "nosniff",
-        "X-Request-ID": String(request.id),
-      });
-      response.flushHeaders();
-      streamRegistered = true;
-      observability.streamOpened(String(request.id));
-      const deadline = Date.now() + eventStreamLifetimeMs;
-      try {
-        while (!controller.signal.aborted && Date.now() < deadline) {
-          const events = store.eventsAfter(projectId, afterEventId, eventBatchSize);
-          if (events.length > 0) {
-            for (const event of events) {
-              afterEventId = event.event_id;
-              await writeStreamChunk(
-                response,
-                `id: ${event.event_id}\nevent: activity\ndata: ${canonicalJson(event)}\n\n`,
-                controller.signal,
-              );
-            }
-          } else {
-            await writeStreamChunk(response, ": keep-alive\n\n", controller.signal);
-          }
-          await abortableDelay(eventPollIntervalMs, controller.signal);
-        }
-      } catch (error: unknown) {
-        if (!controller.signal.aborted && !response.destroyed) response.destroy(error as Error);
-      } finally {
-        eventStreams.delete(controller);
-        if (streamRegistered) observability.streamClosed(String(request.id));
-        response.off("close", closeStream);
-        if (!response.destroyed && !response.writableEnded) response.end();
-        finishRequest(request, reply);
-      }
+      await streamActivityEvents(request, reply, (afterEventId) =>
+        store.consoleEventsAfter(projectId, afterEventId, eventBatchSize),
+      );
     },
   );
 
@@ -579,6 +780,20 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       return queryValue(query, "envelope", "false").toLowerCase() === "true"
         ? result
         : result.messages;
+    },
+  );
+
+  app.get(
+    "/v1/audit",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      return store.consoleActivity(
+        projectId,
+        integerQuery(query, "limit", 50, 1, 500),
+      );
     },
   );
 
@@ -757,6 +972,15 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
   );
 
   app.setNotFoundHandler(async (request, reply: FastifyReply) => {
+    if (request.url.startsWith("/v1/console")) {
+      requireConsoleAuth(request);
+      await reply.code(404).send({
+        error: "not found",
+        error_code: "not_found",
+        error_source: "commons-relay",
+      });
+      return;
+    }
     if (request.url.startsWith("/v1/")) requireAuth(request);
     await reply.code(404).send({error: "not found"});
   });

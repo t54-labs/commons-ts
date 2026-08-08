@@ -121,4 +121,8 @@ export type {
   ConsoleWorkspace,
   ConsoleWorkspaceBroadcast,
 } from "./console.js";
-export {CONSOLE_CONTRACT_VERSION, consoleContractDocument} from "./console-artifacts.js";
+export {
+  CONSOLE_CONTRACT_VERSION,
+  consoleContractDocument,
+  consoleOpenApiDocument,
+} from "./console-artifacts.js";

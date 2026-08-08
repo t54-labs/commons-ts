@@ -22,7 +22,7 @@
     "test:gate:m7": "node scripts/run-m7-gate.mjs",
     "test:gate:m8": "npm run test:runtime:recovery:package --workspace agent-commons",
     "test:gate:m8:codex-authenticated": "npm run test:runtime:host:codex --workspace agent-commons",
-    "test:gate:m9:console": "npm run test:console:contracts --workspace agent-commons && npm run build --workspace @agent-commons/console && npm run test:unit --workspace @agent-commons/console",
+    "test:gate:m9:console": "npm run test:console:relay --workspace agent-commons && npm run build --workspace @agent-commons/console && npm run test:unit --workspace @agent-commons/console && npm run test:e2e --workspace @agent-commons/console",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {

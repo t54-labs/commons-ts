@@ -128,6 +128,17 @@ export type {
   LocalTaskUpdateInput,
 } from "./local-tasks.js";
 export {openRelayStore} from "./relay-store.js";
+export {createRelayConsoleOperations} from "./relay-console.js";
+export type {
+  CreateRelayConsoleOperationsOptions,
+  RelayConsoleAgentFilter,
+  RelayConsoleDayOptions,
+  RelayConsoleLeaseFilter,
+  RelayConsoleListOptions,
+  RelayConsoleMessageAudience,
+  RelayConsoleOperations,
+  RelayConsoleTaskFilter,
+} from "./relay-console.js";
 export {
   RELAY_MIGRATION_MARKERS,
   RELAY_SCHEMA_COLUMNS,

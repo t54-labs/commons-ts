@@ -976,7 +976,7 @@ implied by guarded-operation reconciliation.
 **Exit gate:** mixed clients pass all protocol tests, subscriptions recover
 without message loss, and the Relay is ready for shadow operation.
 
-**Implementation status (2026-08-07): complete.** M7.3 and M7.4 are
+**Implementation status (2026-08-08): complete.** M7.3 and M7.4 are
 implemented. Exact Relay events
 are journaled idempotently in a private, Project-scoped SQLite database before
 the transport cursor advances. Startup, reconnect, and event reconciliation
@@ -993,6 +993,11 @@ changing the frozen Python command surface. A real child-process E2E proves Rela
 missed-event replay, POSIX `SIGSTOP`/`SIGCONT` suspend/resume, and dynamic target
 addition/removal against real SQLite files. This proves transport delivery and
 durable local recovery; runtime wake and context injection remain owned by M8.
+M7.11 and M7.12 are also complete: the TypeScript Relay exposes the bearer-authenticated
+audit endpoint, durable project/global Console SSE, HMAC-signed 12-hour operator
+sessions, and every read-only workspace, project, Agent, task, message, lease,
+village, directory, and UTC-calendar view. These routes are covered by real-socket
+tests, the frozen Python response corpus, generated OpenAPI, and the M9 browser gate.
 The M7.13 operational slices preserve the exact public liveness response
 and add coarse readiness, authenticated operational state and Prometheus
 metrics, server-generated request IDs, fixed-cardinality request latency
@@ -1223,32 +1228,33 @@ support claim depends only on copying a Skill file.
 
 **Objective:** move existing TypeScript apps and eliminate Python support tools.
 
-M9.1 is complete. The React/Phaser Console was imported without a UI redesign
+M9.1 through M9.4 are complete. The React/Phaser Console was imported without a UI redesign
 from the frozen source commit into `apps/console`; every visual asset, map
 definition, and runtime UI implementation is byte-identical to that baseline.
 The former hand-written `types.ts` now re-exports schema-derived Console
 protocol types from `agent-commons`, and `api.ts` has type-only signature
 changes to consume the session contracts. The Console
 production build and its eight navigation/sprite unit tests pass. A committed,
-framework-independent JSON Schema artifact is regenerated from the same
-TypeBox sources and freshness-checked by the gate. The complete response
+framework-independent JSON Schema artifact and OpenAPI 3.1 route document are
+regenerated from the same TypeBox sources and freshness-checked by the gate. The complete response
 allowlists also validate all 14 authenticated endpoints exercised from the
-frozen Python Console fixture. OpenAPI path generation remains in M9.2 because
-the TypeScript route definitions do not exist yet. Browser E2E continues under
-M9.2 when the Python fixture server is replaced by a real TypeScript Relay
-testkit. The current
-bounded gate is `npm run test:gate:m9:console`; M9.2 extends that same gate with
-Playwright.
+frozen Python Console fixture. The Python fixture server has been replaced by a
+private TypeScript testkit that seeds a real Relay and SQLite database. The
+unchanged Playwright suite now exercises that process through real HTTP and SSE:
+30 browser cases pass across desktop and mobile, with 10 intentional
+project-specific skips. The bounded gate is `npm run test:gate:m9:console`, and
+`.github/workflows/m9-console.yml` installs Chromium and runs it on every pull
+request and `main` push.
 
 - **M9.1:** Move the React/Phaser Console into `apps/console` without UI redesign
   and bind it to generated protocol types. Complete.
 - **M9.2:** Replace the Python Console fixture server with the TypeScript Relay
-  testkit and reproduce every seeded scenario.
+  testkit and reproduce every seeded scenario. Complete.
 - **M9.3:** Preserve project-switch request cancellation, large-project bounds,
   pagination, active/registered semantics, direct/broadcast separation, and
-  activity timeline behavior.
+  activity timeline behavior. Complete.
 - **M9.4:** Port Phaser navigation, collision, z-order, hover, fullscreen,
-  district pagination, and sprite geometry tests.
+  district pagination, and sprite geometry tests. Complete.
 - **M9.5:** Port every Pillow asset script to TypeScript with deterministic
   `sharp` pipelines and pure geometry functions.
 - **M9.6:** Add pixel, alpha, dimensions, atlas metadata, collision-mask, and

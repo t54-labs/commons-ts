@@ -70,10 +70,16 @@ export async function executeRelayCommand(
     serveUsage,
   );
   const token = options["token"] ?? context.environment["COMMONS_RELAY_TOKEN"] ?? "";
+  const consoleToken = context.environment["COMMONS_CONSOLE_TOKEN"];
+  const workspaceId = context.environment["COMMONS_WORKSPACE_ID"];
+  const workspaceName = context.environment["COMMONS_WORKSPACE_NAME"];
   const backupMaxAgeSeconds = backupMaximumAge(context.environment, serveUsage);
   const server = createRelayServer({
     paths: context.paths,
     token,
+    ...(consoleToken ? {consoleToken} : {}),
+    ...(workspaceId === undefined ? {} : {workspaceId}),
+    ...(workspaceName === undefined ? {} : {workspaceName}),
     ...(options["db"] === undefined ? {} : {databasePath: options["db"]}),
     ...(backupMaxAgeSeconds === undefined ? {} : {backupMaxAgeSeconds}),
     operationalLog: (record) => context.io.stderr(`${canonicalJson(record)}\n`),

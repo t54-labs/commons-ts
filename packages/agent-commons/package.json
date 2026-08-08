@@ -31,6 +31,7 @@
     "test": "npm run build && node scripts/generate-console-contracts.mjs --check && vitest run --maxWorkers=2",
     "generate:console:contracts": "npm run build && node scripts/generate-console-contracts.mjs",
     "test:console:contracts": "npm run build && node scripts/generate-console-contracts.mjs --check && vitest run test/console-contracts.test.ts",
+    "test:console:relay": "npm run build && node scripts/generate-console-contracts.mjs --check && vitest run test/console-contracts.test.ts test/console-session.test.ts test/console-fixture-parity.test.ts test/relay-console-store.test.ts test/relay-console-http.test.ts test/relay-console-cli-process.test.ts test/relay-sse.test.ts",
     "test:runtime:host:codex": "npm run build && node dist/testing/runtime-recovery-package-runner.js --authenticated-codex",
     "test:runtime:recovery": "npm run build && node dist/testing/runtime-recovery-runner.js",
     "test:runtime:recovery:package": "npm run build && node dist/testing/runtime-recovery-package-runner.js",

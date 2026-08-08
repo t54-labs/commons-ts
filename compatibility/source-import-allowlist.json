@@ -39,6 +39,10 @@
       "purpose": "Existing browser compiler behavior adapted to the TypeScript workspace"
     },
     {
+      "path": "web/playwright.config.ts",
+      "purpose": "Existing Console browser matrix adapted to a real TypeScript Relay fixture"
+    },
+    {
       "path": "web/assets-source/village/level-v3.json",
       "purpose": "Existing Phaser map geometry and collision metadata"
     },

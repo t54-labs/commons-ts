@@ -21,6 +21,7 @@ import {
   type ConsoleMessage,
   type ConsoleProjectSummary,
 } from "../src/contracts/console.js";
+import {consoleOpenApiDocument} from "../src/contracts/console-artifacts.js";
 
 const pythonFixture = JSON.parse(readFileSync(
   new URL("../../../compatibility/fixtures/console/python-0.4.json", import.meta.url),
@@ -207,5 +208,40 @@ describe("Console protocol contracts", () => {
       latest_event_id: 0,
       undeclared_private_state: true,
     })).toBe(false);
+  });
+
+  it("binds every Console route and SSE event to the generated OpenAPI document", () => {
+    const document = consoleOpenApiDocument() as {
+      openapi: string;
+      paths: Record<string, Record<string, unknown>>;
+      components: {schemas: Record<string, unknown>; securitySchemes: Record<string, unknown>};
+    };
+    expect(document.openapi).toBe("3.1.0");
+    expect(Object.keys(document.paths).toSorted()).toEqual([
+      "/v1/console/day",
+      "/v1/console/directory",
+      "/v1/console/events",
+      "/v1/console/overview",
+      "/v1/console/projects",
+      "/v1/console/projects/{projectId}",
+      "/v1/console/projects/{projectId}/activity",
+      "/v1/console/projects/{projectId}/agents",
+      "/v1/console/projects/{projectId}/agents/{agentId}",
+      "/v1/console/projects/{projectId}/broadcasts",
+      "/v1/console/projects/{projectId}/direct_messages",
+      "/v1/console/projects/{projectId}/leases",
+      "/v1/console/projects/{projectId}/messages",
+      "/v1/console/projects/{projectId}/summary",
+      "/v1/console/projects/{projectId}/tasks",
+      "/v1/console/session",
+      "/v1/console/village",
+    ]);
+    expect(document.components.securitySchemes).toHaveProperty("consoleSession");
+    expect(document.components.schemas).toEqual(
+      expect.objectContaining({Overview: expect.any(Object), ActivityEvent: expect.any(Object), Error: expect.any(Object)}),
+    );
+    expect(document.paths["/v1/console/events"]?.["get"]).toEqual(
+      expect.objectContaining({operationId: "streamConsoleEvents"}),
+    );
   });
 });

@@ -34,6 +34,8 @@ import {
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
+import {createRelayConsoleOperations} from "./relay-console.js";
+import type {RelayConsoleOperations} from "./relay-console.js";
 import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
 import {relayPresence} from "./relay-presence.js";
@@ -122,7 +124,7 @@ export interface RelayOperationalStatus {
   };
 }
 
-export interface RelayStore {
+export interface RelayStore extends RelayConsoleOperations {
   readonly path: string;
   journalMode(): string;
   foreignKeysEnabled(): boolean;
@@ -924,6 +926,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     appendAudit: (eventType, payload, createdAt, projectId, actorAgentId) =>
       appendRelayAudit(database, eventType, payload, createdAt, projectId, actorAgentId),
   });
+  const consoleOperations = createRelayConsoleOperations({database, now, nowSeconds});
 
   function operationalStatus(): RelayOperationalStatus {
     const expected = [...RELAY_MIGRATION_MARKERS];
@@ -1083,6 +1086,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     ...messages,
     ...leases,
     ...tasks,
+    ...consoleOperations,
     eventsAfter: (projectId, afterEventId, limit = 100) => {
       const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
       const rows = database

@@ -81,7 +81,13 @@
       "owners": ["packages/agent-commons/src/storage", "packages/agent-commons/src/core", "packages/agent-commons/src/relay", "packages/agent-commons/src/runtime"],
       "milestones": ["M4", "M7"],
       "evidence": ["Relay schema migration matrix", "no-literal-auto registration storage", "four-way protocol E2E", "Console API and SSE E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "real SQLite schema, migration, WAL, backup, fencing, task, message, receipt, and audit suites",
+        "user-attributed registration and legacy Agent compatibility without invented identities",
+        "mixed Python and TypeScript client/Relay process matrix with durable SSE replay",
+        "real-socket Console session, every read-only route, project/global SSE, generated OpenAPI, and desktop/mobile Playwright E2E"
+      ]
     },
     {
       "source": "commons/remote.py",
@@ -198,10 +204,11 @@
       "implementedEvidence": [
         "all runtime UI implementation except type-only API annotations is byte-identical to source commit 88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
         "the type facade and API annotations consume TypeBox schema-derived agent-commons Console contracts",
-        "a committed JSON Schema document is generated from and freshness-checked against those TypeBox sources",
+        "committed JSON Schema and OpenAPI 3.1 documents are generated from and freshness-checked against those TypeBox sources",
         "all 14 session and Console endpoints exercised by the frozen Python fixture validate against the response allowlists",
         "Vite production build passes with the preserved /app/ base path",
-        "eight imported Phaser navigation and sprite geometry tests pass"
+        "eight imported Phaser navigation and sprite geometry tests pass",
+        "the imported browser suite passes 30 desktop/mobile cases against the real TypeScript Relay with 10 intentional skips"
       ]
     },
     {
@@ -220,7 +227,12 @@
       "owners": ["packages/agent-commons/test", "apps/console"],
       "milestones": ["M9"],
       "evidence": ["Console uses real TypeScript Relay fixture process", "no Python fixture dependency"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "TypeScript fixture seeds the same stable 60-Agent, two-Project scenario through Relay store operations",
+        "Playwright starts the real TypeScript Relay and isolated SQLite database with no Python server",
+        "30 desktop/mobile browser cases pass with 10 intentional viewport-specific skips and bounded process cleanup"
+      ]
     },
     {
       "source": "web/scripts/build_layered_village_assets.py",

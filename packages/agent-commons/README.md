@@ -196,7 +196,11 @@ The packaged TypeScript Relay preserves `/health` for liveness and adds
 serve` writes allowlisted structured JSON logs to stderr without request
 content or credentials.
 
-Use `COMMONS_RELAY_TOKEN` instead of placing the token in shell arguments. The
+Use `COMMONS_RELAY_TOKEN` instead of placing the token in shell arguments.
+`COMMONS_CONSOLE_TOKEN` may provide a separate browser login credential; when
+it is unset or empty, Console login intentionally uses the Relay token.
+`COMMONS_WORKSPACE_ID` and `COMMONS_WORKSPACE_NAME` set the Console workspace
+identity returned by `commons relay serve`. The
 [operational observability boundary](../../docs/testing/relay-operational-observability.md)
 documents endpoint authentication, metrics cardinality, log privacy, schema
 versioning, and the remaining M7.13 work.
