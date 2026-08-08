@@ -4,12 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.app.json --noEmit && vite build",
+    "build": "npm run build:contracts && tsc -p tsconfig.app.json --noEmit && vite build",
+    "build:contracts": "npm run build --workspace agent-commons",
     "dev": "vite",
     "preview": "vite preview",
     "test": "vitest run src",
     "test:unit": "vitest run src",
-    "typecheck": "tsc -p tsconfig.app.json --noEmit"
+    "typecheck": "npm run build:contracts && tsc -p tsconfig.app.json --noEmit"
   },
   "dependencies": {
     "agent-commons": "0.5.0-alpha.0",

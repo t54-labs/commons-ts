@@ -31,6 +31,10 @@
       "purpose": "Existing Console build and local proxy behavior"
     },
     {
+      "path": "web/tsconfig.json",
+      "purpose": "Existing Console project-reference graph adapted to the TypeScript workspace"
+    },
+    {
       "path": "web/tsconfig.app.json",
       "purpose": "Existing browser compiler behavior adapted to the TypeScript workspace"
     },
