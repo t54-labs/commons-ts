@@ -13,7 +13,9 @@ into a repository, share it with another user, or reuse the team Relay token as
 the daemon token.
 
 `remote subscribe status --json` is the supported detailed interface. It exits
-with code 2 when the daemon, registry, or configured workers are not ready.
+with code 2 when the daemon, registry, or configured subscription workers are
+not ready. Runtime-wake target failures are reported in the authenticated
+detail without making unrelated subscription transport unavailable.
 This distinction matters: a live daemon can still be unable to deliver remote
 coordination events.
 
@@ -44,12 +46,25 @@ The public response contains only the PID and aggregate counters:
     "running": 2,
     "reconnecting": 0,
     "degraded": 0
+  },
+  "runtime_wake": {
+    "configured": 2,
+    "automatic": 1,
+    "running": 0,
+    "waiting_next_turn": 1,
+    "activating": 0,
+    "degraded": 0
   }
 }
 ```
 
 It never contains a remote, project, subscriber, Agent, cursor, message, task,
-lease, local path, or external error.
+lease, local path, or external error. `automatic` counts explicit resume/new-run
+targets; `waiting_next_turn` counts enabled default targets that deliberately do
+not launch a model; `activating` counts unfinished cross-database add sagas.
+Stale ambiguous activations and automatic-target failures increment `degraded`
+and make readiness false. Detailed phases and bounded error codes require the
+private daemon token.
 
 ## Automated evidence
 

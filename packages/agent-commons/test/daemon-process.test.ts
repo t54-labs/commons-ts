@@ -153,6 +153,14 @@ describe("commonsd real process lifecycle", () => {
       pid: child.pid,
       ready: true,
       subscriptions: {configured: 0, running: 0, reconnecting: 0, degraded: 0},
+      runtime_wake: {
+        configured: 0,
+        automatic: 0,
+        running: 0,
+        waiting_next_turn: 0,
+        activating: 0,
+        degraded: 0,
+      },
     });
     const publicSubscriptions = await fetch(`${url}/subscriptions`);
     expect(publicSubscriptions.status).toBe(401);
@@ -179,6 +187,13 @@ describe("commonsd real process lifecycle", () => {
       registry_supported_schema_version: 1,
       registry_error_code: null,
       workers: [],
+      runtime_wake: {
+        enabled: true,
+        ready: true,
+        configured: 0,
+        automatic: 0,
+        workers: [],
+      },
     });
     expect((await (await fetch(`${url}/status`)).json()) as Record<string, unknown>).toMatchObject({
       version: "0.5.0-alpha.0",
@@ -228,6 +243,14 @@ describe("commonsd real process lifecycle", () => {
       ready: false,
       reason: "subscription_registry_unavailable",
       subscriptions: {configured: 0, running: 0, reconnecting: 0, degraded: 0},
+      runtime_wake: {
+        configured: 0,
+        automatic: 0,
+        running: 0,
+        waiting_next_turn: 0,
+        activating: 0,
+        degraded: 0,
+      },
     });
 
     const status = invoke(home, port, "remote", "subscribe", "status");

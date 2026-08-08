@@ -1,5 +1,13 @@
 import {spawn, spawnSync, type ChildProcess} from "node:child_process";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
@@ -108,11 +116,40 @@ function startDaemon(home: string, port: number, token: string): ChildProcess {
       COMMONS_RELAY_TOKEN: token,
       COMMONS_SUBSCRIBER_REFRESH_MS: "25",
       COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS: "500",
+      COMMONS_RUNTIME_WAKE_POLL_MS: "25",
+      COMMONS_RUNTIME_WAKE_CONCURRENCY: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
   processes.push(child);
   return child;
+}
+
+function fakeCodexExecutable(root: string): string {
+  const path = join(root, "fake-codex.cjs");
+  writeFileSync(path, `#!/usr/bin/env node
+const {appendFileSync, readFileSync} = require("node:fs");
+const {join} = require("node:path");
+const stdin = readFileSync(0, "utf8");
+appendFileSync(
+  join(process.env.COMMONS_HOME, "wake-invocations.jsonl"),
+  JSON.stringify({argv: process.argv.slice(2), stdin}) + "\\n",
+  "utf8",
+);
+process.stdout.write(JSON.stringify({type: "turn.completed"}) + "\\n");
+`, {encoding: "utf8", mode: 0o700});
+  chmodSync(path, 0o700);
+  return path;
+}
+
+function wakeInvocations(home: string): Array<{argv: string[]; stdin: string}> {
+  const path = join(home, "wake-invocations.jsonl");
+  if (!existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as {argv: string[]; stdin: string});
 }
 
 function fetchSubscriptionStatus(home: string, url: string): Promise<Response> {
@@ -453,6 +490,233 @@ describe("supervised daemon remote subscription", () => {
   }, 20_000);
 
   it.skipIf(process.platform === "win32")(
+    "delivers opt-in automatic wake and recovers messages received while stopped",
+    async () => {
+      const root = temporaryDirectory("commons-daemon-runtime-wake-");
+      const relayHome = join(root, "relay-home");
+      const clientHome = join(root, "client-home");
+      mkdirSync(relayHome, {recursive: true});
+      mkdirSync(clientHome, {recursive: true});
+      const relayPort = await reservePort();
+      const daemonPort = await reservePort();
+      const relayUrl = `http://127.0.0.1:${String(relayPort)}`;
+      const token = "runtime-wake-process-secret";
+      const executable = fakeCodexExecutable(root);
+
+      const relay = startRelay(relayHome, relayPort, token);
+      const relayOutput = capture(relay);
+      await waitForListening(relay, relayOutput, "commons relay listening");
+      const paths = createCommonsPaths({COMMONS_HOME: clientHome});
+      const config = createRemoteConfigStore({
+        paths,
+        environment: {COMMONS_RELAY_TOKEN: token},
+      });
+      config.add({name: "default", url: relayUrl, project: "fixture"});
+      const client = createRelayClient({config, environment: {}});
+      clients.push(client);
+      const sender = await client.registerAgent({
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-runtime-wake-sender",
+      });
+      const reader = await client.registerAgent({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-runtime-wake-reader",
+      });
+      const wakes = openRuntimeWakeStore({paths});
+      wakes.upsertTarget({
+        remote: "default",
+        project: "fixture",
+        subscriber: "agent_reader",
+        agent_id: String(reader["agent_id"]),
+        runtime: "codex",
+        mode: "new_run",
+        executable,
+        workspace: clientHome,
+        timeout_seconds: 30,
+      });
+      wakes.close();
+
+      let daemon = startDaemon(clientHome, daemonPort, token);
+      let daemonOutput = capture(daemon);
+      await waitForListening(daemon, daemonOutput, "commonsd listening");
+      expect(invokeJson(
+        clientHome,
+        daemonPort,
+        token,
+        "remote",
+        "subscribe",
+        "add",
+        "--remote",
+        "default",
+        "--project",
+        "fixture",
+        "--agent",
+        String(reader["agent_id"]),
+        "--subscriber",
+        "agent_reader",
+      )).toMatchObject({
+        ok: true,
+        wake_target: {mode: "new_run", executable},
+      });
+
+      const firstBody = "REMOTE_BODY_MUST_NOT_REACH_RUNTIME";
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: firstBody,
+      });
+      await waitFor("first automatic runtime wake", () => wakeInvocations(clientHome).length === 1);
+      await waitFor("first delivered wake notification", () => {
+        const states = runtimeWakeStates(clientHome);
+        return states.length === 1 && states[0] === "delivered";
+      });
+      const first = wakeInvocations(clientHome)[0]!;
+      expect(first.argv).toEqual(expect.arrayContaining([
+        "exec",
+        "--json",
+        "--sandbox",
+        "read-only",
+      ]));
+      expect(first.stdin).toContain("Commons has durable coordination updates");
+      expect(first.stdin).not.toContain(firstBody);
+      const daemonUrl = `http://127.0.0.1:${String(daemonPort)}`;
+      const wakeStatus = (await (await fetchSubscriptionStatus(clientHome, daemonUrl)).json()) as {
+        runtime_wake?: Record<string, unknown>;
+      };
+      expect(wakeStatus.runtime_wake).toMatchObject({
+        ready: true,
+        configured: 1,
+        automatic: 1,
+        workers: [expect.objectContaining({deliveries: 1, last_outcome: "delivered"})],
+      });
+
+      expect(await stopChild(daemon)).toEqual({forced: false});
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "while automatic wake daemon is stopped",
+      });
+      daemon = startDaemon(clientHome, daemonPort, token);
+      daemonOutput = capture(daemon);
+      await waitForListening(daemon, daemonOutput, "commonsd listening");
+      await waitFor("automatic runtime wake after daemon restart", () =>
+        wakeInvocations(clientHome).length === 2,
+      );
+      await waitFor("restarted delivered wake notifications", () => {
+        const states = runtimeWakeStates(clientHome);
+        return states.length === 2 && states.every((state) => state === "delivered");
+      });
+      expect(await stopChild(daemon)).toEqual({forced: false});
+    },
+    35_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "recovers a stale activation only after the subscription registry commit",
+    async () => {
+      const root = temporaryDirectory("commons-daemon-activation-recovery-");
+      const relayHome = join(root, "relay-home");
+      const clientHome = join(root, "client-home");
+      mkdirSync(relayHome, {recursive: true});
+      mkdirSync(clientHome, {recursive: true});
+      const relayPort = await reservePort();
+      const daemonPort = await reservePort();
+      const relayUrl = `http://127.0.0.1:${String(relayPort)}`;
+      const token = "activation-recovery-process-secret";
+      const executable = fakeCodexExecutable(root);
+
+      const relay = startRelay(relayHome, relayPort, token);
+      const relayOutput = capture(relay);
+      await waitForListening(relay, relayOutput, "commons relay listening");
+      const paths = createCommonsPaths({COMMONS_HOME: clientHome});
+      const config = createRemoteConfigStore({
+        paths,
+        environment: {COMMONS_RELAY_TOKEN: token},
+      });
+      config.add({name: "default", url: relayUrl, project: "fixture"});
+      const client = createRelayClient({config, environment: {}});
+      clients.push(client);
+      const sender = await client.registerAgent({
+        runtime: "claude-code",
+        user_name: "Sergio",
+        handle: "sergio-activation-sender",
+      });
+      const reader = await client.registerAgent({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-activation-reader",
+      });
+      const scope = {
+        remote: "default",
+        project: "fixture",
+        subscriber: "agent_reader",
+      } as const;
+      const wakes = openRuntimeWakeStore({
+        paths,
+        now: () => new Date("2020-01-01T00:00:00Z"),
+      });
+      wakes.beginActivation({...scope, agent_id: String(reader["agent_id"])});
+      wakes.upsertTarget({
+        ...scope,
+        agent_id: String(reader["agent_id"]),
+        runtime: "codex",
+        mode: "new_run",
+        executable,
+        workspace: clientHome,
+        timeout_seconds: 30,
+      });
+      wakes.close();
+      const subscriptions = openRemoteSubscriptionStore({paths});
+      subscriptions.upsertTarget({
+        ...scope,
+        agent_id: String(reader["agent_id"]),
+        enabled: false,
+      });
+      const committed = subscriptions.upsertTarget({
+        ...scope,
+        agent_id: String(reader["agent_id"]),
+        enabled: true,
+      });
+      expect(committed.updated_at > "2020-01-01T00:00:00Z").toBe(true);
+      subscriptions.close();
+      await client.sendMessage({
+        sender_agent_id: sender["agent_id"],
+        recipient: "broadcast",
+        body: "activation recovery body must stay behind the Relay API",
+      });
+
+      const daemon = startDaemon(clientHome, daemonPort, token);
+      const daemonOutput = capture(daemon);
+      await waitForListening(daemon, daemonOutput, "commonsd listening");
+      await waitFor("automatic wake after activation recovery", () =>
+        wakeInvocations(clientHome).length === 1);
+      await waitFor("activation recovery delivery", () => {
+        const states = runtimeWakeStates(clientHome);
+        return states.length === 1 && states[0] === "delivered";
+      });
+      const inspection = openRuntimeWakeStore({paths});
+      try {
+        expect(inspection.getActivation(scope)).toBeNull();
+      } finally {
+        inspection.close();
+      }
+      const status = await fetchSubscriptionStatus(
+        clientHome,
+        `http://127.0.0.1:${String(daemonPort)}`,
+      );
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({
+        ready: true,
+        runtime_wake: {activating: 0, stale_activations: 0, degraded: 0},
+      });
+      expect(await stopChild(daemon)).toEqual({forced: false});
+    },
+    25_000,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "recovers across Relay restart, daemon suspension, and daemon restart",
     async () => {
       const root = temporaryDirectory("commons-daemon-subscription-process-");
@@ -559,6 +823,14 @@ describe("supervised daemon remote subscription", () => {
         pid: daemon.pid,
         ready: true,
         subscriptions: {configured: 1, running: 1, reconnecting: 0, degraded: 0},
+        runtime_wake: {
+          configured: 1,
+          automatic: 0,
+          running: 0,
+          waiting_next_turn: 0,
+          activating: 0,
+          degraded: 0,
+        },
       });
       for (const privateValue of [
         "default",

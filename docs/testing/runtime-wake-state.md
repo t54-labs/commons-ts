@@ -65,6 +65,15 @@ blocked or a removed target with a live tombstone, never an implicitly
 re-enabled runtime. Target and snapshot rows in the subscription registry also
 share one immutable Agent binding.
 
+`commonsd` treats an activation as recoverable only after 30 seconds and only
+when the subscription registry contains the same Agent, is enabled, and has an
+`updated_at` revision newer than the activation's `started_at`. That ordering
+proves the add saga reached its final registry commit. The daemon may then
+remove the abandoned activation intent. A missing, disabled, stale, mismatched,
+or unreadable registry row remains fail-closed: automatic delivery stays
+blocked, private status reports `runtime_wake_activation_stalled`, and daemon
+readiness is false until `subscribe add` is retried or the target is removed.
+
 ## Reconciliation ordering
 
 Each scope stores a monotonic Relay event high-water mark. A reconciliation
@@ -91,10 +100,19 @@ Pending message IDs are coalesced into one claim. Claims have:
 - the owner PID and process-start identity; and
 - after spawn, the child PID and process-start identity.
 
-The owner must renew the claim while its worker loop exists. An owner process
-that remains alive does not make an expired claim immortal, because the worker
-inside that process may have disappeared. After spawn, an expired claim is not
-reclaimed while the exact child process is alive. PID liveness alone is
+The claimed batch is also the durable scope execution lock. A second process
+cannot claim later pending rows for the same Relay/Project/subscriber while any
+valid claimed row remains, even when the first batch reached its size limit.
+Once the first batch completes, the next batch may be claimed. This preserves
+scope-level single-flight across competing daemon processes rather than only
+inside one daemon's memory.
+
+The owner must renew the claim while its worker loop exists. A claim with no
+attached child is immediately recoverable when the exact owner process is
+known dead, even before its TTL. An owner process that remains alive does not
+make an expired claim immortal, because the worker inside that process may have
+disappeared. After spawn, an expired claim is not reclaimed while the exact
+child process is alive. PID liveness alone is
 insufficient because a PID can be reused. Linux identities use
 `/proc/<pid>/stat` start time; macOS uses `ps` start time; Windows uses
 PowerShell process start ticks. If a process identity cannot be established,
@@ -164,6 +182,40 @@ allowlist entry from the embedding supervisor. The wrapper also starts with an
 empty Node `execArgv`, so a daemon launched with `--require`, `--import`, or a
 custom loader cannot execute that preload before claim attachment.
 
+## Daemon scheduling
+
+`commonsd` owns the production scheduler for enabled wake targets. A target in
+the default `next_turn` mode is reported as `waiting_next_turn` and is never
+used to start or resume a model process. Only an explicitly configured
+`new_run` or `session_resume` target is eligible for automatic delivery.
+
+The scheduler scans the private wake database on a bounded interval and is
+also notified after a subscription reconciliation. It enforces one in-flight
+delivery per Relay/Project/subscriber scope plus a bounded process-wide
+concurrency limit. A durable activation intent excludes the target until the
+cross-database add transaction has completed. Changing, disabling, or removing
+the target aborts the old generation and waits for the supervised child to
+exit before another claim can run.
+
+Daemon shutdown cancels subscription streams first, then aborts and joins all
+in-flight wake runners before closing the wake database. On restart, the
+scheduler reopens the same SQLite queue and claims unread IDs that arrived
+before or while the daemon was stopped. The model receives only the neutral
+Commons attention prompt; it must use the authenticated CLI to read the
+durable inbox, so Relay message bodies never cross the scheduler boundary.
+
+The scheduler defaults to a one-second scan and two concurrent automatic
+targets. Embedders may set `COMMONS_RUNTIME_WAKE_POLL_MS` and
+`COMMONS_RUNTIME_WAKE_CONCURRENCY`. Additional provider credential names are
+accepted only through the explicit safe-key list in
+`COMMONS_RUNTIME_WAKE_ALLOWED_ENV_KEYS`; preload and dynamic-loader variables
+remain forbidden.
+
+Public `GET /ready` reports identity-free runtime-wake counts only. Private
+`GET /subscriptions`, protected by the daemon token, adds per-target phase,
+delivery count, and bounded error codes without exposing message IDs, message
+bodies, credentials, prompts, transcripts, or runtime output.
+
 ## Evidence
 
 `runtime-wake-store.test.ts` uses real SQLite connections and covers:
@@ -188,6 +240,20 @@ coalesced success, next-turn deferral, fenced resume cleanup, structured-output
 validation, environment isolation, output-limit termination, target-disable
 cancellation, and kill-failure lock retention against real child processes.
 
-These suites prove durable state transitions plus the local supervised process
-boundary. Subscriber integration, real authenticated model receipt, and
-sleep/wake E2E remain separate M8.8-M8.10 gates.
+`runtime-wake-supervisor.test.ts` proves default next-turn deferral, activation
+gating, committed-registry activation recovery, stale-activation readiness
+failure, claimed-only crash recovery, cross-supervisor scope single-flight,
+bounded global concurrency, joined shutdown, automatic delivery, and
+target-generation cancellation.
+`daemon-subscription-process.test.ts` starts a real TypeScript Relay, real
+`commonsd`, and real SQLite databases. It proves an opt-in automatic target
+receives a neutral prompt, the Relay body is absent from model stdin, daemon
+shutdown is graceful, messages received while stopped remain durable, and a
+restarted daemon delivers them exactly once. A second process scenario leaves
+an old activation intent behind a newer enabled registry commit and proves the
+real daemon recovers that exact state before delivering queued attention.
+
+These suites prove durable state transitions, daemon scheduling, and the local
+supervised process boundary. Authenticated receipt by each real model host,
+native next-turn hook consumption, and the complete macOS/Linux sleep-wake
+matrix remain separate M8.8-M8.10 gates.

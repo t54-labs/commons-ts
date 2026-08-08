@@ -1125,9 +1125,18 @@ blocking model claims; malformed inbox records cannot manufacture a complete
 window; and target/snapshot bindings are immutable. The supervised runtime
 runner separately proves attach-before-model-start, bounded output and
 environment isolation, target cancellation, claim renewal, and fenced session
-resume against real child processes. Automatic daemon scheduling of that
-runner, next-turn hook delivery, authenticated host receipt, and the complete
-M8.10 cross-runtime matrix remain open.
+resume against real child processes. `commonsd` now schedules explicit
+`new_run` and `session_resume` targets with scope-level single-flight, bounded
+global concurrency, activation gating, target-generation cancellation, and
+graceful shutdown. Claimed rows now fence competing daemon processes and are
+reclaimed immediately when an unattached owner is known dead. Stale activation
+intents are completed only when a newer enabled subscription-registry revision
+proves the add saga committed; every ambiguous state degrades readiness and
+remains fail-closed. A real TypeScript Relay/daemon/SQLite process test proves
+neutral-prompt delivery, message-body isolation, stop-time durability, and
+automatic recovery after daemon restart. Default `next_turn` targets remain
+non-launching by design. Native next-turn hook delivery, authenticated receipt
+by each real host, and the complete M8.10 cross-runtime matrix remain open.
 
 - **M8.1:** Define one idempotent runtime-hook protocol for startup, resume,
   prompt, pre-tool, post-tool, compaction, completion, cancellation, crash, and
@@ -1150,7 +1159,8 @@ M8.10 cross-runtime matrix remain open.
   preflight. Complete.
 - **M8.8:** Connect the supervised subscriber to each runtime's validated wake
   surface and document whether it injects context, resumes a session, or starts
-  a new run.
+  a new run. In progress: durable scheduling for explicit resume/new-run targets
+  is complete; native next-turn delivery and authenticated host receipt remain.
 - **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
   duplicates, uninstall, and coexistence with user hooks/plugins.
 - **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including

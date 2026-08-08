@@ -21,8 +21,9 @@ commons remote subscribe remove \
 ```
 
 `add` verifies the Agent against the Relay, uses the Agent ID as the default
-subscriber ID, and starts or reuses `commonsd`. M8 runtime preflight will call
-this deterministic command; the Skill alone does not keep a process alive.
+subscriber ID, creates a non-launching `next_turn` wake target for supported
+runtimes, and starts or reuses `commonsd`. Runtime preflight calls this
+deterministic command; the Skill alone does not keep a process alive.
 During the Python compatibility window, a healthy Python 0.4 daemon returning
 404, or an earlier TypeScript daemon returning the incompatible old status
 shape, can be replaced only through the PID/process-identity guard.
@@ -40,6 +41,14 @@ replacement.
 - Adding, disabling, or removing a target takes effect without restarting the
   daemon.
 - Daemon shutdown cancels event streams and in-flight reconciliation requests.
+- Explicit `new_run` and `session_resume` wake targets are scheduled with one
+  durable claimed batch per scope and bounded global concurrency, including
+  when two daemon processes overlap. Default `next_turn` targets never launch
+  a model process.
+- A dead owner without an attached child is reclaimed from its exact process
+  identity. A live or unprovable child remains fenced.
+- Interrupted add activations recover only from a newer committed registry
+  revision; ambiguous activations fail readiness and stay blocked.
 - `GET /ready` exposes aggregate counts without identities; detailed
   `/subscriptions` requires the private `0600` daemon token while `/health`
   remains compatible with Python 0.4 clients.
@@ -62,10 +71,15 @@ message on behalf of an Agent.
 `daemon-subscription-process.test.ts` proves the first three rows with child
 processes and real SQLite files. POSIX suspend/resume is represented by
 `SIGSTOP` and `SIGCONT`; Windows skips only that platform-specific scenario.
+The same suite proves that an opt-in automatic wake survives daemon stop and
+restart without copying a Relay message body into model stdin.
 
 ## Explicit boundary
 
 The daemon can receive and persist work while Codex, Claude Code, or Cline is
-idle. It cannot make a stopped model loop consume that work by itself. M8 owns
-runtime hooks, notifications, resume behavior, and the honest capability
-matrix for each runtime.
+idle. It can start a separate new run or resume a known idle session only when
+that target is explicitly configured and its runtime capability validates.
+It cannot safely inject into an arbitrary interactive model loop. Default
+delivery therefore waits for the next native turn. M8 owns next-turn hooks,
+authenticated host evidence, and the honest capability matrix for each
+runtime.

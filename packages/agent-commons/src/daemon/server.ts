@@ -7,6 +7,9 @@ import {canonicalJson} from "../core/index.js";
 import {isPermissionError} from "../config/filesystem.js";
 import {openLocalStore} from "../storage/index.js";
 import {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
+import type {RunningRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
+import {startRuntimeWakeSupervisor} from "./runtime-wake-supervisor.js";
+import type {RunningRuntimeWakeSupervisor} from "./runtime-wake-supervisor.js";
 import {
   createDaemonControlToken,
   daemonControlTokenMatches,
@@ -22,6 +25,9 @@ export interface CommonsDaemonServerOptions {
   subscriptionRefreshIntervalMs?: number;
   subscriptionEventStreamTimeoutMs?: number;
   subscriptionRestartDelaysMs?: readonly number[];
+  runtimeWakePollIntervalMs?: number;
+  runtimeWakeConcurrency?: number;
+  runtimeWakeAllowedEnvironmentKeys?: readonly string[];
   stdout?(value: string): void;
 }
 
@@ -54,6 +60,12 @@ function configuredMilliseconds(
     throw new Error(`${name} must be a positive integer`);
   }
   return value;
+}
+
+function configuredList(environment: CommonsEnvironment, name: string): string[] {
+  const raw = environment[name];
+  if (raw === undefined || raw.trim() === "") return [];
+  return [...new Set(raw.split(",").map((value) => value.trim()).filter(Boolean))];
 }
 
 function writeJson(response: ServerResponse, status: number, payload: unknown): void {
@@ -99,20 +111,48 @@ export async function startCommonsDaemonServer(
   ensureDefaultCommonsConfig(options.paths);
   const initializedStore = openLocalStore({paths: options.paths});
   initializedStore.close();
-  const subscriptions = await startRemoteSubscriptionSupervisor({
-    paths: options.paths,
-    environment,
-    version,
-    refreshIntervalMs:
-      options.subscriptionRefreshIntervalMs ??
-      configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_REFRESH_MS", 1_000),
-    eventStreamTimeoutMs:
-      options.subscriptionEventStreamTimeoutMs ??
-      configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS", 35_000),
-    ...(options.subscriptionRestartDelaysMs === undefined
-      ? {}
-      : {restartDelaysMs: options.subscriptionRestartDelaysMs}),
-  });
+  let runtimeWakeNotify: ((scope: {
+    remote: string;
+    project: string;
+    subscriber: string;
+  }) => void) | null = null;
+  const subscriptions: RunningRemoteSubscriptionSupervisor =
+    await startRemoteSubscriptionSupervisor({
+      paths: options.paths,
+      environment,
+      version,
+      refreshIntervalMs:
+        options.subscriptionRefreshIntervalMs
+        ?? configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_REFRESH_MS", 1_000),
+      eventStreamTimeoutMs:
+        options.subscriptionEventStreamTimeoutMs
+        ?? configuredMilliseconds(environment, "COMMONS_SUBSCRIBER_STREAM_TIMEOUT_MS", 35_000),
+      ...(options.subscriptionRestartDelaysMs === undefined
+        ? {}
+        : {restartDelaysMs: options.subscriptionRestartDelaysMs}),
+      onWakeReconciled: (scope) => runtimeWakeNotify?.(scope),
+    });
+  let runtimeWakes: RunningRuntimeWakeSupervisor;
+  try {
+    runtimeWakes = await startRuntimeWakeSupervisor({
+      paths: options.paths,
+      environment,
+      pollIntervalMs:
+        options.runtimeWakePollIntervalMs
+        ?? configuredMilliseconds(environment, "COMMONS_RUNTIME_WAKE_POLL_MS", 1_000),
+      concurrency:
+        options.runtimeWakeConcurrency
+        ?? configuredMilliseconds(environment, "COMMONS_RUNTIME_WAKE_CONCURRENCY", 2),
+      allowedEnvironmentKeys:
+        options.runtimeWakeAllowedEnvironmentKeys
+        ?? configuredList(environment, "COMMONS_RUNTIME_WAKE_ALLOWED_ENV_KEYS"),
+      getSubscriptionTarget: (scope) => subscriptions.getTarget(scope),
+    });
+    runtimeWakeNotify = (scope) => runtimeWakes.notify(scope);
+  } catch (error: unknown) {
+    await subscriptions.close();
+    throw error;
+  }
   let daemonToken: string | null = null;
   let startupComplete = false;
   let closing = false;
@@ -132,7 +172,8 @@ export async function startCommonsDaemonServer(
     }
     if (pathname === "/ready") {
       const status = subscriptions.status();
-      const ready = startupComplete && !closing && status.ready;
+      const runtimeWakeStatus = runtimeWakes.status();
+      const ready = startupComplete && !closing && status.ready && runtimeWakeStatus.ready;
       writeJson(response, ready ? 200 : 503, {
         ok: ready,
         pid: process.pid,
@@ -141,14 +182,24 @@ export async function startCommonsDaemonServer(
           ? {reason: "daemon_starting"}
           : closing
             ? {reason: "daemon_stopping"}
-            : status.readiness_error_code === null
-              ? {}
-              : {reason: status.readiness_error_code}),
+            : status.readiness_error_code !== null
+              ? {reason: status.readiness_error_code}
+              : runtimeWakeStatus.readiness_error_code === null
+                ? {}
+                : {reason: runtimeWakeStatus.readiness_error_code}),
         subscriptions: {
           configured: status.configured,
           running: status.running,
           reconnecting: status.reconnecting,
           degraded: status.degraded,
+        },
+        runtime_wake: {
+          configured: runtimeWakeStatus.configured,
+          automatic: runtimeWakeStatus.automatic,
+          running: runtimeWakeStatus.running,
+          waiting_next_turn: runtimeWakeStatus.waiting_next_turn,
+          activating: runtimeWakeStatus.activating,
+          degraded: runtimeWakeStatus.degraded,
         },
       });
       return;
@@ -159,7 +210,15 @@ export async function startCommonsDaemonServer(
         writeJson(response, 401, {error: "unauthorized"});
         return;
       }
-      writeJson(response, 200, subscriptions.status());
+      const status = subscriptions.status();
+      const runtimeWakeStatus = runtimeWakes.status();
+      writeJson(response, 200, {
+        ...status,
+        ready: status.ready && runtimeWakeStatus.ready,
+        readiness_error_code:
+          status.readiness_error_code ?? runtimeWakeStatus.readiness_error_code,
+        runtime_wake: runtimeWakeStatus,
+      });
       return;
     }
     if (pathname !== "/status" && pathname !== "/events") {
@@ -192,7 +251,11 @@ export async function startCommonsDaemonServer(
       });
     });
   } catch (error: unknown) {
-    await subscriptions.close();
+    try {
+      await subscriptions.close();
+    } finally {
+      await runtimeWakes.close();
+    }
     throw error;
   }
   try {
@@ -211,7 +274,11 @@ export async function startCommonsDaemonServer(
       try {
         await subscriptions.close();
       } finally {
-        if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
+        try {
+          await runtimeWakes.close();
+        } finally {
+          if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
+        }
       }
     }
     throw error;
@@ -232,9 +299,13 @@ export async function startCommonsDaemonServer(
         try {
           await subscriptions.close();
         } finally {
-          removeOwnedPid(options.paths.daemonPid, process.pid);
-          if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
-          resolveWait?.();
+          try {
+            await runtimeWakes.close();
+          } finally {
+            removeOwnedPid(options.paths.daemonPid, process.pid);
+            if (daemonToken !== null) removeOwnedDaemonControlToken(options.paths, daemonToken);
+            resolveWait?.();
+          }
         }
       }
     })();

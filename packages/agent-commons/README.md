@@ -162,7 +162,11 @@ exit code zero when a valid run is incomplete. The repository document
 `commonsd` also supervises explicitly registered remote subscription targets.
 The [remote subscription test boundary](../../docs/testing/remote-subscription-supervision.md)
 documents cursor ordering, reconciliation, restart/suspend recovery, and the
-separate M8 runtime-wake boundary.
+runtime-wake boundary. Every supported subscription gets a non-launching
+`next_turn` wake target by default. Only an explicitly configured `new_run` or
+`session_resume` target may start a supervised runtime process; the process
+receives a neutral attention prompt and reads message contents through the
+authenticated Commons CLI.
 
 ```bash
 commons remote subscribe add --remote default --project example-app --agent agent_example
@@ -174,7 +178,8 @@ commons remote subscribe status
 private token in `~/.commons/commonsd.token`. Use the CLI for detailed status;
 do not copy or share the daemon token. The
 [daemon readiness and privacy boundary](../../docs/testing/daemon-readiness-privacy.md)
-defines degraded exit behavior and process-level evidence.
+defines degraded exit behavior, runtime-wake counters, and process-level
+evidence.
 
 ## Relay operations
 

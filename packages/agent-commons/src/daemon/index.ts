@@ -27,6 +27,14 @@ export type {
   RemoteSubscriptionWorkerStatus,
   RunningRemoteSubscriptionSupervisor,
 } from "./subscription-supervisor.js";
+export {startRuntimeWakeSupervisor} from "./runtime-wake-supervisor.js";
+export type {
+  RunningRuntimeWakeSupervisor,
+  RuntimeWakeSupervisorOptions,
+  RuntimeWakeSupervisorStatus,
+  RuntimeWakeSupervisorWorkerPhase,
+  RuntimeWakeSupervisorWorkerStatus,
+} from "./runtime-wake-supervisor.js";
 export type {DaemonControlOptions, DaemonStatus} from "./control.js";
 export {runCommonsDaemonUntilSignal, startCommonsDaemonServer} from "./server.js";
 export type {

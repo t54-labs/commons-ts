@@ -35,6 +35,7 @@ export {
 } from "./remote-subscription-store.js";
 export {openRuntimeWakeStore, RUNTIME_WAKE_SCHEMA_VERSION} from "./runtime-wake-store.js";
 export type {
+  RuntimeWakeActivation,
   RuntimeWakeClaim,
   RuntimeWakeNotification,
   RuntimeWakeNotificationState,

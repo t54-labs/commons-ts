@@ -189,6 +189,25 @@ export async function daemonSubscriptions(
     const status = subscriptions as Record<string, unknown>;
     const validCount = (value: unknown): boolean =>
       Number.isSafeInteger(value) && Number(value) >= 0;
+    const runtimeWake = status["runtime_wake"];
+    const validRuntimeWake =
+      runtimeWake !== null
+      && typeof runtimeWake === "object"
+      && !Array.isArray(runtimeWake)
+      && (runtimeWake as Record<string, unknown>)["enabled"] === true
+      && typeof (runtimeWake as Record<string, unknown>)["ready"] === "boolean"
+      && validCount((runtimeWake as Record<string, unknown>)["configured"])
+      && validCount((runtimeWake as Record<string, unknown>)["automatic"])
+      && validCount((runtimeWake as Record<string, unknown>)["running"])
+      && validCount((runtimeWake as Record<string, unknown>)["waiting_next_turn"])
+      && validCount((runtimeWake as Record<string, unknown>)["activating"])
+      && validCount((runtimeWake as Record<string, unknown>)["stale_activations"])
+      && validCount((runtimeWake as Record<string, unknown>)["degraded"])
+      && Number.isSafeInteger((runtimeWake as Record<string, unknown>)["schema_version"])
+      && Number.isSafeInteger(
+        (runtimeWake as Record<string, unknown>)["supported_schema_version"],
+      )
+      && Array.isArray((runtimeWake as Record<string, unknown>)["workers"]);
     const valid =
       status["enabled"] === true &&
       typeof status["ready"] === "boolean" &&
@@ -200,7 +219,8 @@ export async function daemonSubscriptions(
       Number.isSafeInteger(status["registry_supported_schema_version"]) &&
       (status["registry_error_code"] === null ||
         typeof status["registry_error_code"] === "string") &&
-      Array.isArray(status["workers"]);
+      Array.isArray(status["workers"]) &&
+      validRuntimeWake;
     if (!valid) {
       return {
         ok: false,

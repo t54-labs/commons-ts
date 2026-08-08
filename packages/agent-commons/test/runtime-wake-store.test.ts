@@ -426,6 +426,65 @@ describe("runtime wake store", () => {
     }
   });
 
+  it("uses the claimed batch as a cross-process scope lock and reclaims a dead owner", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    const current = new Date("2026-08-08T06:00:00Z");
+    const processTokens = new Map<number, string>([
+      [1001, "owner_1001"],
+      [1002, "owner_1002"],
+    ]);
+    const first = openRuntimeWakeStore({
+      paths,
+      now: () => current,
+      processId: 1001,
+      ownerProcessToken: "owner_1001",
+      processIdentityToken: (pid) => processTokens.get(pid) ?? null,
+      processExists: (pid) => processTokens.has(pid),
+      makeClaimId: () => "first_claim",
+    });
+    let competingSequence = 0;
+    const competing = openRuntimeWakeStore({
+      paths,
+      now: () => current,
+      processId: 1002,
+      ownerProcessToken: "owner_1002",
+      processIdentityToken: (pid) => processTokens.get(pid) ?? null,
+      processExists: (pid) => processTokens.has(pid),
+      makeClaimId: () => `competing_${String(++competingSequence)}`,
+    });
+    try {
+      first.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      });
+      first.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 1,
+        message_ids: Array.from({length: 101}, (_, index) => `msg_${String(index + 1)}`),
+        window_complete: true,
+      });
+      expect(first.claimPending({...scope, limit: 100, claim_ttl_seconds: 3_600}))
+        .toMatchObject({claim_id: "first_claim", notifications: {length: 100}});
+      expect(first.listNotifications(scope, ["pending"])).toHaveLength(1);
+      expect(competing.claimPending(scope)).toBeNull();
+
+      processTokens.delete(1001);
+      const reclaimed = competing.claimPending({...scope, limit: 100});
+      expect(reclaimed).toMatchObject({claim_id: "competing_1", notifications: {length: 100}});
+      competing.completeClaim(scope, "competing_1", 1);
+      const remainder = competing.claimPending(scope);
+      expect(remainder).toMatchObject({claim_id: "competing_2", notifications: {length: 1}});
+      competing.completeClaim(scope, "competing_2", 1);
+      expect(competing.listNotifications(scope, ["delivered"])).toHaveLength(101);
+    } finally {
+      first.close();
+      competing.close();
+    }
+  });
+
   it("fences claims when a target is changed, disabled, or removed", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     const store = openRuntimeWakeStore({
@@ -593,6 +652,12 @@ describe("runtime wake store", () => {
     try {
       expect(store.beginActivation({...scope, agent_id: "agent_1"})).toBe(true);
       expect(store.beginActivation({...scope, agent_id: "agent_1"})).toBe(false);
+      expect(store.getActivation(scope)).toMatchObject({
+        ...scope,
+        agent_id: "agent_1",
+        started_at: expect.any(String),
+      });
+      expect(store.listActivations()).toEqual([store.getActivation(scope)]);
       store.upsertTarget({
         ...scope,
         agent_id: "agent_1",
@@ -610,6 +675,7 @@ describe("runtime wake store", () => {
       expect(store.getAgentBinding(scope)).toBe("agent_1");
 
       expect(store.completeActivation({...scope, agent_id: "agent_1"})).toBe(true);
+      expect(store.getActivation(scope)).toBeNull();
       expect(store.claimPending(scope)).toMatchObject({
         claim_id: "claim_after_activation",
         notifications: [expect.objectContaining({message_id: "msg_during_activation"})],

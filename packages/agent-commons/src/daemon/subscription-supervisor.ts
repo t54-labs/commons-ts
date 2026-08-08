@@ -15,6 +15,7 @@ import {
   REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
   RUNTIME_WAKE_SCHEMA_VERSION,
   type RemoteSubscriptionSnapshot,
+  type RemoteSubscriptionScope,
   type RemoteSubscriptionTarget,
   type RuntimeWakeStore,
 } from "../storage/index.js";
@@ -84,6 +85,7 @@ export interface RemoteSubscriptionSupervisorOptions {
 }
 
 export interface RunningRemoteSubscriptionSupervisor {
+  getTarget(scope: RemoteSubscriptionScope): RemoteSubscriptionTarget | null;
   status(): RemoteSubscriptionSupervisorStatus;
   refresh(): Promise<void>;
   close(): Promise<void>;
@@ -430,6 +432,7 @@ export async function startRemoteSubscriptionSupervisor(
   }
 
   return {
+    getTarget: (scope) => store.getTarget(scope),
     status: () => {
       const statuses = [...workers.values()]
         .map((worker) => copyStatus(worker.status))

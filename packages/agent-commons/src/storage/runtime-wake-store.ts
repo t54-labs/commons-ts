@@ -121,6 +121,28 @@ CREATE TABLE IF NOT EXISTS runtime_wake_session_locks (
 );
 `;
 
+const sqliteRetrySignal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
+function isSqliteBusy(error: unknown): boolean {
+  return error !== null
+    && typeof error === "object"
+    && "code" in error
+    && (error.code === "SQLITE_BUSY" || error.code === "SQLITE_LOCKED");
+}
+
+function enableWalWithRetry(database: Database.Database, timeoutMs = 5_000): void {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      database.pragma("journal_mode = WAL");
+      return;
+    } catch (error: unknown) {
+      if (!isSqliteBusy(error) || Date.now() >= deadline) throw error;
+      Atomics.wait(sqliteRetrySignal, 0, 0, 10);
+    }
+  }
+}
+
 const defaultTimeoutSeconds = 300;
 const minimumTimeoutSeconds = 10;
 const maximumTimeoutSeconds = 1_800;
@@ -147,6 +169,11 @@ export interface RuntimeWakeTarget extends RuntimeWakeScope {
   enabled: boolean;
   generation: number;
   updated_at: string;
+}
+
+export interface RuntimeWakeActivation extends RuntimeWakeScope {
+  agent_id: string;
+  started_at: string;
 }
 
 export interface UpsertRuntimeWakeTarget extends RuntimeWakeScope {
@@ -227,6 +254,9 @@ export interface RuntimeWakeStore {
   restoreReconciliation(scope: RuntimeWakeScope & {agent_id: string}): boolean;
   removeTarget(scope: RuntimeWakeScope & {agent_id: string}): boolean;
   getAgentBinding(scope: RuntimeWakeScope): string | null;
+  activationPending(scope: RuntimeWakeScope): boolean;
+  getActivation(scope: RuntimeWakeScope): RuntimeWakeActivation | null;
+  listActivations(): RuntimeWakeActivation[];
   getTarget(scope: RuntimeWakeScope): RuntimeWakeTarget | null;
   listTargets(enabledOnly?: boolean): RuntimeWakeTarget[];
   reconcileUnreadMessages(input: RuntimeWakeScope & {
@@ -361,8 +391,21 @@ interface TombstoneRow {
 }
 
 interface ActivationRow {
+  remote_name: string;
+  project_id: string;
+  subscriber_id: string;
   agent_id: string;
   started_at: string;
+}
+
+function activationFromRow(row: ActivationRow): RuntimeWakeActivation {
+  return {
+    remote: row.remote_name,
+    project: row.project_id,
+    subscriber: row.subscriber_id,
+    agent_id: row.agent_id,
+    started_at: row.started_at,
+  };
 }
 
 function setPrivateMode(path: string): void {
@@ -687,8 +730,8 @@ export function openRuntimeWakeStore(options: {
   };
   const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
   try {
-    database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
+    enableWalWithRetry(database);
     database.exec(RUNTIME_WAKE_SCHEMA);
     database.transaction(() => {
       database
@@ -730,7 +773,8 @@ export function openRuntimeWakeStore(options: {
      WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
   );
   const findActivation = database.prepare(
-    `SELECT agent_id, started_at FROM runtime_wake_activations
+    `SELECT remote_name, project_id, subscriber_id, agent_id, started_at
+     FROM runtime_wake_activations
      WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
   );
   const findSessionLock = database.prepare(
@@ -959,7 +1003,7 @@ export function openRuntimeWakeStore(options: {
     limit?: number;
     claim_ttl_seconds?: number;
     max_attempts?: number;
-    observed_child_liveness: ReadonlyMap<string, boolean | null>;
+    observed_process_liveness: ReadonlyMap<string, boolean | null>;
   }): RuntimeWakeClaim | null => {
     requireScope(input);
     const targetRow = findTarget.get(input.remote, input.project, input.subscriber) as
@@ -969,14 +1013,14 @@ export function openRuntimeWakeStore(options: {
     const maxAttempts = positiveInteger(input.max_attempts ?? 5, "max_attempts", 100);
     const seconds = now().getTime() / 1_000;
     const timestamp = utcTimestamp(now);
-    const expired = database
+    const claimedRows = database
       .prepare(
         `SELECT * FROM runtime_wake_notifications
          WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
-           AND state = 'claimed' AND claim_expires_at <= ?
+           AND state = 'claimed'
          ORDER BY claim_expires_at ASC, first_event_id ASC LIMIT 1000`,
       )
-      .all(input.remote, input.project, input.subscriber, seconds) as NotificationRow[];
+      .all(input.remote, input.project, input.subscriber) as NotificationRow[];
     const reclaim = database.prepare(
       `UPDATE runtime_wake_notifications
        SET state = ?,
@@ -987,13 +1031,28 @@ export function openRuntimeWakeStore(options: {
        WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
          AND message_id = ? AND state = 'claimed' AND claim_id = ?`,
     );
-    for (const row of expired) {
-      if (row.claim_child_pid !== null && row.claim_child_token !== null) {
-        const live = input.observed_child_liveness.get(
-          processIdentityKey(row.claim_child_pid, row.claim_child_token),
-        );
-        if (live !== false) continue;
-      }
+    for (const row of claimedRows) {
+      const childIdentity = row.claim_child_pid !== null && row.claim_child_token !== null
+        ? {pid: row.claim_child_pid, token: row.claim_child_token}
+        : null;
+      const childIdentityIncomplete =
+        (row.claim_child_pid === null) !== (row.claim_child_token === null);
+      const childLive = childIdentity !== null
+        ? input.observed_process_liveness.get(
+          processIdentityKey(childIdentity.pid, childIdentity.token),
+        )
+        : false;
+      const ownerIdentity = row.claim_owner_pid !== null && row.claim_owner_token !== null
+        ? {pid: row.claim_owner_pid, token: row.claim_owner_token}
+        : null;
+      const ownerLive = ownerIdentity !== null
+        ? input.observed_process_liveness.get(
+          processIdentityKey(ownerIdentity.pid, ownerIdentity.token),
+        )
+        : null;
+      const expired = (row.claim_expires_at ?? Number.POSITIVE_INFINITY) <= seconds;
+      if (childIdentityIncomplete || (childIdentity !== null && childLive !== false)) continue;
+      if (!expired && ownerLive !== false) continue;
       reclaim.run(
         !targetRow || targetRow.enabled !== 1
           ? "cleared"
@@ -1014,6 +1073,15 @@ export function openRuntimeWakeStore(options: {
       input.subscriber,
     ) as ActivationRow | undefined;
     if (!targetRow || targetRow.enabled !== 1 || activation !== undefined) return null;
+    const activeClaim = database
+      .prepare(
+        `SELECT 1 FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND state = 'claimed'
+         LIMIT 1`,
+      )
+      .pluck()
+      .get(input.remote, input.project, input.subscriber);
+    if (activeClaim !== undefined) return null;
     const target = targetFromRow(targetRow);
     const claimTtl = positiveInteger(
       input.claim_ttl_seconds ?? (
@@ -1103,34 +1171,46 @@ export function openRuntimeWakeStore(options: {
     max_attempts?: number;
   }): RuntimeWakeClaim | null {
     requireScope(input);
-    const expiredChildren = database
+    const claimedProcesses = database
       .prepare(
-        `SELECT DISTINCT claim_child_pid AS pid, claim_child_token AS token
+        `SELECT claim_owner_pid AS owner_pid, claim_owner_token AS owner_token,
+                claim_child_pid AS child_pid, claim_child_token AS child_token
          FROM runtime_wake_notifications
          WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
-           AND state = 'claimed' AND claim_expires_at <= ?
-           AND claim_child_pid IS NOT NULL AND claim_child_token IS NOT NULL
-         LIMIT 1000`,
+           AND state = 'claimed'
+         ORDER BY claim_expires_at ASC, first_event_id ASC LIMIT 1000`,
       )
       .all(
         input.remote,
         input.project,
         input.subscriber,
-        now().getTime() / 1_000,
-      ) as Array<{pid: number; token: string}>;
-    const observedChildLiveness = new Map<string, boolean | null>();
-    for (const child of expiredChildren) {
-      const observed = processIdentityToken(child.pid);
-      observedChildLiveness.set(
-        processIdentityKey(child.pid, child.token),
-        observed === null
-          ? processExists(child.pid) === false ? false : null
-          : observed === child.token,
-      );
+      ) as Array<{
+        owner_pid: number | null;
+        owner_token: string | null;
+        child_pid: number | null;
+        child_token: string | null;
+      }>;
+    const observedProcessLiveness = new Map<string, boolean | null>();
+    for (const row of claimedProcesses) {
+      for (const [pid, token] of [
+        [row.owner_pid, row.owner_token],
+        [row.child_pid, row.child_token],
+      ] as const) {
+        if (pid === null || token === null) continue;
+        const key = processIdentityKey(pid, token);
+        if (observedProcessLiveness.has(key)) continue;
+        const observed = processIdentityToken(pid);
+        observedProcessLiveness.set(
+          key,
+          observed === null
+            ? processExists(pid) === false ? false : null
+            : observed === token,
+        );
+      }
     }
     return claimTransaction.immediate({
       ...input,
-      observed_child_liveness: observedChildLiveness,
+      observed_process_liveness: observedProcessLiveness,
     });
   }
 
@@ -1848,6 +1928,29 @@ export function openRuntimeWakeStore(options: {
         }
       }
       return binding;
+    },
+    activationPending: (scope) => {
+      requireScope(scope);
+      return findActivation.get(scope.remote, scope.project, scope.subscriber) !== undefined;
+    },
+    getActivation: (scope) => {
+      requireScope(scope);
+      const row = findActivation.get(
+        scope.remote,
+        scope.project,
+        scope.subscriber,
+      ) as ActivationRow | undefined;
+      return row === undefined ? null : activationFromRow(row);
+    },
+    listActivations: () => {
+      const rows = database
+        .prepare(
+          `SELECT remote_name, project_id, subscriber_id, agent_id, started_at
+           FROM runtime_wake_activations
+           ORDER BY remote_name ASC, project_id ASC, subscriber_id ASC`,
+        )
+        .all() as ActivationRow[];
+      return rows.map(activationFromRow);
     },
     getTarget: (scope) => {
       requireScope(scope);
