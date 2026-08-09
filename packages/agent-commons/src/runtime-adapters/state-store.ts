@@ -1,11 +1,9 @@
-import Database from "better-sqlite3";
 import {createHash, randomUUID} from "node:crypto";
-import {chmodSync, existsSync} from "node:fs";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, canonicalResourceId, makeCommonsId, utcTimestamp} from "../core/index.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import type {CanonicalAgentRuntime} from "../runtime/index.js";
 import {createMigrationStatementRunner} from "../storage/migration-runner.js";
 import type {
@@ -262,14 +260,6 @@ function nonEmpty(value: string, field: string): string {
   return normalized;
 }
 
-function setPrivateMode(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-}
-
 function sessionFromRow(row: RuntimeSessionRow, created: boolean): RuntimeSessionReservation {
   return {
     runtime: row.runtime,
@@ -327,7 +317,12 @@ export function openRuntimeHookStateStore(
 ): RuntimeHookStateStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.runtimeHookDatabase;
-  const database = new Database(path, {timeout: 30_000});
+  const guarded = openPrivateSqliteDatabase(
+    path,
+    {timeout: 30_000},
+    "Commons runtime hook database",
+  );
+  const database = guarded.database;
   const now = options.now ?? (() => new Date());
   const nowSeconds = options.nowSeconds ?? (() => now().getTime() / 1_000);
   const claimTtlSeconds = options.claimTtlSeconds ?? 60;
@@ -349,9 +344,7 @@ export function openRuntimeHookStateStore(
   let schemaVersion = RUNTIME_HOOK_STATE_SCHEMA_VERSION;
 
   function protectDatabaseFiles(): void {
-    for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
-      if (existsSync(candidate)) setPrivateMode(candidate);
-    }
+    guarded.verify();
   }
 
   function ensureSessionLifecycleColumn(migration: MigrationStatementRunner): void {
@@ -412,7 +405,6 @@ export function openRuntimeHookStateStore(
     protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
-    protectDatabaseFiles();
     throw error;
   }
 

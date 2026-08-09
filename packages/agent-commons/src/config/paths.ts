@@ -1,7 +1,6 @@
-import {chmodSync, mkdirSync} from "node:fs";
 import {homedir} from "node:os";
 import {join} from "node:path";
-import {isPermissionError} from "./filesystem.js";
+import {ensurePrivateDirectory} from "./filesystem.js";
 
 export type CommonsEnvironment = Readonly<Record<string, string | undefined>>;
 
@@ -70,11 +69,6 @@ export function ensureBaseDirectories(paths: CommonsPaths): void {
     paths.logs,
     paths.bin,
   ]) {
-    mkdirSync(directory, {mode: 0o700, recursive: true});
-    try {
-      chmodSync(directory, 0o700);
-    } catch (error: unknown) {
-      if (!isPermissionError(error)) throw error;
-    }
+    ensurePrivateDirectory(directory);
   }
 }

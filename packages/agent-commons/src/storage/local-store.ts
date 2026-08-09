@@ -1,11 +1,10 @@
 import Database from "better-sqlite3";
-import {chmodSync, existsSync} from "node:fs";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {createLocalAuditOperations} from "./local-audit.js";
 import type {LocalAuditOperations} from "./local-audit.js";
 import {createLocalOutboxOperations} from "./local-outbox.js";
@@ -137,20 +136,6 @@ interface TableInfoRow {
 
 interface AuditHashRow {
   event_hash: string;
-}
-
-function setPrivateFileMode(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-}
-
-function protectDatabaseFiles(path: string): void {
-  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
-    if (existsSync(candidate)) setPrivateFileMode(candidate);
-  }
 }
 
 function tableExists(database: Database.Database, name: string): boolean {
@@ -300,9 +285,14 @@ function appendAuditEvent(
 
 export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
   ensureBaseDirectories(options.paths);
-  const database = new Database(options.paths.localDatabase, {timeout: 30_000});
+  const guarded = openPrivateSqliteDatabase(
+    options.paths.localDatabase,
+    {timeout: 30_000},
+    "Commons local database",
+  );
+  const database = guarded.database;
   try {
-    protectDatabaseFiles(options.paths.localDatabase);
+    guarded.verify();
     const existingVersion = readSchemaVersion(database);
     const existingExtensionVersion = readExtensionSchemaVersion(database);
     if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
@@ -335,7 +325,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     database.pragma("foreign_keys = ON");
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
-    protectDatabaseFiles(options.paths.localDatabase);
+    guarded.verify();
     const migrationRunner = createMigrationStatementRunner({
       database,
       store: "local",
@@ -354,10 +344,9 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
         reconcileLocalMessageExtensions(database, migrationRunner);
       })
       .immediate();
-    protectDatabaseFiles(options.paths.localDatabase);
+    guarded.verify();
   } catch (error: unknown) {
     database.close();
-    protectDatabaseFiles(options.paths.localDatabase);
     throw error;
   }
 

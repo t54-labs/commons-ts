@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {mkdtempSync, readFileSync, rmSync, statSync, symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -150,6 +150,34 @@ describe("local SQLite store", () => {
     store.close();
     store.close();
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a symlinked local database without modifying its target",
+    () => {
+      const home = makeTemporaryHome();
+      const paths = createCommonsPaths({COMMONS_HOME: home});
+      ensureBaseDirectories(paths);
+      const target = join(home, "target.db");
+      const targetDatabase = new Database(target);
+      targetDatabase.exec("CREATE TABLE sentinel(value TEXT NOT NULL)");
+      targetDatabase.prepare("INSERT INTO sentinel(value) VALUES('preserved')").run();
+      targetDatabase.close();
+      symlinkSync(target, paths.localDatabase);
+
+      expect(() => openLocalStore({paths})).toThrowError(
+        expect.objectContaining({code: "unsafe_sqlite_database_path"}),
+      );
+      const preserved = new Database(target, {readonly: true});
+      expect(preserved.prepare("SELECT value FROM sentinel").pluck().get()).toBe("preserved");
+      expect(
+        preserved
+          .prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = 'schema_meta'")
+          .pluck()
+          .get(),
+      ).toBe(0);
+      preserved.close();
+    },
+  );
 
   it("opens a Python-created database without losing existing rows", () => {
     const home = makeTemporaryHome();

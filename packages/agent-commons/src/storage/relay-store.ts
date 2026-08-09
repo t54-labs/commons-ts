@@ -1,10 +1,7 @@
 import Database from "better-sqlite3";
 import {randomInt, randomUUID} from "node:crypto";
-import {chmodSync, existsSync, mkdirSync} from "node:fs";
-import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError, RelayDenied, RelayError} from "../contracts/index.js";
 import type {
   RelayEvent,
@@ -35,6 +32,7 @@ import {
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
 import {createRelayConsoleOperations} from "./relay-console.js";
 import type {RelayConsoleOperations} from "./relay-console.js";
@@ -247,20 +245,6 @@ function relayEventHashHead(database: Database.Database): RelayEventHashHead | n
     event_id: Number((value as {event_id: number}).event_id),
     event_hash: String((value as {event_hash: string}).event_hash),
   };
-}
-
-function setPrivateFileMode(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-}
-
-function protectDatabaseFiles(path: string): void {
-  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
-    if (existsSync(candidate)) setPrivateFileMode(candidate);
-  }
 }
 
 function columns(database: Database.Database, table: string): Set<string> {
@@ -934,7 +918,6 @@ function normalizeExistingResources(
 export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   ensureBaseDirectories(options.paths);
   const path = options.databasePath ?? options.paths.relayDatabase;
-  mkdirSync(dirname(path), {mode: 0o700, recursive: true});
   const now = options.now ?? (() => new Date());
   const nowSeconds = options.nowSeconds ?? (() => now().getTime() / 1_000);
   const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
@@ -952,17 +935,18 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       code: "invalid_backup_policy",
     });
   }
-  const database = new Database(path, {timeout: 30_000});
+  const guarded = openPrivateSqliteDatabase(path, {timeout: 30_000}, "Commons Relay database");
+  const database = guarded.database;
   let eventStreamId = "";
   try {
     withFileLockAcquisitionMutex(
       `${path}.startup-mutex.db`,
       () => {
-        protectDatabaseFiles(path);
+        guarded.verify();
         database.pragma("busy_timeout = 30000");
         database.pragma("foreign_keys = ON");
         database.pragma("journal_mode = WAL");
-        protectDatabaseFiles(path);
+        guarded.verify();
         const migration = createMigrationStatementRunner({
           database,
           store: "relay",
@@ -987,13 +971,12 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
             );
           })
           .immediate();
-        protectDatabaseFiles(path);
+        guarded.verify();
       },
       30_000,
     );
   } catch (error: unknown) {
     database.close();
-    protectDatabaseFiles(path);
     throw error;
   }
   if (!eventStreamId) {

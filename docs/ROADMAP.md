@@ -1457,7 +1457,13 @@ dependency is the frozen external oracle used by compatibility CI.
   Git output/external-program options and ripgrep preprocessors are denied,
   and sed inspection is limited to strict range printing. ADR 0039 also
   requires pre-open type inspection plus non-blocking descriptor validation,
-  closing the FIFO-before-`fstat` denial-of-service path.
+  closing the FIFO-before-`fstat` denial-of-service path. ADR 0040 then binds
+  every mutable Commons SQLite pathname to a verified private parent and
+  single-link descriptor before and after the driver open, validates SQLite
+  sidecars, and applies the same checks to acquisition mutexes. Linked database
+  targets are rejected before any target mutation; the unavoidable portable
+  driver residual is documented and isolated by the self-hosted service-account
+  boundary.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

@@ -1,12 +1,10 @@
-import Database from "better-sqlite3";
-import {chmodSync, existsSync} from "node:fs";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
 import type {RelayEvent} from "../contracts/index.js";
 import {CommonsError, RelayEventValidator} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {utcTimestamp} from "../core/index.js";
 import {createMigrationStatementRunner} from "./migration-runner.js";
 import type {MigrationFaultInjector} from "./migration-runner.js";
@@ -212,14 +210,6 @@ function nextTargetTimestamp(now: DateFactory, previous: string | undefined): st
   return utcTimestamp(() => new Date(previousMilliseconds + 1_000));
 }
 
-function setPrivateMode(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-}
-
 function parseObject(value: string, label: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -283,14 +273,15 @@ export function openRemoteSubscriptionStore(
 ): RemoteSubscriptionStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.remoteSubscriptionDatabase;
-  const database = new Database(path, {timeout: 30_000});
+  const guarded = openPrivateSqliteDatabase(
+    path,
+    {timeout: 30_000},
+    "Commons remote subscription database",
+  );
+  const database = guarded.database;
   const now = options.now ?? (() => new Date());
   let schemaVersion = REMOTE_SUBSCRIPTION_SCHEMA_VERSION;
-  const protectDatabaseFiles = (): void => {
-    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
-      if (existsSync(privatePath)) setPrivateMode(privatePath);
-    }
-  };
+  const protectDatabaseFiles = (): void => guarded.verify();
   try {
     protectDatabaseFiles();
     database.pragma("journal_mode = WAL");
@@ -325,7 +316,6 @@ export function openRemoteSubscriptionStore(
     protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
-    protectDatabaseFiles();
     throw error;
   }
 

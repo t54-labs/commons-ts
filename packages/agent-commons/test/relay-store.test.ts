@@ -1,5 +1,13 @@
 import Database from "better-sqlite3";
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Worker} from "node:worker_threads";
@@ -186,6 +194,42 @@ describe("Relay SQLite store migrations", () => {
     oracle.close();
     store.close();
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects linked COMMONS_RELAY_DB files without modifying their targets",
+    () => {
+      for (const kind of ["symlink", "hardlink"] as const) {
+        const root = makeTemporaryDirectory();
+        const customParent = join(root, `${kind}-custom`);
+        const target = join(root, `${kind}-target.db`);
+        const path = join(customParent, "relay.db");
+        mkdirSync(customParent, {mode: 0o700});
+        const targetDatabase = new Database(target);
+        targetDatabase.exec("CREATE TABLE sentinel(value TEXT NOT NULL)");
+        targetDatabase.prepare("INSERT INTO sentinel(value) VALUES(?)").run(kind);
+        targetDatabase.close();
+        if (kind === "symlink") symlinkSync(target, path);
+        else linkSync(target, path);
+        const paths = createCommonsPaths({
+          COMMONS_HOME: join(root, `${kind}-home`),
+          COMMONS_RELAY_DB: path,
+        });
+
+        expect(() => openRelayStore({paths})).toThrowError(
+          expect.objectContaining({code: "unsafe_sqlite_database_path"}),
+        );
+        const preserved = new Database(target, {readonly: true});
+        expect(preserved.prepare("SELECT value FROM sentinel").pluck().get()).toBe(kind);
+        expect(
+          preserved
+            .prepare("SELECT COUNT(*) FROM sqlite_master WHERE name = 'relay_meta'")
+            .pluck()
+            .get(),
+        ).toBe(0);
+        preserved.close();
+      }
+    },
+  );
 
   it("serializes concurrent first opens into one complete migration state", async () => {
     const root = makeTemporaryDirectory();

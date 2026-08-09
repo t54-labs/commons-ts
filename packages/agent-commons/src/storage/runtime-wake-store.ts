@@ -1,14 +1,13 @@
 import Database from "better-sqlite3";
 import {randomUUID} from "node:crypto";
-import {chmodSync, existsSync} from "node:fs";
 import {isAbsolute, resolve} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
 import {inspectProcess} from "../process/process-identity.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {
   RUNTIME_WAKE_CAPABILITIES,
   RUNTIME_WAKE_MODES,
@@ -427,14 +426,6 @@ function activationFromRow(row: ActivationRow): RuntimeWakeActivation {
   };
 }
 
-function setPrivateMode(path: string): void {
-  try {
-    chmodSync(path, 0o600);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-}
-
 function requireScope(scope: RuntimeWakeScope): void {
   for (const [field, value] of [
     ["remote", scope.remote],
@@ -676,7 +667,12 @@ function defaultProcessExists(pid: number): boolean | null {
 export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): RuntimeWakeStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.runtimeWakeDatabase;
-  const database = new Database(path, {timeout: 30_000});
+  const guarded = openPrivateSqliteDatabase(
+    path,
+    {timeout: 30_000},
+    "Commons runtime wake database",
+  );
+  const database = guarded.database;
   const busyTimeoutMs = options.busyTimeoutMs ?? 5_000;
   if (!Number.isSafeInteger(busyTimeoutMs) || busyTimeoutMs < 0 || busyTimeoutMs > 30_000) {
     database.close();
@@ -702,11 +698,7 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
     return processExists(pid) !== false;
   };
   const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
-  const protectDatabaseFiles = (): void => {
-    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
-      if (existsSync(privatePath)) setPrivateMode(privatePath);
-    }
-  };
+  const protectDatabaseFiles = (): void => guarded.verify();
   try {
     protectDatabaseFiles();
     database.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
@@ -748,7 +740,6 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
     protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
-    protectDatabaseFiles();
     throw error;
   }
 
