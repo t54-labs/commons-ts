@@ -222,7 +222,16 @@ describe("Relay SQLite store migrations", () => {
     const root = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
     let now = new Date("2026-08-07T12:00:00Z");
-    const store = openRelayStore({paths, now: () => new Date(now)});
+    let failBeforePublish = true;
+    const store = openRelayStore({
+      paths,
+      now: () => new Date(now),
+      backupFaultInjector: (boundary) => {
+        if (failBeforePublish && boundary === "before-publish") {
+          throw new Error("injected-before-publish");
+        }
+      },
+    });
 
     expect(store.operationalStatus().backup).toEqual({
       state: "missing",
@@ -232,6 +241,18 @@ describe("Relay SQLite store migrations", () => {
     });
 
     const backupPath = join(root, "backups", "relay.db");
+    mkdirSync(join(root, "backups"));
+    const previous = new Database(backupPath);
+    previous.exec("CREATE TABLE marker(value TEXT NOT NULL)");
+    previous.prepare("INSERT INTO marker(value) VALUES('previous')").run();
+    previous.close();
+    await expect(store.backup(backupPath)).rejects.toThrow("injected-before-publish");
+    expect(store.operationalStatus().backup.state).toBe("missing");
+    const preserved = new Database(backupPath, {readonly: true});
+    expect(preserved.prepare("SELECT value FROM marker").pluck().get()).toBe("previous");
+    preserved.close();
+
+    failBeforePublish = false;
     await store.backup(backupPath);
     expect(store.operationalStatus().backup).toEqual({
       state: "current",

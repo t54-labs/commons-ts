@@ -4,7 +4,12 @@ export type {
   MigrationStatementBoundary,
 } from "./migration-runner.js";
 export {backupSqliteDatabase} from "./sqlite-backup.js";
-export type {SqliteBackupResult} from "./sqlite-backup.js";
+export type {
+  SqliteBackupFaultBoundary,
+  SqliteBackupFaultInjector,
+  SqliteBackupOptions,
+  SqliteBackupResult,
+} from "./sqlite-backup.js";
 export {
   LOCAL_EXTENSION_SCHEMA_COLUMNS,
   LOCAL_EXTENSION_SCHEMA_VERSION,

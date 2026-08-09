@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import {randomInt, randomUUID} from "node:crypto";
-import {chmodSync, existsSync, mkdirSync, rmSync} from "node:fs";
+import {chmodSync, existsSync, mkdirSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
@@ -43,6 +43,8 @@ import {relayPresence} from "./relay-presence.js";
 import {createRelayTaskOperations} from "./relay-tasks.js";
 import {createMigrationStatementRunner} from "./migration-runner.js";
 import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
+import {replaceSqliteBackupAtomically} from "./sqlite-backup.js";
+import type {SqliteBackupFaultInjector} from "./sqlite-backup.js";
 import {
   RELAY_MIGRATION_MARKERS,
   RELAY_SCHEMA,
@@ -61,6 +63,7 @@ export interface OpenRelayStoreOptions {
   requireUserPrefix?: boolean;
   backupMaxAgeSeconds?: number;
   migrationFaultInjector?: MigrationFaultInjector;
+  backupFaultInjector?: SqliteBackupFaultInjector;
 }
 
 export interface RelayAgentRecord {
@@ -1418,48 +1421,20 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     integrityCheck: () => String(database.pragma("integrity_check", {simple: true})),
     operationalStatus,
     backup: async (destination) => {
-      mkdirSync(dirname(destination), {mode: 0o700, recursive: true});
-      try {
-        await database.backup(destination);
-      } catch (error: unknown) {
-        try {
-          rmSync(destination, {force: true});
-        } catch {
-          // Keep the original backup failure when the destination itself cannot be removed.
-        }
-        throw error;
-      }
-      setPrivateFileMode(destination);
-      let backup: Database.Database | null = null;
-      let backupError: unknown = null;
       const verifiedAt = utcTimestamp(now);
-      try {
-        backup = new Database(destination, {fileMustExist: true});
-        const integrity = String(backup.pragma("integrity_check", {simple: true}));
-        if (integrity !== "ok") {
-          throw new CommonsError(`Relay backup integrity check failed: ${integrity}`, {
-            code: "backup_integrity_failed",
-          });
-        }
-        backup
-          .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
-          .run("last_verified_backup_at", verifiedAt);
-        const recordedIntegrity = String(backup.pragma("integrity_check", {simple: true}));
-        if (recordedIntegrity !== "ok") {
-          throw new CommonsError(
-            `Relay backup integrity check failed after recording completion: ${recordedIntegrity}`,
-            {code: "backup_integrity_failed"},
-          );
-        }
-      } catch (error: unknown) {
-        backupError = error;
-      } finally {
-        backup?.close();
-      }
-      if (backupError !== null) {
-        rmSync(destination, {force: true});
-        throw backupError;
-      }
+      await replaceSqliteBackupAtomically({
+        source: path,
+        destination,
+        copyTo: (temporary) => database.backup(temporary),
+        prepare: (backup) => {
+          backup
+            .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+            .run("last_verified_backup_at", verifiedAt);
+        },
+        ...(options.backupFaultInjector
+          ? {faultInjector: options.backupFaultInjector}
+          : {}),
+      });
       database
         .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
         .run("last_verified_backup_at", verifiedAt);

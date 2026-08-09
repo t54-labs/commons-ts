@@ -75,3 +75,9 @@ retry the complete migration from the unchanged durable state.
 
 The gate rehearses backup and restore locally. It does not publish a package,
 touch the T54 production Relay, or authorize an external deployment.
+
+Backup publication has a separate failure boundary from migration rollback.
+ADR 0035 requires both stores to create a private same-directory temporary
+database, verify and flush it, and only then atomically replace the selected
+backup path. Focused fault tests prove that an interrupted publication keeps a
+previously valid backup available and does not advance Relay backup freshness.

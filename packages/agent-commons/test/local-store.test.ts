@@ -287,6 +287,29 @@ describe("local SQLite store", () => {
     backup.close();
   });
 
+  it("does not replace an existing backup when publication fails", async () => {
+    const home = makeTemporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const backupPath = join(home, "existing-backup.db");
+    const previous = new Database(backupPath);
+    previous.exec("CREATE TABLE marker(value TEXT NOT NULL)");
+    previous.prepare("INSERT INTO marker(value) VALUES('previous')").run();
+    previous.close();
+    const store = openLocalStore({
+      paths,
+      backupFaultInjector: (boundary) => {
+        if (boundary === "before-publish") throw new Error("injected-before-publish");
+      },
+    });
+
+    await expect(store.backup(backupPath)).rejects.toThrow("injected-before-publish");
+
+    const verification = new Database(backupPath, {readonly: true});
+    expect(verification.prepare("SELECT value FROM marker").pluck().get()).toBe("previous");
+    verification.close();
+    store.close();
+  });
+
   it("refuses a database from a newer incompatible schema", () => {
     const home = makeTemporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});

@@ -1,6 +1,5 @@
 import Database from "better-sqlite3";
-import {chmodSync, existsSync, mkdirSync} from "node:fs";
-import {dirname} from "node:path";
+import {chmodSync, existsSync} from "node:fs";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
 import {isPermissionError} from "../config/filesystem.js";
@@ -23,6 +22,8 @@ import {createLocalResourceOperations} from "./local-resources.js";
 import type {LocalResourceOperations} from "./local-resources.js";
 import {createMigrationStatementRunner} from "./migration-runner.js";
 import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
+import {replaceSqliteBackupAtomically} from "./sqlite-backup.js";
+import type {SqliteBackupFaultInjector} from "./sqlite-backup.js";
 import {
   LOCAL_EXTENSION_MIGRATIONS,
   LOCAL_EXTENSION_SCHEMA_COLUMNS,
@@ -40,6 +41,7 @@ export interface OpenLocalStoreOptions {
   nowSeconds?: () => number;
   makeId?: (prefix: CommonsIdPrefix) => string;
   migrationFaultInjector?: MigrationFaultInjector;
+  backupFaultInjector?: SqliteBackupFaultInjector;
 }
 
 export interface LocalAgentRecord {
@@ -546,9 +548,14 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     busyTimeoutMilliseconds: () => Number(database.pragma("busy_timeout", {simple: true})),
     integrityCheck: () => String(database.pragma("integrity_check", {simple: true})),
     backup: async (destination) => {
-      mkdirSync(dirname(destination), {mode: 0o700, recursive: true});
-      await database.backup(destination);
-      setPrivateFileMode(destination);
+      await replaceSqliteBackupAtomically({
+        source: options.paths.localDatabase,
+        destination,
+        copyTo: (path) => database.backup(path),
+        ...(options.backupFaultInjector
+          ? {faultInjector: options.backupFaultInjector}
+          : {}),
+      });
     },
     registerAgent: (input) => registerAgent.immediate(input),
     heartbeatAgent: (agentId, status, heartbeatAt, auditCreatedAt) =>

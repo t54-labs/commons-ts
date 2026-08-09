@@ -1425,7 +1425,12 @@ dependency is the frozen external oracle used by compatibility CI.
   ADR 0033 makes lease TTL authoritative on every local list, resource, status,
   Board reconciliation, and runtime-inspection read; elapsed ownership is
   materialized once with durable audit/outbox evidence instead of remaining
-  visibly active as it did in Python 0.4 local mode.
+  visibly active as it did in Python 0.4 local mode. ADR 0035 makes local and
+  Relay backup publication failure-atomic: a private same-directory temporary
+  database is verified and flushed before atomic replacement, existing parent
+  permissions are preserved, source aliases are rejected, and failed
+  publication cannot remove the previous good backup or advance Relay backup
+  freshness.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 
