@@ -1435,7 +1435,11 @@ dependency is the frozen external oracle used by compatibility CI.
   complete global scope-rule and Relay-definition read-modify-write sequences
   so concurrent processes cannot publish valid files while silently losing one
   another's updates. Project enrollment now rejects symbolic `.commons`
-  directories and preserves the previous complete choice on interruption.
+  directories and preserves the previous complete choice on interruption. ADR
+  0037 binds daemon reuse to both exact process-start identity and immutable npm
+  package version; a trusted version 1 or older-release TypeScript daemon is
+  safely stopped before the current release starts, while markerless Python
+  compatibility remains unchanged.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

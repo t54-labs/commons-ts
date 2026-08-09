@@ -273,7 +273,7 @@ export async function startCommonsDaemonServer(
     } catch (error: unknown) {
       if (!isPermissionError(error)) throw error;
     }
-    daemonMarker = writeDaemonProcessMarker(options.paths, process.pid);
+    daemonMarker = writeDaemonProcessMarker(options.paths, process.pid, version);
     startupComplete = true;
   } catch (error: unknown) {
     try {

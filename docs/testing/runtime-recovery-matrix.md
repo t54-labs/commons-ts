@@ -69,7 +69,10 @@ use a trusted absolute `ps` path instead of resolving `ps` through an untrusted
 The shared process token includes Linux boot ID and process start ticks, or the
 native process start identity on other supported hosts. A TypeScript daemon
 writes that token to a private sidecar next to the legacy-compatible numeric
-PID file. Stop and cleanup signals require the exact marker; a markerless
+PID file. New sidecars also bind reuse to the immutable npm package version.
+Version 1 sidecars remain valid ownership evidence for a safe one-time restart,
+but they are not current-release reuse evidence. Stop and cleanup signals
+require the exact marker; a markerless
 legacy daemon on Linux must expose the same resolved `COMMONS_HOME` (or
 `HOME/.commons`) through procfs, while other POSIX hosts require the native
 process start time to fall within the bounded PID-write window. Markerless

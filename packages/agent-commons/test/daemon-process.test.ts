@@ -26,6 +26,10 @@ interface Invocation {
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const commonsCli = join(packageRoot, "dist", "cli", "commons.js");
 const commonsDaemon = join(packageRoot, "dist", "cli", "commonsd.js");
+const packageVersion = String(
+  (JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {version: unknown})
+    .version,
+);
 const temporaryDirectories: string[] = [];
 const foregroundProcesses: ChildProcess[] = [];
 
@@ -229,9 +233,10 @@ describe("commonsd real process lifecycle", () => {
     expect(readFileSync(join(home, "commonsd.pid"), "utf8")).toBe(String(child.pid));
     const daemonIdentityPath = join(home, "commonsd.pid.identity");
     expect(JSON.parse(readFileSync(daemonIdentityPath, "utf8"))).toMatchObject({
-      version: 1,
+      version: 2,
       pid: child.pid,
       process_token: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      package_version: packageVersion,
       created_at: expect.any(String),
     });
     expect(statSync(daemonIdentityPath).mode & 0o777).toBe(0o600);
@@ -382,6 +387,54 @@ describe("commonsd real process lifecycle", () => {
       message: "no pid file",
     });
   });
+
+  it("replaces a healthy trusted daemon whose marker predates release identity", async () => {
+    const home = makeTemporaryDirectory();
+    const port = await reservePort();
+    const url = `http://127.0.0.1:${String(port)}`;
+    const started = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+    const previousPid = Number(started["pid"]);
+    await waitForHealth(url, true);
+    const markerPath = join(home, "commonsd.pid.identity");
+    const currentMarker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+      pid: number;
+      process_token: string;
+      created_at: string;
+    };
+    writeFileSync(
+      markerPath,
+      `${JSON.stringify({
+        version: 1,
+        pid: currentMarker.pid,
+        process_token: currentMarker.process_token,
+        created_at: currentMarker.created_at,
+      })}\n`,
+      {mode: 0o600},
+    );
+
+    const replacement = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+    expect(replacement).toMatchObject({
+      ok: true,
+      pid: expect.any(Number),
+      replaced_daemon: {
+        pid: previousPid,
+        from_package_version: null,
+        to_package_version: packageVersion,
+      },
+    });
+    expect(Number(replacement["pid"])).not.toBe(previousPid);
+    await waitForHealth(url, true);
+    expect(JSON.parse(readFileSync(markerPath, "utf8"))).toMatchObject({
+      version: 2,
+      pid: replacement["pid"],
+      package_version: packageVersion,
+    });
+    expect(invokeJson(home, port, "daemon", "stop")).toMatchObject({
+      ok: true,
+      stopped: true,
+      pid: replacement["pid"],
+    });
+  }, 20_000);
 
   it.skipIf(process.platform === "win32")(
     "stops an unresponsive daemon by its exact process marker",

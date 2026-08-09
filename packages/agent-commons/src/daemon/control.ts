@@ -20,6 +20,7 @@ import {CommonsError} from "../contracts/index.js";
 import {inspectProcess} from "../process/process-identity.js";
 import {readDaemonControlToken, removeOwnedDaemonControlToken} from "./control-token.js";
 import {
+  daemonMarkerMatchesPackage,
   daemonMarkerMatchesProcess,
   daemonProcessMarkerPath,
   readDaemonProcessMarker,
@@ -80,6 +81,15 @@ function delay(milliseconds: number): Promise<void> {
 
 function daemonEntrypoint(): string {
   return fileURLToPath(new URL("../cli/commonsd.js", import.meta.url));
+}
+
+function daemonPackageVersion(): string {
+  const path = fileURLToPath(new URL("../../package.json", import.meta.url));
+  const payload = JSON.parse(readFileSync(path, "utf8")) as {version?: unknown};
+  if (typeof payload.version !== "string" || payload.version.length === 0) {
+    throw new CommonsError(`package metadata has no version: ${path}`);
+  }
+  return payload.version;
 }
 
 export function daemonPort(environment: CommonsEnvironment = process.env): number {
@@ -289,9 +299,16 @@ async function daemonCanBeReused(
   pid: number,
   environment: CommonsEnvironment,
   paths: CommonsPaths,
+  packageVersion: string,
 ): Promise<boolean> {
   const ownership = resolveDaemonProcessOwnership(paths, pid);
   if (ownership === null) return false;
+  if (
+    ownership.marker !== null
+    && !daemonMarkerMatchesPackage(ownership.marker, packageVersion)
+  ) {
+    return false;
+  }
   const health = await daemonHealth(environment, 250);
   if (!health.healthy) return false;
   if (ownership.runtime === "typescript") return health.pid === pid;
@@ -492,12 +509,42 @@ export async function startDaemonBackground(
   options: DaemonControlOptions,
 ): Promise<Record<string, unknown>> {
   const environment = options.environment ?? process.env;
+  const packageVersion = daemonPackageVersion();
   const current = await daemonStatus({paths: options.paths, environment});
+  let replacedDaemon: Record<string, unknown> | null = null;
+  const currentOwnership =
+    current.pid !== null && current.pid_alive
+      ? resolveDaemonProcessOwnership(options.paths, current.pid)
+      : null;
   if (
+    currentOwnership?.source === "marker"
+    && currentOwnership.marker !== null
+    && !daemonMarkerMatchesPackage(currentOwnership.marker, packageVersion)
+  ) {
+    const stopped = await stopDaemon({paths: options.paths, environment});
+    if (stopped["ok"] !== true || stopped["stopped"] !== true) {
+      return {
+        ok: false,
+        pid: current.pid,
+        stopped,
+        error: "outdated commonsd could not be replaced safely",
+      };
+    }
+    replacedDaemon = {
+      pid: current.pid,
+      from_package_version:
+        currentOwnership.marker.version === 2
+          ? currentOwnership.marker.package_version
+          : null,
+      to_package_version: packageVersion,
+    };
+  }
+  if (
+    replacedDaemon === null &&
     current.http_healthy &&
     current.pid !== null &&
     current.pid_alive &&
-    (await daemonCanBeReused(current.pid, environment, options.paths))
+    (await daemonCanBeReused(current.pid, environment, options.paths, packageVersion))
   ) {
     return {ok: true, already_running: true, ...current};
   }
@@ -537,7 +584,13 @@ export async function startDaemonBackground(
     const health = await daemonHealth(environment, 250);
     if (health.healthy && health.pid === childPid) {
       child.unref();
-      return {ok: true, pid: childPid, log: logPath, url: daemonUrl(environment)};
+      return {
+        ok: true,
+        pid: childPid,
+        log: logPath,
+        url: daemonUrl(environment),
+        ...(replacedDaemon === null ? {} : {replaced_daemon: replacedDaemon}),
+      };
     }
     if (child.exitCode !== null || child.signalCode !== null) break;
     await delay(100);
@@ -557,6 +610,7 @@ export async function startDaemonBackground(
     log: logPath,
     log_tail: daemonLogs(options.paths, 20).lines,
     error: "daemon did not become healthy",
+    ...(replacedDaemon === null ? {} : {replaced_daemon: replacedDaemon}),
   };
 }
 
