@@ -2,12 +2,16 @@ export {createIdentityProfileStore} from "./identity-profile-store.js";
 export {
   createPrivateFileAtomically,
   ensurePrivateDirectory,
+  readBoundedFileDescriptor,
+  readBoundedTextFile,
+  readBoundedTextFileDescriptor,
   writePrivateFileAtomically,
 } from "./filesystem.js";
 export type {
   AtomicFileWriteFaultBoundary,
   AtomicFileWriteFaultInjector,
   AtomicPrivateFileOptions,
+  BoundedTextFileOptions,
 } from "./filesystem.js";
 export type {
   IdentityProfileStore,

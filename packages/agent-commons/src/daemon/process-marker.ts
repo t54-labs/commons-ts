@@ -1,7 +1,10 @@
-import {readFileSync, rmSync} from "node:fs";
+import {rmSync} from "node:fs";
 import type {CommonsPaths} from "../config/index.js";
 import {writePrivateFileAtomically} from "../config/filesystem.js";
 import {inspectProcess} from "../process/process-identity.js";
+import {readBoundedDaemonTextFile} from "./bounded-file.js";
+
+const maximumDaemonProcessMarkerBytes = 4_096;
 
 interface DaemonProcessMarkerBase {
   pid: number;
@@ -22,12 +25,6 @@ export type DaemonProcessMarker = DaemonProcessMarkerV1 | DaemonProcessMarkerV2;
 
 export function daemonProcessMarkerPath(paths: CommonsPaths): string {
   return `${paths.daemonPid}.identity`;
-}
-
-function nodeErrorCode(error: unknown): string | null {
-  return error !== null && typeof error === "object" && "code" in error
-    ? String(error.code)
-    : null;
 }
 
 function validPackageVersion(value: unknown): value is string {
@@ -71,9 +68,13 @@ function parseMarker(value: unknown): DaemonProcessMarker | null {
 
 export function readDaemonProcessMarker(paths: CommonsPaths): DaemonProcessMarker | null {
   try {
-    return parseMarker(JSON.parse(readFileSync(daemonProcessMarkerPath(paths), "utf8")) as unknown);
+    const content = readBoundedDaemonTextFile(
+      daemonProcessMarkerPath(paths),
+      maximumDaemonProcessMarkerBytes,
+    );
+    return content === null ? null : parseMarker(JSON.parse(content) as unknown);
   } catch (error: unknown) {
-    if (nodeErrorCode(error) === "ENOENT" || error instanceof SyntaxError) return null;
+    if (error instanceof SyntaxError) return null;
     throw error;
   }
 }

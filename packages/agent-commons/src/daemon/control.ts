@@ -8,6 +8,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -68,6 +69,8 @@ interface DaemonProcessOwnership {
 type ProcessTokenState = "different" | "same" | "unknown";
 
 const maximumPidFileBytes = 64;
+export const MAX_DAEMON_LOG_BYTES = 1_048_576;
+export const MAX_DAEMON_LOG_LINES = 10_000;
 
 function nodeErrorCode(error: unknown): string | null {
   return error !== null && typeof error === "object" && "code" in error
@@ -448,16 +451,70 @@ export function daemonLogs(
   lines = 100,
 ): {ok: true; path: string; lines: string[]} {
   const path = join(paths.logs, "commonsd.log");
-  let content: string;
+  if (!Number.isSafeInteger(lines) || lines < 0) {
+    throw new CommonsError("daemon log line count must be a non-negative integer", {
+      code: "invalid_daemon_log_lines",
+      details: {lines, maximum_lines: MAX_DAEMON_LOG_LINES},
+    });
+  }
+  const requestedLines = Math.min(lines, MAX_DAEMON_LOG_LINES);
+  if (requestedLines === 0) return {ok: true, path, lines: []};
+  let descriptor: number | null = null;
   try {
-    content = readFileSync(path, "utf8");
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
   } catch (error: unknown) {
     if (nodeErrorCode(error) === "ENOENT") return {ok: true, path, lines: []};
+    if (nodeErrorCode(error) === "ELOOP") {
+      throw new CommonsError(`daemon log is not a regular file: ${path}`, {
+        code: "unsafe_daemon_log",
+        details: {path},
+      });
+    }
     throw error;
   }
-  const contentLines = content.split(/\r\n|\n|\r/u);
-  if (contentLines.at(-1) === "") contentLines.pop();
-  return {ok: true, path, lines: contentLines.slice(-lines)};
+  try {
+    const metadata = fstatSync(descriptor);
+    if (
+      !metadata.isFile()
+      || metadata.nlink !== 1
+      || (typeof process.getuid === "function" && metadata.uid !== process.getuid())
+    ) {
+      throw new CommonsError(`daemon log is not a regular file: ${path}`, {
+        code: "unsafe_daemon_log",
+        details: {path},
+      });
+    }
+    const byteLength = Math.min(metadata.size, MAX_DAEMON_LOG_BYTES);
+    const start = Math.max(0, metadata.size - byteLength);
+    const buffer = Buffer.allocUnsafe(byteLength);
+    let bytesRead = 0;
+    while (bytesRead < byteLength) {
+      const count = readSync(
+        descriptor,
+        buffer,
+        bytesRead,
+        byteLength - bytesRead,
+        start + bytesRead,
+      );
+      if (count === 0) break;
+      bytesRead += count;
+    }
+    let content = buffer.subarray(0, bytesRead).toString("utf8");
+    if (start > 0) {
+      const separator = /\r\n|\n|\r/u.exec(content);
+      content = separator === null
+        ? ""
+        : content.slice((separator.index ?? 0) + separator[0].length);
+    }
+    const contentLines = content.split(/\r\n|\n|\r/u);
+    if (contentLines.at(-1) === "") contentLines.pop();
+    return {ok: true, path, lines: contentLines.slice(-requestedLines)};
+  } finally {
+    closeSync(descriptor);
+  }
 }
 
 async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {

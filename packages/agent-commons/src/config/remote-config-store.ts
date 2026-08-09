@@ -1,10 +1,9 @@
-import {existsSync, readFileSync, statSync} from "node:fs";
 import {homedir} from "node:os";
 import {join} from "node:path";
 import {CommonsError, RemoteClientError} from "../contracts/index.js";
 import {prettyJson} from "../core/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
-import {writePrivateFileAtomically} from "./filesystem.js";
+import {readBoundedTextFile, writePrivateFileAtomically} from "./filesystem.js";
 import type {CommonsEnvironment, CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
 
@@ -57,6 +56,9 @@ export interface RemoteConfigStore {
   tokenForConsole(remote: RemoteDefinition): string;
 }
 
+const maximumRemoteConfigurationBytes = 1_048_576;
+const maximumTokenFileBytes = 16 * 1_024;
+
 function expandUser(path: string): string {
   if (path === "~") return homedir();
   if (path.startsWith("~/")) return join(homedir(), path.slice(2));
@@ -93,10 +95,17 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
   const platform = options.platform ?? process.platform;
 
   function load(): RemoteConfiguration {
-    if (!existsSync(options.paths.remotes)) return {remotes: {}};
+    const content = readBoundedTextFile(options.paths.remotes, {
+      maximumBytes: maximumRemoteConfigurationBytes,
+      allowMissing: true,
+      label: "Commons remote config",
+      tooLargeCode: "remote_config_too_large",
+      unreadableCode: "remote_config_unreadable",
+    });
+    if (content === null) return {remotes: {}};
     let payload: unknown;
     try {
-      payload = JSON.parse(readFileSync(options.paths.remotes, "utf8"));
+      payload = JSON.parse(content);
     } catch (error: unknown) {
       throw new CommonsError(`invalid remote config: ${options.paths.remotes}`, {cause: error});
     }
@@ -179,23 +188,33 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
     if (environmentToken) return environmentToken;
     if (tokenFile) {
       const path = expandUser(tokenFile);
-      let metadata;
-      try {
-        metadata = statSync(path);
-      } catch (error: unknown) {
-        throw new CommonsError(`${kind} token file cannot be read: ${path}`, {cause: error});
-      }
-      if (platform !== "win32" && (metadata.mode & 0o077) !== 0) {
-        throw new RemoteClientError(`${kind} token file permissions are too broad: ${path}`, {
-          code: `${kind}_token_permissions_unsafe`,
-          details: {token_file: path, mode: `0o${(metadata.mode & 0o777).toString(8)}`},
-          remediation: `chmod 600 "${path}"`,
-        });
-      }
       let token: string;
       try {
-        token = readFileSync(path, "utf8").trim();
+        token = (readBoundedTextFile(path, {
+          maximumBytes: maximumTokenFileBytes,
+          followSymbolicLinks: true,
+          requireCurrentUser: false,
+          requireSafeParent: false,
+          requireSingleLink: false,
+          ...(platform === "win32" ? {} : {forbiddenModeBits: 0o077}),
+          label: `${kind} token file`,
+          tooLargeCode: `${kind}_token_file_too_large`,
+          unsafeCode: `${kind}_token_permissions_unsafe`,
+          unreadableCode: `${kind}_token_file_unreadable`,
+        }) ?? "").trim();
       } catch (error: unknown) {
+        if (
+          error instanceof CommonsError
+          && error.code === `${kind}_token_permissions_unsafe`
+        ) {
+          throw new RemoteClientError(`${kind} token file permissions are too broad: ${path}`, {
+            code: error.code,
+            details: {token_file: path, ...error.details},
+            remediation: `chmod 600 "${path}"`,
+            cause: error,
+          });
+        }
+        if (error instanceof CommonsError) throw error;
         throw new CommonsError(`${kind} token file cannot be read: ${path}`, {cause: error});
       }
       if (token) return token;

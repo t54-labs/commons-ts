@@ -5,6 +5,8 @@ import {
   realpathSync,
   statSync,
   symlinkSync,
+  truncateSync,
+  writeFileSync,
 } from "node:fs";
 import {mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -192,6 +194,28 @@ describe("scope-first workspace enrollment", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  it.runIf(process.platform !== "win32")("refuses to resolve through a symbolic .commons directory", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const outside = join(root, "outside");
+    await mkdir(workspace);
+    await mkdir(outside);
+    writeFileSync(
+      join(outside, "project.toml"),
+      '[commons]\nmode = "remote"\nremote = "default"\nproject = "outside"\n',
+      {mode: 0o600},
+    );
+    symlinkSync(outside, join(workspace, ".commons"), "dir");
+    const manager = createScopeManager({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      git: fakeGit(null),
+    });
+
+    expect(() => manager.resolve(workspace)).toThrowError(
+      expect.objectContaining({code: "unsafe_config_file"}),
+    );
+  });
+
   it.each([
     {mode: "local" as const, expectedScope: "local"},
     {mode: "disabled" as const, expectedScope: "disabled"},
@@ -291,5 +315,23 @@ describe("scope-first workspace enrollment", () => {
       manager.addRule({mode: "local"}),
     ).toThrowError("workspace rule requires --match-path or --match-git-remote");
     expect(() => manager.resolve(workspace)).not.toThrow(CommonsError);
+  });
+
+  it("rejects oversized project scope configuration before TOML parsing", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const configurationDirectory = join(workspace, ".commons");
+    await mkdir(configurationDirectory, {recursive: true});
+    const projectConfig = join(configurationDirectory, "project.toml");
+    writeFileSync(projectConfig, "", {mode: 0o600});
+    truncateSync(projectConfig, 1_048_576 + 1);
+    const manager = createScopeManager({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      git: fakeGit(null),
+    });
+
+    expect(() => manager.resolve(workspace)).toThrowError(
+      expect.objectContaining({code: "scope_config_too_large"}),
+    );
   });
 });

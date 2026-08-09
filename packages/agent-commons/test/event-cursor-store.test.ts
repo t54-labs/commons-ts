@@ -1,4 +1,12 @@
-import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Worker} from "node:worker_threads";
@@ -164,6 +172,19 @@ describe("durable event cursor store", () => {
     );
     expect(() => store.save("default", "platform", "agent_a", -1)).toThrowError(
       expect.objectContaining({code: "invalid_event_cursor"}),
+    );
+  });
+
+  it("rejects an oversized cursor configuration before JSON parsing", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createEventCursorStore({paths});
+    expect(store.get("default", "platform", "agent_a")).toBe(0);
+    writeFileSync(paths.eventCursors, "", {mode: 0o600});
+    truncateSync(paths.eventCursors, 16 * 1_048_576 + 1);
+
+    expect(() => store.get("default", "platform", "agent_a")).toThrowError(
+      expect.objectContaining({code: "invalid_event_cursor_config"}),
     );
   });
 

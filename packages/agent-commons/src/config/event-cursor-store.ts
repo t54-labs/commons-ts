@@ -2,10 +2,8 @@ import {createHash, randomUUID} from "node:crypto";
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   openSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +13,11 @@ import {prettyJson, utcTimestamp} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {inspectProcess} from "../process/process-identity.js";
-import {writePrivateFileAtomically} from "./filesystem.js";
+import {
+  readBoundedTextFile,
+  readBoundedTextFileDescriptor,
+  writePrivateFileAtomically,
+} from "./filesystem.js";
 import type {CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
 
@@ -45,6 +47,7 @@ const CONFIGURATION_LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_INTERVAL_MS = 10;
 const MALFORMED_LOCK_GRACE_MS = 30_000;
 const MAXIMUM_LOCK_BYTES = 16 * 1024;
+const MAXIMUM_CURSOR_CONFIGURATION_BYTES = 16 * 1_048_576;
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
 export interface EventCursorSaveResult {
@@ -182,10 +185,11 @@ function lockStillMatches(
       return false;
     }
     const current = fstatSync(descriptor);
+    const content = readBoundedTextFileDescriptor(descriptor, MAXIMUM_LOCK_BYTES);
     return current.isFile()
       && current.dev === opened.dev
       && current.ino === opened.ino
-      && readFileSync(descriptor, "utf8") === expectedContent;
+      && content === expectedContent;
   } finally {
     if (descriptor !== null) closeSync(descriptor);
   }
@@ -201,7 +205,8 @@ function removeStaleLock(path: string): boolean {
     }
     const opened = fstatSync(descriptor);
     if (!opened.isFile() || opened.size > MAXIMUM_LOCK_BYTES) return false;
-    const content = readFileSync(descriptor, "utf8");
+    const content = readBoundedTextFileDescriptor(descriptor, MAXIMUM_LOCK_BYTES);
+    if (content === null) return false;
     let metadata: FileLockMetadata | null = null;
     try {
       metadata = metadataFrom(JSON.parse(content) as unknown);
@@ -372,10 +377,22 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
 
   function load(): EventCursorConfiguration {
     ensureBaseDirectories(options.paths);
-    if (!existsSync(options.paths.eventCursors)) return {version: 2, cursors: {}};
+    let content: string | null;
+    try {
+      content = readBoundedTextFile(options.paths.eventCursors, {
+        maximumBytes: MAXIMUM_CURSOR_CONFIGURATION_BYTES,
+        allowMissing: true,
+        label: "event cursor config",
+        tooLargeCode: "event_cursor_config_too_large",
+        unreadableCode: "event_cursor_config_unreadable",
+      });
+    } catch (error: unknown) {
+      throw invalidConfiguration(options.paths.eventCursors, error);
+    }
+    if (content === null) return {version: 2, cursors: {}};
     let value: unknown;
     try {
-      value = JSON.parse(readFileSync(options.paths.eventCursors, "utf8"));
+      value = JSON.parse(content);
     } catch (error: unknown) {
       throw invalidConfiguration(options.paths.eventCursors, error);
     }

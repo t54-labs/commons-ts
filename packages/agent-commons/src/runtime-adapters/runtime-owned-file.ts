@@ -9,13 +9,13 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
+import {readBoundedTextFileDescriptor} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 
 export type RuntimeInstallerOperation = "replace" | "remove" | "lock-reclaim" | "lock-release";
@@ -287,7 +287,10 @@ function readOwnedTextFile(
       concurrent(path, policy, "opened file identity does not match its path");
     }
     assertOwnerAndMode(path, opened, policy, "file", options.privateFile);
-    const content = readFileSync(descriptor, "utf8");
+    const content = readBoundedTextFileDescriptor(descriptor, maximum);
+    if (content === null) {
+      concurrent(path, policy, "file exceeded its byte limit while it was being read");
+    }
     const after = metadata(path, policy);
     if (
       after === null

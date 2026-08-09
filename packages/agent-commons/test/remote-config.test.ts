@@ -6,6 +6,8 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
@@ -179,6 +181,22 @@ describe("remote configuration", () => {
     ).toBe("environment-secret");
   });
 
+  it.runIf(process.platform !== "win32")("reads a private system-managed token symlink", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const target = join(root, "mounted-relay.token");
+    const tokenFile = join(root, "relay.token");
+    writeFileSync(target, "mounted-secret\n", {mode: 0o600});
+    symlinkSync(target, tokenFile);
+    const store = createRemoteConfigStore({paths, environment: {}});
+
+    expect(store.tokenFor({
+      url: "http://127.0.0.1:8766",
+      token_env: "MISSING_TOKEN",
+      token_file: tokenFile,
+    })).toBe("mounted-secret");
+  });
+
   it("keeps an explicitly split Console token separate from the Relay token", () => {
     const root = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
@@ -254,5 +272,27 @@ describe("remote configuration", () => {
     expect(() =>
       store.tokenFor({url: remote.url, token_env: "MISSING_TOKEN"}),
     ).toThrowError(expect.objectContaining({code: "relay_token_unavailable"}));
+  });
+
+  it("rejects oversized configuration and token files before parsing them", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    mkdirSync(paths.home, {mode: 0o700, recursive: true});
+    writeFileSync(paths.remotes, "", {mode: 0o600});
+    truncateSync(paths.remotes, 1_048_576 + 1);
+    const store = createRemoteConfigStore({paths, environment: {}});
+    expect(() => store.load()).toThrowError(
+      expect.objectContaining({code: "remote_config_too_large"}),
+    );
+
+    rmSync(paths.remotes);
+    const tokenFile = join(root, "oversized.token");
+    writeFileSync(tokenFile, "", {mode: 0o600});
+    truncateSync(tokenFile, 16 * 1_024 + 1);
+    expect(() => store.tokenFor({
+      url: "http://127.0.0.1:8766",
+      token_env: "MISSING_TOKEN",
+      token_file: tokenFile,
+    })).toThrowError(expect.objectContaining({code: "relay_token_file_too_large"}));
   });
 });

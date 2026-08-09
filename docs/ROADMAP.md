@@ -1442,7 +1442,12 @@ dependency is the frozen external oracle used by compatibility CI.
   compatibility remains unchanged. ADR 0038 serializes the complete Relay WAL
   negotiation and migration sequence through a separate private startup mutex,
   eliminating scheduler-dependent `SQLITE_BUSY` failures during concurrent
-  first open without changing the Relay database schema or HTTP protocol.
+  first open without changing the Relay database schema or HTTP protocol. ADR
+  0039 bounds every user-controlled CLI body, mutable configuration class,
+  daemon metadata file, and daemon-log response before parsing or allocation;
+  Commons-owned configuration is descriptor-verified and no-follow, while
+  explicitly configured private token mounts retain their supported symlink
+  behavior.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

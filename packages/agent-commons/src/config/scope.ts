@@ -1,4 +1,4 @@
-import {existsSync, readFileSync, realpathSync} from "node:fs";
+import {realpathSync} from "node:fs";
 import {homedir} from "node:os";
 import {join, resolve as resolvePath} from "node:path";
 import {spawnSync} from "node:child_process";
@@ -6,7 +6,7 @@ import {minimatch} from "minimatch";
 import {parse} from "smol-toml";
 import {CommonsError} from "../contracts/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
-import {writePrivateFileAtomically} from "./filesystem.js";
+import {readBoundedTextFile, writePrivateFileAtomically} from "./filesystem.js";
 import type {AtomicFileWriteFaultInjector} from "./filesystem.js";
 import type {CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
@@ -64,6 +64,7 @@ export interface ScopeManager {
 type UnknownTable = Record<string, unknown>;
 
 const validModes = new Set<ScopeMode>(["remote", "local", "disabled"]);
+const maximumScopeConfigurationBytes = 1_048_576;
 
 function expandUser(value: string): string {
   if (value === "~") return homedir();
@@ -101,10 +102,17 @@ function asTable(value: unknown): UnknownTable | null {
   return value as UnknownTable;
 }
 
-function readToml(path: string): UnknownTable {
-  if (!existsSync(path)) return {};
+function readToml(path: string): UnknownTable | null {
+  const content = readBoundedTextFile(path, {
+    maximumBytes: maximumScopeConfigurationBytes,
+    allowMissing: true,
+    label: "Commons TOML config",
+    tooLargeCode: "scope_config_too_large",
+    unreadableCode: "scope_config_unreadable",
+  });
+  if (content === null) return null;
   try {
-    return parse(readFileSync(path, "utf8")) as UnknownTable;
+    return parse(content) as UnknownTable;
   } catch (error: unknown) {
     throw new CommonsError(`invalid TOML config: ${path}`, {cause: error});
   }
@@ -198,14 +206,15 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
   function resolveScope(workspace?: string): ResolvedScope {
     const root = workspaceRoot(workspace);
     const projectConfig = projectConfigPath(root);
-    if (existsSync(projectConfig)) {
-      const data = readToml(projectConfig);
+    const projectData = readToml(projectConfig);
+    if (projectData !== null) {
+      const data = projectData;
       const commons = asTable(data["commons"]);
       if (!commons) throw new CommonsError(`missing [commons] section in ${projectConfig}`);
       return normalizeEntry(commons, "project", root, projectConfig);
     }
 
-    const data = readToml(paths.config);
+    const data = readToml(paths.config) ?? {};
     const rules = data["workspace_rules"];
     if (Array.isArray(rules)) {
       const remoteUrl = git.remoteUrl(root);
@@ -267,7 +276,13 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
     return withFileLockAcquisitionMutex(
       join(paths.state, "configuration-mutex.db"),
       () => {
-        const current = existsSync(paths.config) ? readFileSync(paths.config, "utf8") : "";
+        const current = readBoundedTextFile(paths.config, {
+          maximumBytes: maximumScopeConfigurationBytes,
+          allowMissing: true,
+          label: "Commons TOML config",
+          tooLargeCode: "scope_config_too_large",
+          unreadableCode: "scope_config_unreadable",
+        }) ?? "";
         const persisted: Record<string, string> = {};
         const values: Array<[string, string | undefined]> = [
           ["match_path", rule.matchPath],

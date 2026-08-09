@@ -1,7 +1,6 @@
-import {existsSync, readFileSync} from "node:fs";
 import {IdentityError, profileFromName} from "../core/index.js";
 import type {UserProfile} from "../core/index.js";
-import {writePrivateFileAtomically} from "./filesystem.js";
+import {readBoundedTextFile, writePrivateFileAtomically} from "./filesystem.js";
 import {
   createCommonsPaths,
   ensureBaseDirectories,
@@ -33,6 +32,8 @@ export interface IdentityProfileStore {
   ensureBaseDirectories(): void;
 }
 
+const maximumUserProfileBytes = 64 * 1_024;
+
 function invalidConfig(path: string): IdentityError {
   return new IdentityError(`invalid Commons user config: ${path}`, {
     code: "invalid_user_config",
@@ -54,7 +55,19 @@ export function createIdentityProfileStore(
   function load(): LoadedUserProfile | UnconfiguredUserProfile {
     const environmentName = (environment["COMMONS_USER_NAME"] ?? "").trim();
     if (environmentName) return profileFromName(environmentName, "environment");
-    if (!existsSync(paths.user)) {
+    let content: string | null;
+    try {
+      content = readBoundedTextFile(paths.user, {
+        maximumBytes: maximumUserProfileBytes,
+        allowMissing: true,
+        label: "Commons user config",
+        tooLargeCode: "user_config_too_large",
+        unreadableCode: "user_config_unreadable",
+      });
+    } catch {
+      throw invalidConfig(paths.user);
+    }
+    if (content === null) {
       return {
         configured: false,
         name: null,
@@ -66,7 +79,7 @@ export function createIdentityProfileStore(
 
     let payload: unknown;
     try {
-      payload = JSON.parse(readFileSync(paths.user, "utf8"));
+      payload = JSON.parse(content);
     } catch {
       throw invalidConfig(paths.user);
     }

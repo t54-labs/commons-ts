@@ -10,6 +10,7 @@ import {startRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
 import type {RunningRemoteSubscriptionSupervisor} from "./subscription-supervisor.js";
 import {startRuntimeWakeSupervisor} from "./runtime-wake-supervisor.js";
 import type {RunningRuntimeWakeSupervisor} from "./runtime-wake-supervisor.js";
+import {readBoundedDaemonTextFile} from "./bounded-file.js";
 import {
   createDaemonControlToken,
   daemonControlTokenMatches,
@@ -84,17 +85,8 @@ function writeJson(response: ServerResponse, status: number, payload: unknown): 
 }
 
 function removeOwnedPid(path: string, pid: number): void {
-  try {
-    if (readFileSync(path, "utf8").trim() === String(pid)) rmSync(path);
-  } catch (error: unknown) {
-    if (
-      error === null ||
-      typeof error !== "object" ||
-      !("code" in error) ||
-      String(error.code) !== "ENOENT"
-    ) {
-      throw error;
-    }
+  if (readBoundedDaemonTextFile(path, 64)?.trim() === String(pid)) {
+    rmSync(path, {force: true});
   }
 }
 

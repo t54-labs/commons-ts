@@ -7,13 +7,13 @@ import {
   linkSync,
   lstatSync,
   openSync,
-  readFileSync,
   renameSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import {basename, dirname, join} from "node:path";
+import {readBoundedTextFileDescriptor} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {inspectProcess} from "../process/process-identity.js";
@@ -158,10 +158,11 @@ function pathStillMatches(
     }
     const current = fstatSync(descriptor);
     assertPrivateOwnedFile(path, current, policy);
+    const content = readBoundedTextFileDescriptor(descriptor, maximumLockBytes);
     return current.isFile()
       && current.size <= maximumLockBytes
       && sameIdentity(opened, current)
-      && readFileSync(descriptor, "utf8") === expectedContent;
+      && content === expectedContent;
   } finally {
     if (descriptor !== null) closeSync(descriptor);
   }
@@ -204,11 +205,12 @@ function removeExactLock(
       return false;
     }
     const moved = fstatSync(descriptor);
+    const content = readBoundedTextFileDescriptor(descriptor, maximumLockBytes);
     if (
       !moved.isFile()
       || moved.size > maximumLockBytes
       || !sameIdentity(opened, moved)
-      || readFileSync(descriptor, "utf8") !== expectedContent
+      || content !== expectedContent
     ) {
       restoreQuarantinedLock(quarantine, path);
       return false;
@@ -252,7 +254,8 @@ function reclaimStaleLock(
     const opened = fstatSync(descriptor);
     if (opened.size > maximumLockBytes) return false;
     assertPrivateOwnedFile(path, opened, policy);
-    const content = readFileSync(descriptor, "utf8");
+    const content = readBoundedTextFileDescriptor(descriptor, maximumLockBytes);
+    if (content === null) return false;
     const metadata = parseMetadata(content);
     if (metadata !== null) {
       if (!ownerIsStale(metadata, inspectProcess)) return false;

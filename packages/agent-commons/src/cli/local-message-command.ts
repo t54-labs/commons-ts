@@ -1,4 +1,3 @@
-import {readFileSync} from "node:fs";
 import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {parseIntegerOption, parseOptions} from "./argv.js";
@@ -8,6 +7,7 @@ import {
   localUsage,
 } from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
+import {readCliFileInput} from "./file-input.js";
 
 function option(
   options: Record<string, string | undefined>,
@@ -25,15 +25,11 @@ function optionalBody(argv: readonly string[]): {body: string | undefined; rest:
 
 function messageBody(body: string | undefined, file: string | undefined): string {
   if (file !== undefined) {
-    try {
-      return readFileSync(file, "utf8");
-    } catch (error: unknown) {
-      throw new CommonsError(`message file cannot be read: ${file}`, {
-        code: "message_file_unreadable",
-        details: {file},
-        cause: error,
-      });
-    }
+    return readCliFileInput(file, {
+      label: "message file",
+      unreadableCode: "message_file_unreadable",
+      tooLargeCode: "message_file_too_large",
+    });
   }
   if (body !== undefined) return body;
   throw new CommonsError("message body requires a positional body or --file");

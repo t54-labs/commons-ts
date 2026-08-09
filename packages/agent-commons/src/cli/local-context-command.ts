@@ -1,5 +1,3 @@
-import {readFileSync} from "node:fs";
-import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {parseOptions} from "./argv.js";
 import {
@@ -8,6 +6,7 @@ import {
   localUsage,
 } from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
+import {readCliFileInput} from "./file-input.js";
 
 function option(
   options: Record<string, string | undefined>,
@@ -17,15 +16,11 @@ function option(
 }
 
 function summaryFile(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error: unknown) {
-    throw new CommonsError(`context summary file cannot be read: ${path}`, {
-      code: "context_summary_file_unreadable",
-      details: {path},
-      cause: error,
-    });
-  }
+  return readCliFileInput(path, {
+    label: "context summary file",
+    unreadableCode: "context_summary_file_unreadable",
+    tooLargeCode: "context_summary_file_too_large",
+  });
 }
 
 export function executeLocalContextCommand(

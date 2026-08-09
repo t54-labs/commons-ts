@@ -1,5 +1,3 @@
-import {readFileSync} from "node:fs";
-import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {parseOptions} from "./argv.js";
 import {
@@ -8,6 +6,7 @@ import {
   localUsage,
 } from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
+import {readCliFileInput} from "./file-input.js";
 
 const GUARDED_TASK_STATES = {
   claim: "claimed",
@@ -28,15 +27,11 @@ function option(
 function summaryValue(options: Record<string, string | undefined>): string | null {
   const file = option(options, "summary-file");
   if (file !== undefined) {
-    try {
-      return readFileSync(file, "utf8");
-    } catch (error: unknown) {
-      throw new CommonsError(`task summary file cannot be read: ${file}`, {
-        code: "task_summary_file_unreadable",
-        details: {file},
-        cause: error,
-      });
-    }
+    return readCliFileInput(file, {
+      label: "task summary file",
+      unreadableCode: "task_summary_file_unreadable",
+      tooLargeCode: "task_summary_file_too_large",
+    });
   }
   return option(options, "summary") || option(options, "reason") || null;
 }

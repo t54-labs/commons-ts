@@ -1,4 +1,10 @@
-import {mkdtempSync, readdirSync, statSync, writeFileSync} from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -132,5 +138,11 @@ describe("Commons paths and human identity profile", () => {
         remediation: 'Run: commons user set --name "<name>".',
       });
     }
+
+    writeFileSync(paths.user, "", {encoding: "utf8", mode: 0o600});
+    truncateSync(paths.user, 64 * 1_024 + 1);
+    expect(() => store.load()).toThrowError(
+      expect.objectContaining({code: "invalid_user_config"}),
+    );
   });
 });

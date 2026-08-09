@@ -4,11 +4,11 @@ import {
   constants,
   existsSync,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -18,7 +18,11 @@ import {
 import {homedir} from "node:os";
 import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
-import {clineBootstrapRulePath, skillInstallationLayout} from "../config/index.js";
+import {
+  clineBootstrapRulePath,
+  readBoundedFileDescriptor,
+  skillInstallationLayout,
+} from "../config/index.js";
 import type {
   CommonsEnvironment,
   CommonsPaths,
@@ -67,6 +71,8 @@ export interface InstallSkillDependencies {
 export const installSkillUsage =
   "usage: commons install-skill [--target {codex,claude,claude-code,cline,both,all}] " +
   "[--scope {user,project}] [--project-dir PROJECT_DIR]";
+
+const maximumSkillAssetBytes = 1_048_576;
 
 function checksum(content: Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
@@ -204,25 +210,69 @@ function readPackagedAsset(path: string, label: string): Buffer {
       remediation: "Reinstall the agent-commons npm package and retry.",
     });
   }
+  if (metadata.size > maximumSkillAssetBytes) {
+    throw new CommonsError(`${label} exceeds the packaged asset limit: ${path}`, {
+      code: "skill_source_too_large",
+      details: {path, maximum_bytes: maximumSkillAssetBytes, actual_bytes: metadata.size},
+      remediation: "Reinstall the agent-commons npm package and retry.",
+    });
+  }
+  let descriptor: number | null = null;
   try {
-    return readFileSync(path);
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(descriptor);
+    if (
+      !opened.isFile()
+      || opened.dev !== metadata.dev
+      || opened.ino !== metadata.ino
+    ) {
+      throw new CommonsError(`${label} changed while it was being read: ${path}`, {
+        code: "skill_source_unreadable",
+        remediation: "Reinstall the agent-commons npm package and retry.",
+      });
+    }
+    const content = readBoundedFileDescriptor(descriptor, maximumSkillAssetBytes);
+    if (content === null) {
+      throw new CommonsError(`${label} exceeds the packaged asset limit: ${path}`, {
+        code: "skill_source_too_large",
+        details: {path, maximum_bytes: maximumSkillAssetBytes},
+        remediation: "Reinstall the agent-commons npm package and retry.",
+      });
+    }
+    return content;
   } catch (error: unknown) {
+    if (error instanceof CommonsError) throw error;
     throw new CommonsError(`unable to read ${label}: ${path}`, {
       code: "skill_source_unreadable",
       remediation: "Reinstall the agent-commons npm package and retry.",
       cause: error,
     });
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
   }
 }
 
 function hashInstalledSkill(path: string): string | null {
+  let descriptor: number | null = null;
   try {
     const file = join(path, "SKILL.md");
     const metadata = lstatSync(file);
-    if (!metadata.isFile()) return null;
-    return checksum(readFileSync(file));
+    if (!metadata.isFile() || metadata.size > maximumSkillAssetBytes) return null;
+    descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(descriptor);
+    if (
+      !opened.isFile()
+      || opened.dev !== metadata.dev
+      || opened.ino !== metadata.ino
+    ) {
+      return null;
+    }
+    const content = readBoundedFileDescriptor(descriptor, maximumSkillAssetBytes);
+    return content === null ? null : checksum(content);
   } catch {
     return null;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
   }
 }
 

@@ -1,6 +1,6 @@
-import {readFileSync} from "node:fs";
 import {CommonsError} from "../contracts/index.js";
 import {CliUsageError, parseIntegerOption, parseOptions} from "./argv.js";
+import {readCliFileInput} from "./file-input.js";
 import {
   remoteCommand,
   remoteOption,
@@ -31,15 +31,11 @@ function optionalBody(argv: readonly string[]): {body: string | undefined; rest:
 
 function bodyValue(body: string | undefined, file: string | undefined): string {
   if (file) {
-    try {
-      return readFileSync(file, "utf8");
-    } catch (error: unknown) {
-      throw new CommonsError(`message file cannot be read: ${file}`, {
-        code: "message_file_unreadable",
-        details: {file},
-        cause: error,
-      });
-    }
+    return readCliFileInput(file, {
+      label: "message file",
+      unreadableCode: "message_file_unreadable",
+      tooLargeCode: "message_file_too_large",
+    });
   }
   if (body !== undefined) return body;
   throw new CommonsError("message body requires a positional body or --file");

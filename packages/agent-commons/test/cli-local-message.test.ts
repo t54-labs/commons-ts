@@ -1,9 +1,16 @@
 import Database from "better-sqlite3";
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {runCli, type CliIo} from "../src/cli/index.js";
+import {MAX_CLI_FILE_INPUT_BYTES} from "../src/cli/file-input.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -70,6 +77,30 @@ describe("local message CLI", () => {
     const recipientId = String(recipient["agent_id"]);
     const task = await invokeJson("task", "create", "Coordinate the migration", "--owner", senderId);
     const taskId = String(task["task_id"]);
+
+    const oversizedFile = join(root, "oversized-message.txt");
+    writeFileSync(oversizedFile, "", "utf8");
+    truncateSync(oversizedFile, MAX_CLI_FILE_INPUT_BYTES + 1);
+    const oversized = await invoke(
+      "msg",
+      "broadcast",
+      "--file",
+      oversizedFile,
+      "--sender",
+      senderId,
+      "--json",
+    );
+    expect(oversized.exitCode).toBe(1);
+    expect(oversized.stderr).toBe("");
+    expect(JSON.parse(oversized.stdout)).toMatchObject({
+      error_code: "message_file_too_large",
+      details: {
+        file: oversizedFile,
+        maximum_bytes: MAX_CLI_FILE_INPUT_BYTES,
+        actual_bytes: MAX_CLI_FILE_INPUT_BYTES + 1,
+      },
+    });
+    expect(await invokeJson<unknown[]>("msg", "inbox")).toEqual([]);
 
     const direct = await invokeJson(
       "msg",

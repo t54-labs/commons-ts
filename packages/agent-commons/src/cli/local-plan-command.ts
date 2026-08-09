@@ -1,9 +1,8 @@
-import {readFileSync} from "node:fs";
-import {CommonsError} from "../contracts/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {parseIntegerOption, parseOptions} from "./argv.js";
 import {localCommand, localUsage} from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";
+import {readCliFileInput} from "./file-input.js";
 
 function option(
   options: Record<string, string | undefined>,
@@ -14,15 +13,11 @@ function option(
 
 function planBody(file: string | undefined): string | null {
   if (file === undefined) return null;
-  try {
-    return readFileSync(file, "utf8");
-  } catch (error: unknown) {
-    throw new CommonsError(`plan file cannot be read: ${file}`, {
-      code: "plan_file_unreadable",
-      details: {file},
-      cause: error,
-    });
-  }
+  return readCliFileInput(file, {
+    label: "plan file",
+    unreadableCode: "plan_file_unreadable",
+    tooLargeCode: "plan_file_too_large",
+  });
 }
 
 export function executeLocalPlanCommand(
