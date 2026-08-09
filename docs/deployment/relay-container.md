@@ -59,6 +59,7 @@ curl --fail http://127.0.0.1:8766/health
 docker inspect --format '{{.Config.User}}' agent-commons-relay
 ```
 
-Back up the persistent volume and test restoration before a production
-cutover. Building this image does not authorize npm publication, image
-publication, or replacement of an existing Relay.
+Back up the persistent volume and test restoration before a new team deployment
+or an upgrade of an existing TypeScript Relay. Building this image does not
+authorize npm publication, image publication, deployment to T54 infrastructure,
+or replacement of any Python Relay.

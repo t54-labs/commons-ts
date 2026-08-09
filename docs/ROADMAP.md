@@ -244,9 +244,11 @@ Every requirement is release-blocking unless marked `SHOULD`.
 - **REQ-O05 - Observability:** structured logs, request IDs, health/readiness,
   migration state, stream subscriber counts, reconnect metrics, and bounded
   cardinality must be available without exposing message bodies or tokens.
-- **REQ-O06 - Upgrade path:** document clean install, Python-to-TypeScript
-  migration, rollback, duplicate executable detection, Skill refresh, and
-  runtime restart.
+- **REQ-O06 - Adoption and upgrade path:** document clean install, optional
+  compatible-state import from a Python deployment, TypeScript-to-TypeScript
+  upgrade and rollback, duplicate executable detection, Skill refresh, and
+  runtime restart. State import is an adopter capability, not a T54 production
+  migration plan.
 - **REQ-O07 - Offline operation:** local mode and installation diagnostics must
   produce useful errors when the Relay is unavailable.
 
@@ -1481,10 +1483,12 @@ for controlled adoption.
 - **M11.6:** Add `CONTRIBUTING`, development setup, module ownership, test
   guide, ADR process, code of conduct, security policy, support policy,
   governance, and release process.
-- **M11.7:** Document fresh TypeScript onboarding and optional Python-to-
-  TypeScript migration: backup, install the npm package, detect an old pipx
-  binary when present, run Doctor, refresh Skills/adapters, restart sessions,
-  validate state, and roll back.
+- **M11.7:** Document fresh TypeScript onboarding, TypeScript release upgrades,
+  and optional compatible-state import for teams that previously ran Python:
+  back up state, install the npm package, detect an old pipx binary when
+  present, run Doctor, refresh Skills/adapters, restart sessions, validate
+  state, and roll back. This flow is adopter-controlled and does not target the
+  T54 production Relay.
 - **M11.8:** Produce a release candidate and run package, container, mixed
   protocol, Console, runtime, and recovery matrices on the exact artifacts.
 - **M11.9:** Obtain explicit approval before reserving/publishing npm names,
@@ -1608,7 +1612,9 @@ and must be recalibrated from the completed milestone evidence.
 
 ### 10.1 Version strategy
 
-1. Keep Python `0.4.x` frozen except for security or migration-enabling fixes.
+1. Pin the compatibility oracle to the declared Python `0.4.x` baseline.
+   Maintenance and release decisions for the Python product remain outside
+   this repository.
 2. Use prerelease TypeScript versions until CLI, storage, and mixed protocol
    gates pass.
 3. Do not reuse the Python version number to imply parity before the report is
@@ -1617,11 +1623,12 @@ and must be recalibrated from the completed milestone evidence.
 5. Version Python interoperability explicitly; do not tie it to a retirement or
    internal migration deadline.
 
-### 10.2 TypeScript onboarding and optional migration
+### 10.2 TypeScript onboarding and optional compatible-state import
 
 The supported TypeScript user path will be documented and automated. A fresh
-installation skips Python-specific steps; an optional migration from an
-existing Python installation performs these checks:
+installation skips Python-specific steps. A team that independently chooses
+the TypeScript implementation may optionally import state from a compatible
+Python installation after performing these checks:
 
 1. Back up `COMMONS_HOME` and print the backup path.
 2. Record current Python and TypeScript executable locations and versions.
@@ -1631,7 +1638,8 @@ existing Python installation performs these checks:
 6. Refresh the canonical Skill and opt-in runtime adapters.
 7. Restart existing Agent sessions so they load new instructions/hooks.
 8. Run a local and isolated self-hosted remote smoke test.
-9. Preserve an explicit command to restore the backup and Python executable.
+9. Preserve an explicit command to restore the backup and return that adopter
+   environment to its prior implementation.
 
 ### 10.3 Self-hosted Relay upgrade
 
@@ -1702,7 +1710,7 @@ The rewrite is complete only when all statements below are true:
 1. Shipped npm and container artifacts contain no Python source or runtime
    dependency; the frozen Python oracle remains isolated test infrastructure.
 2. Every inventory row and compatibility-ledger row is implemented, explicitly
-   retired through an approved ADR, or documented as a post-GA non-goal.
+   dispositioned through an approved ADR, or documented as a post-GA non-goal.
 3. Existing compatible local and Relay databases migrate without data loss,
    and TypeScript upgrade/restore rollback is tested.
 4. CLI JSON, errors, exit codes, process behavior, and filesystem effects pass

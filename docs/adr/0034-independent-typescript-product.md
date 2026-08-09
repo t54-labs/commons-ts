@@ -26,8 +26,8 @@ adoption evidence secondary to T54-specific infrastructure.
    is test infrastructure, not a production dependency or an implied support
    deadline.
 4. Preserve mixed Python/TypeScript protocol and SQLite conformance where
-   declared. Compatibility enables optional migration and mixed teams; it does
-   not require either implementation to replace the other.
+   declared. Compatibility enables optional adopter-controlled state import and
+   mixed teams; it does not require either implementation to replace the other.
 5. Define general-availability acceptance through a clean-room adopter: exact
    npm/container artifacts, fresh credentials and state, self-hosted Relay and
    Console, real Codex/Claude Code/Cline collaboration, backup/restore,
@@ -42,8 +42,8 @@ adoption evidence secondary to T54-specific infrastructure.
 
 - Milestone 12 becomes independent adoption and GA rather than T54 production
   cutover. The former Python-retirement milestone is removed.
-- Release documentation targets new TypeScript adopters first and treats
-  Python-to-TypeScript migration as optional.
+- Release documentation targets new TypeScript adopters first and treats import
+  from compatible Python state as an optional adopter capability.
 - Rollback means restoring an adopter backup or previous TypeScript release,
   not switching T54 production back to Python.
 - The shipped npm package and container remain Python-free. Compatibility CI

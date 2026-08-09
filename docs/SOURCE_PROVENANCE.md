@@ -41,8 +41,10 @@ The public PyPI `agent-commons==0.4.0` wheel was built from an earlier source
 state and is not byte- or behavior-equivalent to the frozen rewrite baseline,
 despite sharing the version number. Compatibility tests therefore verify the
 archive SHA-256 before installation and independently verify the installed
-module fingerprint. Milestone 13 removes this archive together with the
-Python compatibility matrix.
+module fingerprint. The archive remains an isolated conformance fixture for
+the declared compatibility line. Removing or replacing it requires a future
+compatibility-support ADR; it is unrelated to the operation or retirement of
+the Python product.
 
 Sanitized compatibility fixtures are derived observations, not production data.
 They must use synthetic identities, paths, messages, tokens, hosts, and project

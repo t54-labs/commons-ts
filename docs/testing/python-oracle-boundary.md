@@ -2,10 +2,10 @@
 
 ## Purpose
 
-The TypeScript rewrite retains one temporary Python dependency: an external,
-frozen Commons 0.4 compatibility oracle. It is used only to prove mixed-client,
-mixed-Relay, database, CLI, daemon, package-upgrade, and demo behavior during
-the declared migration window.
+The TypeScript implementation retains one external test dependency: a frozen
+Commons 0.4 compatibility oracle. It is used only to prove mixed-client,
+mixed-Relay, database, CLI, daemon, package-upgrade, and demo behavior for the
+declared compatibility line.
 
 Python is not used to build, package, serve, deploy, generate assets, run the
 Console, render the video, or execute production TypeScript Commons. The oracle
@@ -55,6 +55,8 @@ an ambient interpreter or source checkout.
 
 This proves that compatibility tests execute the expected historical product,
 not a PyPI rebuild, moving branch, or system package. It does not make Python a
-supported TypeScript runtime, publish a Python artifact, or extend the oracle
-support window. Milestone 13 deletes the archive, bootstrap, CI action, and
-mixed-runtime paths after the approved observation window.
+supported TypeScript runtime or publish a Python artifact. The oracle remains
+isolated test infrastructure for as long as this TypeScript release line
+declares Commons 0.4 interoperability. Changing that support boundary requires
+a compatibility ADR and does not imply migration or retirement of the Python
+product.

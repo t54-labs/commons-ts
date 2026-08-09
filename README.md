@@ -148,8 +148,10 @@ opt-in Codex gate launches an authenticated model host.
   infrastructure only.
 - New teams can install, self-host, operate, and recover Commons without Python
   or a source checkout.
-- Existing users may migrate compatible Commons state without rejoining
-  projects or losing messages, tasks, leases, or audit history.
+- Teams that choose the TypeScript implementation may import compatible
+  Commons state without rejoining projects or losing messages, tasks, leases,
+  or audit history. This is an optional adopter capability, not a T54
+  production migration plan.
 - Declared Python and TypeScript clients and Relays remain interoperable; this
   is a compatibility promise, not a Python retirement plan.
 - Real-time delivery remains an optimization over a durable inbox and cursor;

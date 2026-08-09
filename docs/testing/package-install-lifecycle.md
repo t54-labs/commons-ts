@@ -17,7 +17,7 @@ The isolated test proves:
 - a clean global install from the exact packed tarball in a neutral directory;
 - native SQLite, Doctor, built-in E2E, and runtime-handshake execution;
 - replacement of a synthetic older `agent-commons` npm package in the same
-  prefix, isolated from the Python migration claim;
+  prefix, isolated from any compatible-state import claim;
 - detection and execution of the digest-verified frozen Python 0.4 executable
   before the npm executable in `PATH`, and correct npm selection when its
   prefix comes first;
@@ -37,12 +37,14 @@ The verifier performs its own bounded build. Every npm and child-process call
 has an explicit timeout. The test uses an isolated npm cache, prefix, home,
 config, safe environment allowlist, and repository-external working directory.
 
-## Python-to-TypeScript migration
+## Optional compatible-state import
 
-During the mixed-version window, use this order for an opt-in workstation:
+When a team independently chooses to move one compatible workstation from the
+Python implementation to the TypeScript implementation, use this order:
 
-1. Keep the frozen Python installation available as the declared rollback
-   artifact. Do not remove it before the compatibility and rollback gates close.
+1. Keep the prior Python installation available as the declared rollback
+   artifact. Do not remove it before that adopter's compatibility and rollback
+   checks pass.
 2. Install the approved npm tarball or published version with the supported
    Node 24 and npm 11 toolchain.
 3. Put the npm global bin directory before the pipx bin directory in `PATH`.
@@ -64,10 +66,10 @@ in `PATH` continues to run the Python CLI even though the npm package exists.
 
 ## Rollback boundary
 
-Client rollback remains possible during the declared mixed-version window when
-the current schema compatibility gate passes. Relay rollback is a separate
-self-hosted deployment and backup decision governed by the adopter release
-gates; package installation is not permission to replace any live Relay.
+Client rollback remains possible when the current schema compatibility gate
+passes. Relay rollback is a separate self-hosted deployment and backup decision
+governed by the adopter release gates; package installation is not permission
+to replace any live Relay, including T54's Python production Relay.
 
 ## Uninstall behavior
 
