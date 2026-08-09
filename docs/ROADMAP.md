@@ -10,14 +10,14 @@
 **Target package:** `agent-commons` on npm, subject to name and publishing approval  
 **Current Python release line:** `0.4.x`
 
-### Current execution state (2026-08-08)
+### Current execution state (2026-08-09)
 
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
 | M9 | Complete: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, canonical npm commands, and the isolated frozen-oracle boundary pass |
-| M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
+| M10-M12 | In progress: final hardening, compatibility report, exact-artifact release candidate, and independent adopter/GA validation remain |
 
 ## 1. Executive decision
 
@@ -37,10 +37,12 @@ The React/Phaser Console and Remotion video already use TypeScript. They should
 be moved into the new workspace and integrated with the rewritten Relay, not
 rewritten for its own sake.
 
-The migration is complete only when the TypeScript implementation passes a
+The implementation is complete only when the TypeScript product passes the
 mixed-version compatibility matrix, can open existing Commons state safely,
-has completed a staged Relay cutover with a tested rollback, and the target
-repository contains no Python source files.
+ships reproducible npm and container artifacts, passes a clean-room adopter
+deployment, and contains no Python-owned production surface. It is an
+independent implementation for TypeScript-native teams, not a migration of the
+T54 production Relay.
 
 ## 2. Goals and non-goals
 
@@ -50,8 +52,9 @@ repository contains no Python source files.
    Relay on supported Node.js LTS versions.
 2. Preserve existing commands, JSON output, error semantics, state, message
    delivery, lease fencing, audit integrity, and Console behavior.
-3. Support a controlled period in which Python and TypeScript clients and
-   Relays can communicate in every combination.
+3. Keep Python and TypeScript clients and Relays interoperable in every
+   supported combination without imposing a retirement timeline on either
+   implementation.
 4. Preserve the filesystem-first local mode and the private, self-hosted team
    Relay model. MCP remains optional and is not introduced as a dependency.
 5. Make restart, reconnect, sleep/wake, and missed-event recovery explicit
@@ -59,8 +62,8 @@ repository contains no Python source files.
 6. Keep the project attractive to outside contributors through a coherent
    monorepo, typed public contracts, reproducible builds, and documented module
    ownership.
-7. Retire Python only after data compatibility, runtime integration, rollout,
-   and rollback gates pass.
+7. Let teams choose the Python or TypeScript implementation independently;
+   neither distribution requires the other at runtime.
 
 ### 2.2 Non-goals
 
@@ -73,23 +76,24 @@ repository contains no Python source files.
    or Agent identity semantics merely to simplify implementation.
 6. It does not promise Windows or hosted-agent support until the corresponding
    end-to-end matrix passes.
-7. It does not publish an npm package, deprecate the PyPI package, create a
-   public repository, or deploy a Relay as part of the planning phase.
+7. It does not replace, migrate, or retire the T54 Python production Relay or
+   PyPI distribution.
+8. It does not publish an npm package, change repository visibility, or deploy
+   an external Relay without explicit release-owner approval.
 
 ### 2.3 Implementation Goal boundary
 
-The implementation Goal is complete when Milestones 0-11 pass on the exact npm
-tarball and container artifacts, and the non-destructive portions of Milestone
-12 have proven backup/restore, staging, shadow-read, mixed-client, and rollback
-behavior against a real Relay process. This is a complete, deployment-ready
-product, not an MVP.
+The implementation Goal is complete when Milestones 0-12 pass on the exact npm
+tarball and container artifacts and a clean-room environment proves that a new
+team can install, self-host, operate, upgrade, and recover the TypeScript
+product without a Python runtime or source checkout. This is a complete,
+deployment-ready product, not an MVP.
 
 The Goal does not implicitly authorize irreversible external operations. Public
-npm publication, production Relay mutation/cutover, PyPI deprecation, public
-repository visibility changes, and final Python support retirement remain
-separately approved operations under Milestones 12-13. Their implementation,
-automation, runbooks, and dry runs are inside the Goal; executing them against
-production is not.
+npm publication, public repository visibility changes, or deployment to an
+externally reachable Relay remain separately approved release actions. The T54
+Python production service, its PyPI release line, and its operating data are
+outside this repository's rollout plan.
 
 ## 3. Requirements
 
@@ -169,9 +173,10 @@ Every requirement is release-blocking unless marked `SHOULD`.
 
 - **REQ-D01 - Existing DB support:** TypeScript must open and operate on
   Python-created local and Relay SQLite databases without data loss.
-- **REQ-D02 - Rollback support:** until the rollback gate closes, Python must be
-  able to reopen any database touched by TypeScript, or the cutover procedure
-  must restore a verified backup before rollback.
+- **REQ-D02 - Rollback support:** a TypeScript deployment must restore a
+  verified backup or roll back to its previous compatible TypeScript release.
+  Python reopen compatibility remains a mixed-version conformance check, not a
+  T54 production migration requirement.
 - **REQ-D03 - Transaction parity:** WAL, foreign keys, busy timeout, transaction
   boundaries, `BEGIN IMMEDIATE` lease acquisition, and concurrent initialization
   behavior must remain explicit.
@@ -183,9 +188,9 @@ Every requirement is release-blocking unless marked `SHOULD`.
 - **REQ-D06 - Filesystem effects:** directory layout, atomic writes,
   permissions, redaction, artifacts, exports, and Board sync behavior must be
   compatible.
-- **REQ-D07 - Backup and recovery:** every mutating migration and production
-  cutover must include backup, restore, corruption detection, and recovery
-  rehearsal.
+- **REQ-D07 - Backup and recovery:** every mutating migration and self-hosted
+  deployment upgrade must include backup, restore, corruption detection, and
+  recovery rehearsal.
 
 ### 3.5 Security and privacy requirements
 
@@ -458,8 +463,9 @@ Required checks:
 - strict typecheck for every package and app;
 - lint and format check;
 - dependency, license, secret, and package-content scans;
-- no `.py`, Python shebang, `python`, `pip`, `PyPI`, wheel, or sdist build path
-  after the retirement milestone, except historical migration documentation;
+- no Python-owned production source, runtime dependency, package build path, or
+  shipped artifact; frozen oracle execution is isolated to explicit
+  compatibility tests;
 - generated schemas, CLI help, and fixtures match committed outputs.
 
 ### 7.2 Layer B - Pure domain and contract tests
@@ -538,19 +544,20 @@ deployment simulation.
 **Proves:** exact npm tarball contents, global install, two executables, Skill
 assets, native SQLite availability, Docker health/readiness, non-root
 operation, persistent data, graceful shutdown, and upgrade documentation.  
-**Does not prove:** safety of a production cutover with live team data.
+**Does not prove:** safety of an adopter's environment-specific deployment.
 
 Test on macOS and Linux in clean homes and containers. Windows remains
 unclaimed until an equivalent matrix exists.
 
-### 7.9 Layer I - Staging, shadow, and production gates
+### 7.9 Layer I - Clean-room adopter deployment
 
-**Proves:** actual proxy, DNS, storage, backup, process supervisor, Console,
-mixed clients, and operational telemetry in the target environment.  
+**Proves:** a fresh team's proxy, DNS, storage, backup, process supervisor,
+Console, mixed clients, and operational telemetry in an isolated environment.
 **Does not prove:** future releases are safe without repeating the gates.
 
-Production mutation requires explicit approval after staging and shadow
-evidence. Rollback is rehearsed before traffic moves.
+Any externally reachable deployment or mutation requires explicit owner
+approval. Upgrade and rollback are rehearsed in the clean-room environment
+before adopter traffic moves.
 
 ### 7.10 Required real E2E topologies
 
@@ -671,7 +678,7 @@ the new history contains no source-repository metadata or secret.
 - **M1.10:** Define clocks, IDs, randomness, process spawning, and filesystem
   interfaces so nondeterminism is injectable and testable.
 - **M1.11:** Write ADRs for real-time delivery, runtime wake semantics, logging,
-  redaction, package distribution, and Python retirement.
+  redaction, package distribution, and Python/TypeScript coexistence.
 - **M1.12:** Review all ADRs against the requirements and obtain explicit
   approval for any intentional compatibility break.
 
@@ -814,7 +821,8 @@ installed CLI, daemon, wrappers, Skill, and diagnostics experience.
 
 ### Milestone 6 - CLI, daemon, wrappers, Skill, and diagnostics
 
-**Objective:** replace the installed Python user experience.
+**Objective:** provide the complete Commons user experience as an independent
+TypeScript installation.
 
 - **M6.1:** Implement argv normalization, global/suffix `--json`, command
   manifest loading, help, version, and stable process error handling.
@@ -844,8 +852,8 @@ installed CLI, daemon, wrappers, Skill, and diagnostics experience.
 - **M6.13:** Test clean install, upgrade, duplicate `pipx`/npm PATH, Skill refresh,
   virtual environment isolation, neutral working directories, and uninstall.
 
-**Exit gate:** the npm-installed TypeScript CLI is behavior-compatible and can
-replace the Python CLI for opt-in users without changing their state.
+**Exit gate:** the npm-installed TypeScript CLI is behavior-compatible, works
+without Python, and can optionally open compatible existing state.
 
 **Implementation status (2026-08-07): complete.** The local system-command
 portion of M6.2 and the local daemon-lifecycle portion of M6.5 are implemented,
@@ -941,7 +949,8 @@ implied by guarded-operation reconciliation.
 
 ### Milestone 7 - Remote client, durable subscription, and Relay service
 
-**Objective:** replace the Python network stack while preserving mixed clients.
+**Objective:** provide the complete Relay network stack in TypeScript while
+preserving mixed-client interoperability.
 
 - **M7.1:** Implement authenticated HTTP client, timeouts, body limits, proxy
   bypass for loopback, retries for safe/idempotent operations, and stable errors.
@@ -972,10 +981,11 @@ implied by guarded-operation reconciliation.
 - **M7.13:** Add structured redacted logs, metrics, migration status, subscriber
   counts, health/readiness, and operational diagnostics.
 - **M7.14:** Run the complete four-way Python/TypeScript client/Relay matrix and
-  keep it in CI until Python retirement.
+  retain it as a versioned conformance suite for supported release lines.
 
 **Exit gate:** mixed clients pass all protocol tests, subscriptions recover
-without message loss, and the Relay is ready for shadow operation.
+without message loss, and a TypeScript Relay is ready for independent
+self-hosting.
 
 **Implementation status (2026-08-08): complete.** M7.3 and M7.4 are
 implemented. Exact Relay events
@@ -1021,10 +1031,10 @@ independently supplied event transport without coupling cursor durability to
 `RelayClient`. M7.14 is continuously enforced on macOS and Linux by
 `.github/workflows/m7-compatibility.yml`. Run `31191592390` passed both jobs on
 commit `9c111b8`; the machine-readable evidence is recorded in
-`compatibility/reports/m7-remote-shadow-readiness.json`. M7 is ready to enter
-the separately authorized M12 read-only shadow process. No production deploy,
-database mutation, traffic cutover, npm publication, or Python retirement is
-implied by this result.
+`compatibility/reports/m7-remote-shadow-readiness.json`. M7 is ready for an
+independent clean-room deployment. No T54 production deploy, database
+mutation, traffic cutover, npm publication, or Python retirement is implied by
+this result.
 
 ### Milestone 8 - Runtime adapters for Codex, Claude Code, and Cline
 
@@ -1334,7 +1344,7 @@ dependency is the frozen external oracle used by compatibility CI.
 - **M10.3:** Run lease linearizability stress tests across processes, expired
   holders, renew/release races, stale fencing, and canonical aliases. Complete.
   Persistent child-process workers execute 624 commands per run against one
-  production Relay SQLite database: eight-way canonical-alias acquisition
+  shipping Relay SQLite implementation: eight-way canonical-alias acquisition
   races, 64 renew/release races, and 48 expiry handoffs. Fixed logical clocks,
   exact audit counts, fresh verification handles, monotonic epochs, and SQLite
   integrity checks define the accepted histories. The gate passed six
@@ -1373,7 +1383,7 @@ dependency is the frozen external oracle used by compatibility CI.
   identity, private single-link state, same-directory quarantine, exclusive
   hard-link publication, deterministic recovery, and structural ownership
   recognition replace runtime-specific digest/rename windows. The dedicated
-  local gate exercises malicious data through production Relay/SQLite/CLI,
+  local gate exercises malicious data through shipping Relay/SQLite/CLI,
   artifact, cookie, proxy, log, and Skill boundaries, plus write/crash/race,
   lock ABA, marker forgery, hard-link, ownership/mode, symlink, traversal, and
   directory-replacement faults. Ambiguous concurrent states preserve evidence
@@ -1391,7 +1401,7 @@ dependency is the frozen external oracle used by compatibility CI.
   preserving lease, message, receipt, and audit atomicity.
 - **M10.8:** Run soak tests with Relay restart, subscriber restart, database
   contention, network partitions, clock changes, and machine sleep/wake.
-  Complete. A deterministic 12-cycle local matrix runs the production Relay,
+  Complete. A deterministic 12-cycle local matrix runs the shipping Relay,
   authenticated HTTP/SSE transport, durable subscription state, and four
   independent SQLite writers. It injects graceful and crashed Relay and
   subscriber restarts, two TCP partitions, a subscriber `SIGSTOP`/`SIGCONT`
@@ -1444,8 +1454,9 @@ for controlled adoption.
 - **M11.6:** Add `CONTRIBUTING`, development setup, module ownership, test
   guide, ADR process, code of conduct, security policy, support policy,
   governance, and release process.
-- **M11.7:** Document exact user migration: backup, install npm package, detect
-  old pipx binary, run doctor, refresh Skills/adapters, restart sessions,
+- **M11.7:** Document fresh TypeScript onboarding and optional Python-to-
+  TypeScript migration: backup, install the npm package, detect an old pipx
+  binary when present, run Doctor, refresh Skills/adapters, restart sessions,
   validate state, and roll back.
 - **M11.8:** Produce a release candidate and run package, container, mixed
   protocol, Console, runtime, and recovery matrices on the exact artifacts.
@@ -1455,68 +1466,49 @@ for controlled adoption.
 **Exit gate:** a signed release candidate is reproducible and independently
 installable; documentation matches observed behavior.
 
-### Milestone 12 - Staging, shadow, and controlled production cutover
+### Milestone 12 - Independent adoption and general availability
 
-**Objective:** replace the live Relay and clients without losing coordination
-state or rollback ability.
+**Objective:** prove that a new TypeScript-native team can install, self-host,
+operate, and recover Commons without access to T54 infrastructure or a Python
+runtime.
 
-- **M12.1:** Inventory the actual deployment, supervisor, proxy, TLS, DNS,
-  storage, backup location, environment variables, secrets, Console assets,
-  health checks, and current client versions.
-- **M12.2:** Take and verify an encrypted backup and restore it into an isolated
-  staging Relay.
-- **M12.3:** Deploy the TypeScript Relay to staging only and run API, Console,
-  mixed clients, migration, performance, runtime, and sleep/wake E2E.
-- **M12.4:** Run a read-only shadow against a fresh production DB copy; compare
-  project, Agent, task, message, lease, audit, and Console read models.
-- **M12.5:** Canopy selected internal users onto the TypeScript CLI while the
-  Python Relay remains authoritative; collect compatibility and PATH evidence.
-- **M12.6:** Rehearse Relay rollback: stop TypeScript, restore/verify the backup
-  if required, start Python, reconnect clients, and compare state.
-- **M12.7:** Define the maintenance window, mutation freeze if needed, owner,
-  communication, success metrics, abort thresholds, and rollback clock.
-- **M12.8:** Obtain explicit production approval; acquire deployment and DB
-  leases; publish the operation and affected resources through Commons.
-- **M12.9:** Cut over the Relay, run migrations once, verify health/readiness,
-  Console, direct/broadcast messages, receipts, task transitions, leases,
-  fencing, streams, audit, and mixed clients.
-- **M12.10:** Monitor error rate, latency, DB locks, reconnects, active Agents,
-  queue lag, cursor recovery, and resource conflicts through the rollback
-  window.
-- **M12.11:** Roll back immediately on data divergence, audit failure, fencing
-  regression, message loss, migration error, or unsupported client behavior.
-- **M12.12:** Record the cutover evidence, final database fingerprint, release
-  versions, incidents, and rollback-window closure.
+- **M12.1:** Create a clean-room adopter environment with fresh homes, fresh
+  Relay credentials, sanitized Project names, no T54 state, and no source
+  checkout dependency.
+- **M12.2:** Install the exact npm release candidate on clean macOS and Linux
+  hosts and verify `commons`, `commonsd`, Skills, runtime adapters, Doctor, and
+  uninstall from neutral working directories.
+- **M12.3:** Start the exact non-root Relay/Console container and Compose stack
+  with a new persistent volume; prove health, readiness, TLS/proxy guidance,
+  graceful shutdown, backup, restore, and restart recovery.
+- **M12.4:** Run a real multi-machine or process-isolated collaboration story
+  with Codex, Claude Code, and Cline covering registration, human attribution,
+  plans, direct messages, broadcasts, tasks, leases, fencing, SSE reconnect,
+  daemon restart, and sleep/wake recovery.
+- **M12.5:** Prove local-only and disabled scopes on separate clean projects so
+  adoption never implies joining a Relay or exposing private work context.
+- **M12.6:** Rehearse an in-place TypeScript upgrade and rollback between exact
+  release artifacts, including verified SQLite backup/restore and Skill/runtime
+  adapter refresh.
+- **M12.7:** Retain the frozen Python matrix as a conformance oracle for the
+  declared compatibility line. It is test infrastructure only and is not a
+  runtime dependency or retirement plan.
+- **M12.8:** Produce a sanitized adopter evidence bundle: versions, checksums,
+  SBOM, package/container digests, test reports, support matrix, known
+  limitations, and recovery timings.
+- **M12.9:** Obtain explicit release-owner approval before publishing npm,
+  changing public repository visibility, creating a GitHub Release, or
+  deploying any externally reachable demonstration Relay.
+- **M12.10:** Tag general availability only after the exact public artifacts
+  match the accepted evidence bundle and public documentation.
 
-**Exit gate:** TypeScript is authoritative in production through the agreed
-observation window, with no unresolved data or coordination regression.
+**Exit gate:** an independent team can reproduce the release, deploy its own
+private Relay, coordinate real Agents, recover state, and upgrade or roll back
+without T54 production access or Python at runtime.
 
-### Milestone 13 - Python retirement and repository completion
-
-**Objective:** remove the transition scaffolding and close the rewrite.
-
-- **M13.1:** Announce the final Python support window and minimum TypeScript
-  client/Relay versions through team and public channels as appropriate.
-- **M13.2:** Freeze the PyPI `0.4.x` line. Add migration guidance or package
-  deprecation metadata only after explicit release-owner approval.
-- **M13.3:** Remove Python-oracle jobs after the mixed-client support window and
-  archive sanitized fixtures and final compatibility reports.
-- **M13.4:** Delete every Python source, test, fixture, example, asset script,
-  build command, Docker layer, CI setup, and release path from `commons-ts`.
-- **M13.5:** Run the zero-Python scanner, clean-clone pipeline, package-content
-  scan, full E2E, container, runtime, security, recovery, and documentation
-  matrices.
-- **M13.6:** Re-scan the current tree and complete Git history for secrets,
-  personal data, internal addresses, generated state, and disallowed assets.
-- **M13.7:** Publish the final architecture, migration retrospective,
-  compatibility statement, support matrix, known limitations, and contributor
-  roadmap.
-- **M13.8:** Tag the TypeScript general-availability release only after all gates
-  and explicit publication approval.
-
-**Exit gate:** the repository and shipped artifacts contain no Python, the
-TypeScript product is the supported Commons implementation, and migration and
-support commitments are public and accurate.
+The T54 Python Relay and PyPI package remain independently operated products.
+Their migration, deprecation, or retirement is explicitly outside this
+Roadmap.
 
 ## 9. Dependency graph and critical path
 
@@ -1533,8 +1525,7 @@ M0 baseline
             -> M9 Console and tooling
               -> M10 hardening
                 -> M11 release candidate
-                  -> M12 production cutover
-                    -> M13 Python retirement
+                  -> M12 independent adoption and GA
 ```
 
 Some work can proceed in parallel after interfaces stabilize:
@@ -1547,7 +1538,8 @@ Some work can proceed in parallel after interfaces stabilize:
   not the first time docs are considered.
 
 The critical path is compatibility contracts -> SQLite compatibility -> CLI and
-Relay mixed-version matrix -> runtime recovery -> staging rollback -> cutover.
+Relay mixed-version matrix -> runtime recovery -> exact artifacts -> clean-room
+adopter acceptance.
 
 ### 9.1 Delivery model and effort bands
 
@@ -1574,16 +1566,14 @@ Security and operations review must be independent of the implementation owner.
 | M9 | 3-5 engineer-weeks | Console/platform owner |
 | M10 | 3-5 engineer-weeks | All owners plus independent reviewers |
 | M11 | 2-3 engineer-weeks | Platform and documentation owners |
-| M12 | 1-2 engineer-weeks plus observation window | Operations owner |
-| M13 | 3-5 engineer-days after support window | Tech lead |
+| M12 | 1-2 engineer-weeks | Operations owner and independent adopter |
 
-With three experienced contributors, the likely critical-path range is about
-18-26 calendar weeks before the production observation window. One contributor
-should plan for roughly 32-45 weeks. These ranges must be recalibrated after the
-Milestone 1 SQLite, protocol, and runtime-adapter spikes; those are the highest
-variance items.
+With three experienced contributors, the original critical-path estimate was
+about 18-26 calendar weeks through adopter acceptance. One contributor should
+plan for roughly 30-42 weeks. These historical planning bands are not a promise
+and must be recalibrated from the completed milestone evidence.
 
-## 10. Release, cutover, and rollback policy
+## 10. Release, adoption, and rollback policy
 
 ### 10.1 Version strategy
 
@@ -1593,12 +1583,14 @@ variance items.
 3. Do not reuse the Python version number to imply parity before the report is
    complete.
 4. Expose protocol and capability versions independently from package versions.
-5. Keep mixed-version compatibility for a declared window after Relay cutover.
+5. Version Python interoperability explicitly; do not tie it to a retirement or
+   internal migration deadline.
 
-### 10.2 Client migration
+### 10.2 TypeScript onboarding and optional migration
 
-The supported user path will be documented and automated, but it must perform
-these checks:
+The supported TypeScript user path will be documented and automated. A fresh
+installation skips Python-specific steps; an optional migration from an
+existing Python installation performs these checks:
 
 1. Back up `COMMONS_HOME` and print the backup path.
 2. Record current Python and TypeScript executable locations and versions.
@@ -1607,20 +1599,20 @@ these checks:
 5. Run read-only `doctor`, schema, scope, remote, and identity checks.
 6. Refresh the canonical Skill and opt-in runtime adapters.
 7. Restart existing Agent sessions so they load new instructions/hooks.
-8. Run a local and remote smoke test without changing production resources.
+8. Run a local and isolated self-hosted remote smoke test.
 9. Preserve an explicit command to restore the backup and Python executable.
 
-### 10.3 Relay cutover
+### 10.3 Self-hosted Relay upgrade
 
-The Relay is cut over only after:
+An adopter upgrades a TypeScript Relay only after:
 
 - a current backup has been restored successfully elsewhere;
-- the staging and shadow reports have no unexplained divergence;
-- Python clients work against TypeScript Relay;
+- exact package and container digests match the accepted release evidence;
+- the isolated upgrade report has no unexplained divergence;
+- any claimed Python clients work against the target TypeScript Relay;
 - rollback has been timed and rehearsed;
-- the operator, maintenance window, leases, abort thresholds, and communication
-  are recorded;
-- explicit approval is given for production mutation.
+- the operator, maintenance window, abort thresholds, and communication are
+  recorded.
 
 ### 10.4 Mandatory rollback triggers
 
@@ -1649,7 +1641,7 @@ The Relay is cut over only after:
 | Clean rewrite loses historical migration cases | Existing DB cannot start | Schema fixtures from every deployed shape, forward/rollback tests |
 | Internal configuration leaks into new repo | Security/privacy incident | Clean history, allowlist imports, secret scan current tree and history |
 | Scope grows into redesign | Rewrite never reaches parity | Compatibility first, approved ADR for every intentional difference |
-| Python removal happens too early | No practical rollback | Mixed window, frozen PyPI line, retirement only after production observation |
+| Independent TypeScript work is mistaken for a T54 production migration | Unnecessary operational risk and misleading commitments | Explicit coexistence ADR; clean-room adopter gate; no T54 cutover or Python retirement milestone |
 
 ## 12. Open decisions that require evidence
 
@@ -1665,7 +1657,8 @@ These are decisions, not invitations to leave behavior unspecified:
 6. Stable Cline plugin external-event/resume behavior across CLI versions.
 7. npm package-name availability and organization ownership at publication
    time.
-8. Duration of mixed Python/TypeScript client support after Relay cutover.
+8. Which Python compatibility line remains release-gated for each TypeScript
+   major version.
 9. Whether Windows enters the first general-availability support matrix.
 
 Each decision closes through an ADR containing alternatives, measured evidence,
@@ -1675,15 +1668,16 @@ compatibility effects, rollback, and owner approval where required.
 
 The rewrite is complete only when all statements below are true:
 
-1. The target repository contains no Python source or execution dependency.
+1. Shipped npm and container artifacts contain no Python source or runtime
+   dependency; the frozen Python oracle remains isolated test infrastructure.
 2. Every inventory row and compatibility-ledger row is implemented, explicitly
    retired through an approved ADR, or documented as a post-GA non-goal.
-3. Existing local and Relay databases migrate without data loss, and a tested
-   rollback path exists for the declared window.
+3. Existing compatible local and Relay databases migrate without data loss,
+   and TypeScript upgrade/restore rollback is tested.
 4. CLI JSON, errors, exit codes, process behavior, and filesystem effects pass
    differential tests.
-5. Python/TypeScript client and Relay combinations pass through the support
-   window.
+5. Declared Python/TypeScript client and Relay combinations pass the versioned
+   conformance matrix.
 6. Lease conflict, TTL, atomic renewal, release authorization, canonicalization,
    and fencing invariants pass concurrent stress tests.
 7. Inbox pagination, archive, receipts, outbox, cursor, stream replay,
@@ -1694,13 +1688,13 @@ The rewrite is complete only when all statements below are true:
    CI, security, performance, and recovery tests pass on supported platforms.
 10. The exact npm and container release artifacts are reproducible, scanned,
     signed/provenanced, documented, and approved.
-11. Staging, shadow, production cutover, observation, and rollback-rehearsal
-    evidence are complete.
+11. Clean-room installation, independent self-hosted deployment, upgrade,
+    restore, and rollback evidence are complete.
 12. README and all public documentation describe actual behavior and do not
     expose private Relay, team data, local paths, tokens, or internal systems.
 13. Every completed roadmap subtask has its own focused commit and validation
     evidence.
 
-Until these conditions are met, the Python implementation remains the
-authoritative fallback and the TypeScript project must be described as an
-in-progress compatibility rewrite.
+Until these conditions are met, the TypeScript project must be described as a
+prerelease independent implementation. The T54 Python production service
+remains authoritative for T54 regardless of this repository's GA status.

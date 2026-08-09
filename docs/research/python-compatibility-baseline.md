@@ -351,9 +351,10 @@ native SQLite, real runtime, and production-shaped performance coverage.
   `/data`, and a health check.
 - The Console is statically built and served behind Caddy with Relay proxying.
 
-The TypeScript release must replace, not layer on top of, Python package and
-container build paths. During transition, the frozen PyPI release remains a
-rollback artifact.
+The TypeScript release has its own package and container build paths and never
+layers Python into its runtime artifacts. The frozen PyPI release remains an
+independent product and compatibility oracle; this repository does not
+deprecate it. See ADR 0034.
 
 ## Compatibility oracle rules
 
@@ -366,7 +367,8 @@ rollback artifact.
 5. Preserve raw failing outputs as private CI artifacts after redaction.
 6. Every accepted difference requires an ADR, migration note, and versioning
    decision.
-7. Keep the four-way client/Relay matrix until the Python support window ends.
+7. Keep the four-way client/Relay matrix for every Python compatibility line
+   claimed by a TypeScript release.
 
 ## Highest-risk rewrite areas
 
@@ -380,13 +382,16 @@ rollback artifact.
 7. Native SQLite package installation across supported platforms.
 8. Pixel asset generation and Phaser rendering after Pillow removal.
 9. PATH coexistence between the old pipx executable and new npm executable.
-10. Production rollback after a TypeScript process touches the Relay database.
+10. Backup and rollback after a TypeScript process touches a compatible Relay
+    database.
 
 ## Audit conclusion
 
-The rewrite is feasible, but it is a compatibility and data-migration program,
-not a language-only refactor. The current architecture has suitable boundaries:
-the CLI, local service, Relay protocol, SQLite schemas, Console, and Skill can be
-replaced incrementally. The safe sequence is to freeze executable contracts,
-prove SQLite compatibility, ship mixed-version clients and Relay, validate real
-runtime recovery, then perform a staged and reversible cutover.
+The implementation is feasible, but it is a compatibility and data-safety
+program, not a language-only refactor. The current architecture has suitable
+boundaries: the CLI, local service, Relay protocol, SQLite schemas, Console,
+and Skill can be implemented independently. The safe sequence is to freeze
+executable contracts, prove SQLite compatibility, ship mixed-version clients
+and Relay, validate real runtime recovery, then pass clean-room adopter
+deployment and rollback. ADR 0034 explicitly excludes a T54 production
+cutover.

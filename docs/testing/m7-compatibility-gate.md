@@ -1,9 +1,9 @@
 # M7 compatibility gate
 
-This is the pre-shadow exit gate for the TypeScript remote client, durable
+This is the pre-adoption exit gate for the TypeScript remote client, durable
 subscriber, and Relay. It proves that the code is eligible to enter a later
-read-only shadow exercise. It does not connect to, mutate, deploy, or cut over
-the production Relay.
+clean-room self-hosting exercise. It does not connect to, mutate, deploy, or
+replace the T54 production Relay.
 
 ## Required toolchain
 
@@ -62,8 +62,8 @@ job bound, fail-fast disabled so both platform results remain visible, and
 concurrency cancellation for superseded commits.
 
 M7 closes only after both jobs pass on the milestone commit. M12 separately
-owns read-only production-copy shadowing, deployment, rollback rehearsal, and
-all protected production decisions.
+owns clean-room adopter deployment, TypeScript upgrade/rollback rehearsal, and
+all protected public release decisions.
 
 ## Accepted milestone evidence
 

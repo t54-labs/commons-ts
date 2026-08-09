@@ -83,5 +83,5 @@ their extracted filesystems.
 This gate proves source policy, deterministic npm packaging, archive structure,
 asset identity, and local provenance/image policy parsing. It does not prove a
 registry signature, reserve the npm name, publish a package, build the final
-container images, or authorize production cutover. Those actions remain
+container images, or authorize a public release. Those actions remain
 separately gated in M11 and M12.

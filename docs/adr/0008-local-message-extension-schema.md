@@ -130,7 +130,8 @@ running. Persistent triggers close that correctness gap.
 ### Require Agent IDs immediately and reject legacy ACKs
 
 Rejected because it would break Python 0.4 and existing scripts. Compatibility
-mode is explicit and can be removed only after the Python retirement gate.
+mode remains explicit for the declared conformance line and can be removed only
+through a future compatibility-breaking ADR and major release.
 
 ## Rollback
 

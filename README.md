@@ -1,19 +1,21 @@
-# Commons TypeScript Rewrite
+# Commons TypeScript
 
-This repository is the isolated TypeScript rewrite of
+This repository is an independent TypeScript implementation of
 [Commons](https://github.com/t54-labs/agent-commons), a coordination control
 plane for coding Agents that share repositories, environments, databases, and
 other side-effecting resources.
 
-The rewrite is behavior-first. It must preserve the existing CLI, Skill, Relay,
-SQLite, filesystem, Console, lease-fencing, messaging, audit, and runtime
-integration contracts before the Python implementation can be retired.
+The implementation is behavior-first. It preserves the existing CLI, Skill,
+Relay, SQLite, filesystem, Console, lease-fencing, messaging, audit, and
+runtime integration contracts while shipping a Python-free runtime for teams
+that prefer TypeScript. It does not replace or retire T54's Python production
+service.
 
 ## Current status
 
 The repository is in active prerelease implementation. It is not yet a
-drop-in replacement for Python `agent-commons` and must not be used for a
-production cutover.
+general-availability npm release. Use the exact release-candidate gates before
+deploying it as a team's self-hosted coordination service.
 
 The completed vertical slices currently include:
 
@@ -103,7 +105,8 @@ The completed vertical slices currently include:
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
 scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.9-M10.10
-hardening, M11 distribution gates, and production cutover remain open.
+hardening, M11 distribution gates, and independent adopter acceptance remain
+open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -140,15 +143,18 @@ opt-in Codex gate launches an authenticated model host.
 
 ## Non-negotiable outcomes
 
-- All shipped Python production code, tests, fixtures, examples, asset tools,
-  and release checks are replaced by TypeScript.
-- Existing users retain their Commons state and can migrate without rejoining
+- All product code, product tests, examples, asset tools, and release checks are
+  implemented in TypeScript; the frozen Python oracle is isolated test
+  infrastructure only.
+- New teams can install, self-host, operate, and recover Commons without Python
+  or a source checkout.
+- Existing users may migrate compatible Commons state without rejoining
   projects or losing messages, tasks, leases, or audit history.
-- Python and TypeScript clients and Relays interoperate during the controlled
-  transition window.
+- Declared Python and TypeScript clients and Relays remain interoperable; this
+  is a compatibility promise, not a Python retirement plan.
 - Real-time delivery remains an optimization over a durable inbox and cursor;
   restart, sleep, reconnect, and missed-event recovery remain correct.
 - The final repository contains no Python source files.
 
 See the roadmap for requirements, test boundaries, milestones, individual
-subtasks, release gates, cutover, and rollback criteria.
+subtasks, release gates, clean-room adoption, and rollback criteria.

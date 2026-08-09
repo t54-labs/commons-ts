@@ -74,4 +74,4 @@ closes the connection after reapplying private permissions; a later open can
 retry the complete migration from the unchanged durable state.
 
 The gate rehearses backup and restore locally. It does not publish a package,
-touch a production Relay, or authorize a production cutover.
+touch the T54 production Relay, or authorize an external deployment.

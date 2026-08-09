@@ -85,8 +85,8 @@ This is an accelerated deterministic fault soak, not a claim that a physical
 laptop entered an operating-system sleep state. `SIGSTOP` and `SIGCONT` model
 the relevant process property: no subscriber code executes while Relay events
 continue to accumulate. Real TLS termination, internet routing, host suspend,
-container supervision, and production backup behavior remain staging and M12
-cutover responsibilities.
+container supervision, and self-hosted backup behavior remain M12 clean-room
+adopter responsibilities.
 
 The gate never contacts a configured team Relay, publishes a package, deploys a
 server, or mutates user state. It requires POSIX process signals and fails
