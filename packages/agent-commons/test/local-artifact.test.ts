@@ -52,4 +52,18 @@ describe("local artifact storage", () => {
     expect(store.listArtifacts()).toHaveLength(1);
     store.close();
   });
+
+  it("wraps destination filesystem failures as stable Commons errors", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const source = join(root, "evidence.txt");
+    writeFileSync(source, "safe evidence", "utf8");
+    const store = openLocalStore({paths});
+    rmSync(paths.artifacts, {force: true, recursive: true});
+
+    expect(() => store.attachArtifact({artifactType: "log", sourcePath: source})).toThrowError(
+      expect.objectContaining({code: "artifact_destination_unavailable"}),
+    );
+    store.close();
+  });
 });

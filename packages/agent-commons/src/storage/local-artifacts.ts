@@ -173,30 +173,39 @@ function containedBy(root: string, candidate: string): boolean {
 }
 
 function artifactDirectory(rootPath: string, scope: string): {root: string; directory: string} {
-  if (lstatSync(rootPath).isSymbolicLink()) {
-    throw new CommonsError("artifact root must not be a symlink", {
-      code: "artifact_destination_symlink",
-      details: {path: rootPath},
+  try {
+    if (lstatSync(rootPath).isSymbolicLink()) {
+      throw new CommonsError("artifact root must not be a symlink", {
+        code: "artifact_destination_symlink",
+        details: {path: rootPath},
+      });
+    }
+    const root = realpathSync(rootPath);
+    const requested = join(root, scope);
+    if (existsSync(requested) && lstatSync(requested).isSymbolicLink()) {
+      throw new CommonsError(`artifact destination must not be a symlink: ${requested}`, {
+        code: "artifact_destination_symlink",
+        details: {path: requested},
+      });
+    }
+    mkdirSync(requested, {mode: 0o700, recursive: true});
+    chmodSync(requested, 0o700);
+    const directory = realpathSync(requested);
+    if (!containedBy(root, directory)) {
+      throw new CommonsError("artifact destination escapes the configured artifact root", {
+        code: "artifact_destination_escape",
+        details: {root, destination: directory},
+      });
+    }
+    return {root, directory};
+  } catch (error: unknown) {
+    if (error instanceof CommonsError) throw error;
+    throw new CommonsError("artifact destination cannot be prepared", {
+      code: "artifact_destination_unavailable",
+      details: {path: rootPath, scope},
+      cause: error,
     });
   }
-  const root = realpathSync(rootPath);
-  const requested = join(root, scope);
-  if (existsSync(requested) && lstatSync(requested).isSymbolicLink()) {
-    throw new CommonsError(`artifact destination must not be a symlink: ${requested}`, {
-      code: "artifact_destination_symlink",
-      details: {path: requested},
-    });
-  }
-  mkdirSync(requested, {mode: 0o700, recursive: true});
-  chmodSync(requested, 0o700);
-  const directory = realpathSync(requested);
-  if (!containedBy(root, directory)) {
-    throw new CommonsError("artifact destination escapes the configured artifact root", {
-      code: "artifact_destination_escape",
-      details: {root, destination: directory},
-    });
-  }
-  return {root, directory};
 }
 
 function artifactRecord(value: unknown): LocalArtifactRecord {

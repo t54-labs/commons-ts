@@ -34,6 +34,7 @@ Run the smallest command that proves the affected boundary:
 | Run the repository hygiene gate | `npm run test:repository` |
 | Verify all 43 frozen Python tests have live TypeScript evidence | `npm run check:parity` |
 | Run the parity ledger plus complete TypeScript core tests | `npm run test:gate:m10:parity` |
+| Fuzz every structured CLI, Relay, configuration, path, and runtime-hook boundary | `npm run test:gate:m10:fuzz` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 `npm run test:all` requires `COMMONS_PYTHON_CLI` and

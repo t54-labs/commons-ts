@@ -1322,7 +1322,14 @@ dependency is the frozen external oracle used by compatibility CI.
   evidence, rejects stale evidence through TypeScript AST inspection, and
   records every approved consolidation or superseded implementation detail.
 - **M10.2:** Fuzz CLI argv, HTTP bodies, cursors, config/TOML, handles, paths,
-  canonical resources, message payloads, and hook JSON.
+  canonical resources, message payloads, and hook JSON. Complete. Nine
+  deterministic fast-check properties exercise 3,450 generated cases across
+  every CLI leaf, real loopback Relay handlers, SQLite-backed cursor/message
+  stores, scope TOML, identity/resource/path logic, and Codex, Claude Code, and
+  Cline hook parsers. The gate requires bounded domain failures, non-5xx JSON
+  responses, containment, idempotence, redaction, and post-run database
+  integrity; its first fixed-seed run also closed a native artifact filesystem
+  error leak with a direct regression.
 - **M10.3:** Run lease linearizability stress tests across processes, expired
   holders, renew/release races, stale fencing, and canonical aliases.
 - **M10.4:** Run inbox and stream durability tests with more than 500 messages,

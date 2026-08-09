@@ -93,8 +93,8 @@ The completed vertical slices currently include:
   archive, installed version, source count, and package digest.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
-scenarios, native Codex hook trust, causal Cline terminal cleanup, the M10/M11
-hardening and distribution gates, and production cutover remain open.
+scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.3-M10.10
+hardening, M11 distribution gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -122,6 +122,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Developer command surface](docs/development/commands.md)
 - [Frozen Python oracle boundary](docs/testing/python-oracle-boundary.md)
 - [Frozen Python test parity](docs/testing/python-test-parity.md)
+- [M10 structured-input fuzzing](docs/testing/m10-fuzzing.md)
 
 ## Non-negotiable outcomes
 
