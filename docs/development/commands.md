@@ -37,7 +37,11 @@ Run the smallest command that proves the affected boundary:
 | Fuzz every structured CLI, Relay, configuration, path, and runtime-hook boundary | `npm run test:gate:m10:fuzz` |
 | Stress Relay lease linearizability across real Node.js processes | `npm run test:gate:m10:leases` |
 | Prove 500+ message pagination, archive, SSE replay, and cursor recovery | `npm run test:gate:m10:durability` |
+| Fault every SQLite migration statement and prove rollback, backup, audit, and recovery | `npm run test:gate:m10:migrations` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
+
+The [migration fault-injection matrix](../testing/m10-migration-fault-injection.md)
+defines the 100 real SQLite statement boundaries and recovery assertions.
 
 `npm run test:all` requires `COMMONS_PYTHON_CLI` and
 `COMMONS_PYTHON_BIN`, plus `COMMONS_PYTHON_SOURCE`, to point to the frozen

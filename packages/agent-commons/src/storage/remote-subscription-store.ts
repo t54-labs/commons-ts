@@ -8,6 +8,8 @@ import {CommonsError, RelayEventValidator} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
 import {utcTimestamp} from "../core/index.js";
+import {createMigrationStatementRunner} from "./migration-runner.js";
+import type {MigrationFaultInjector} from "./migration-runner.js";
 
 export const REMOTE_SUBSCRIPTION_SCHEMA_VERSION = 1;
 
@@ -108,6 +110,12 @@ export interface RemoteSubscriptionStore {
   removeTarget(scope: RemoteSubscriptionScope): boolean;
   listTargets(enabledOnly?: boolean): RemoteSubscriptionTarget[];
   close(): void;
+}
+
+export interface OpenRemoteSubscriptionStoreOptions {
+  paths: CommonsPaths;
+  now?: DateFactory;
+  migrationFaultInjector?: MigrationFaultInjector;
 }
 
 interface EventRow {
@@ -264,40 +272,54 @@ function targetFromRow(row: TargetRow): RemoteSubscriptionTarget {
   };
 }
 
-export function openRemoteSubscriptionStore(options: {
-  paths: CommonsPaths;
-  now?: DateFactory;
-}): RemoteSubscriptionStore {
+export function openRemoteSubscriptionStore(
+  options: OpenRemoteSubscriptionStoreOptions,
+): RemoteSubscriptionStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.remoteSubscriptionDatabase;
   const database = new Database(path, {timeout: 30_000});
   const now = options.now ?? (() => new Date());
   let schemaVersion = REMOTE_SUBSCRIPTION_SCHEMA_VERSION;
-  try {
-    database.pragma("journal_mode = WAL");
-    database.pragma("busy_timeout = 5000");
-    database.exec(REMOTE_SUBSCRIPTION_SCHEMA);
-    const version = database
-      .prepare("SELECT value FROM subscription_meta WHERE key = 'schema_version'")
-      .pluck()
-      .get();
-    if (version === undefined) {
-      database
-        .prepare("INSERT INTO subscription_meta(key, value) VALUES('schema_version', ?)")
-        .run(String(REMOTE_SUBSCRIPTION_SCHEMA_VERSION));
-    } else if (Number(version) !== REMOTE_SUBSCRIPTION_SCHEMA_VERSION) {
-      throw new CommonsError(`unsupported remote subscription schema version: ${String(version)}`, {
-        code: "unsupported_schema_version",
-        details: {path, expected: REMOTE_SUBSCRIPTION_SCHEMA_VERSION, actual: version},
-      });
-    } else {
-      schemaVersion = Number(version);
-    }
+  const protectDatabaseFiles = (): void => {
     for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
       if (existsSync(privatePath)) setPrivateMode(privatePath);
     }
+  };
+  try {
+    protectDatabaseFiles();
+    database.pragma("journal_mode = WAL");
+    database.pragma("busy_timeout = 5000");
+    protectDatabaseFiles();
+    const migration = createMigrationStatementRunner({
+      database,
+      store: "remote-subscription",
+      faultInjector: options.migrationFaultInjector,
+    });
+    database.transaction(() => {
+      migration.execScript("base-schema", REMOTE_SUBSCRIPTION_SCHEMA);
+      const version = database
+        .prepare("SELECT value FROM subscription_meta WHERE key = 'schema_version'")
+        .pluck()
+        .get();
+      if (version === undefined) {
+        migration.run("schema-version", () =>
+          database
+            .prepare("INSERT INTO subscription_meta(key, value) VALUES('schema_version', ?)")
+            .run(String(REMOTE_SUBSCRIPTION_SCHEMA_VERSION)),
+        );
+      } else if (Number(version) !== REMOTE_SUBSCRIPTION_SCHEMA_VERSION) {
+        throw new CommonsError(`unsupported remote subscription schema version: ${String(version)}`, {
+          code: "unsupported_schema_version",
+          details: {path, expected: REMOTE_SUBSCRIPTION_SCHEMA_VERSION, actual: version},
+        });
+      } else {
+        schemaVersion = Number(version);
+      }
+    }).immediate();
+    protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
+    protectDatabaseFiles();
     throw error;
   }
 

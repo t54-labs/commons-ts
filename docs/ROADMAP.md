@@ -1349,7 +1349,18 @@ dependency is the frozen external oracle used by compatibility CI.
   marks, idempotent replay, bounded errors, and both SQLite integrity checks pass;
   the dedicated gate completed four consecutive local runs.
 - **M10.5:** Run migration fault injection at every statement boundary and
-  verify recovery, backup, and audit integrity.
+  verify recovery, backup, and audit integrity. Complete. One production
+  migration runner now executes static scripts as complete SQLite statements,
+  preserves trigger bodies, and exposes an in-process fault seam with no CLI,
+  configuration, environment, or network control surface. The local, Relay,
+  remote-subscription, runtime-hook, and runtime-wake startup paths place every
+  DDL, backfill, canonical-resource rewrite, marker, and schema-version write
+  inside an immediate transaction. A 100-boundary matrix restores the same
+  verified private backup before each injected failure, proves exact schema and
+  row rollback, validates the local audit hash chain and Relay audit rows,
+  requires SQLite integrity and private WAL/SHM permissions, retries the
+  migration successfully, and confirms the backup remains independently
+  reopenable.
 - **M10.6:** Test malicious messages/artifacts, terminal escapes, Markdown/HTML,
   command injection, path traversal, symlinks, SQL injection, cookie attacks,
   proxy headers, and log redaction. Fault-inject every runtime installer across

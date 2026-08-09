@@ -1,4 +1,8 @@
 export {openLocalStore} from "./local-store.js";
+export type {
+  MigrationFaultInjector,
+  MigrationStatementBoundary,
+} from "./migration-runner.js";
 export {backupSqliteDatabase} from "./sqlite-backup.js";
 export type {SqliteBackupResult} from "./sqlite-backup.js";
 export {
@@ -36,6 +40,7 @@ export {
 export {openRuntimeWakeStore, RUNTIME_WAKE_SCHEMA_VERSION} from "./runtime-wake-store.js";
 export type {
   FailRuntimeWakeClaimInput,
+  OpenRuntimeWakeStoreOptions,
   RuntimeWakeActivation,
   RuntimeWakeClaim,
   RuntimeWakeNotification,
@@ -48,6 +53,7 @@ export type {
   UpsertRuntimeWakeTarget,
 } from "./runtime-wake-store.js";
 export type {
+  OpenRemoteSubscriptionStoreOptions,
   RecordRemoteSubscriptionEventResult,
   RemoteSubscriptionEventRecord,
   RemoteSubscriptionScope,

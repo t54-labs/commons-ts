@@ -7,6 +7,11 @@ import {isPermissionError} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, canonicalResourceId, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CanonicalAgentRuntime} from "../runtime/index.js";
+import {createMigrationStatementRunner} from "../storage/migration-runner.js";
+import type {
+  MigrationFaultInjector,
+  MigrationStatementRunner,
+} from "../storage/migration-runner.js";
 import {
   parseRuntimeHookEnvelope,
   parseRuntimeHookResult,
@@ -243,6 +248,7 @@ export interface OpenRuntimeHookStateStoreOptions {
   makeClaimId?: () => string;
   now?: () => Date;
   nowSeconds?: () => number;
+  migrationFaultInjector?: MigrationFaultInjector;
 }
 
 function nonEmpty(value: string, field: string): string {
@@ -348,52 +354,65 @@ export function openRuntimeHookStateStore(
     }
   }
 
-  function ensureSessionLifecycleColumn(): void {
+  function ensureSessionLifecycleColumn(migration: MigrationStatementRunner): void {
     const columns = database
       .prepare("PRAGMA table_info(runtime_sessions)")
       .all() as Array<{name: string}>;
     if (columns.some((column) => column.name === "lifecycle_state")) return;
-    database.exec(`
-      ALTER TABLE runtime_sessions
-      ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'active'
-        CHECK(lifecycle_state IN ('active', 'cleaning', 'closed'));
-    `);
+    migration.execScript(
+      "session-lifecycle-column",
+      `ALTER TABLE runtime_sessions
+       ADD COLUMN lifecycle_state TEXT NOT NULL DEFAULT 'active'
+         CHECK(lifecycle_state IN ('active', 'cleaning', 'closed'));`,
+    );
   }
 
   try {
+    protectDatabaseFiles();
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
-    database.exec(RUNTIME_HOOK_STATE_SCHEMA);
-    const version = database
-      .prepare("SELECT value FROM runtime_hook_meta WHERE key = 'schema_version'")
-      .pluck()
-      .get();
-    if (version === undefined) {
-      database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
-      database
-        .prepare("INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', ?)")
-        .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
-    } else if (Number(version) === 1 || Number(version) === 2) {
-      database.transaction(() => {
-        database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
-        ensureSessionLifecycleColumn();
-        database
-          .prepare("UPDATE runtime_hook_meta SET value = ? WHERE key = 'schema_version'")
-          .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION));
-      }).immediate();
-      schemaVersion = RUNTIME_HOOK_STATE_SCHEMA_VERSION;
-    } else if (Number(version) !== RUNTIME_HOOK_STATE_SCHEMA_VERSION) {
-      throw new CommonsError(`unsupported runtime hook state schema version: ${String(version)}`, {
-        code: "unsupported_schema_version",
-        details: {path, expected: RUNTIME_HOOK_STATE_SCHEMA_VERSION, actual: version},
-      });
-    } else {
-      database.exec(RUNTIME_HOOK_LEASE_SCHEMA);
-      schemaVersion = Number(version);
-    }
+    protectDatabaseFiles();
+    const migration = createMigrationStatementRunner({
+      database,
+      store: "runtime-hook",
+      faultInjector: options.migrationFaultInjector,
+    });
+    database.transaction(() => {
+      migration.execScript("base-schema", RUNTIME_HOOK_STATE_SCHEMA);
+      const version = database
+        .prepare("SELECT value FROM runtime_hook_meta WHERE key = 'schema_version'")
+        .pluck()
+        .get();
+      if (version === undefined) {
+        migration.execScript("lease-schema", RUNTIME_HOOK_LEASE_SCHEMA);
+        migration.run("schema-version.insert", () =>
+          database
+            .prepare("INSERT INTO runtime_hook_meta(key, value) VALUES('schema_version', ?)")
+            .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION)),
+        );
+      } else if (Number(version) === 1 || Number(version) === 2) {
+        migration.execScript("lease-schema", RUNTIME_HOOK_LEASE_SCHEMA);
+        ensureSessionLifecycleColumn(migration);
+        migration.run("schema-version.update", () =>
+          database
+            .prepare("UPDATE runtime_hook_meta SET value = ? WHERE key = 'schema_version'")
+            .run(String(RUNTIME_HOOK_STATE_SCHEMA_VERSION)),
+        );
+        schemaVersion = RUNTIME_HOOK_STATE_SCHEMA_VERSION;
+      } else if (Number(version) !== RUNTIME_HOOK_STATE_SCHEMA_VERSION) {
+        throw new CommonsError(`unsupported runtime hook state schema version: ${String(version)}`, {
+          code: "unsupported_schema_version",
+          details: {path, expected: RUNTIME_HOOK_STATE_SCHEMA_VERSION, actual: version},
+        });
+      } else {
+        migration.execScript("lease-schema", RUNTIME_HOOK_LEASE_SCHEMA);
+        schemaVersion = Number(version);
+      }
+    }).immediate();
     protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
+    protectDatabaseFiles();
     throw error;
   }
 

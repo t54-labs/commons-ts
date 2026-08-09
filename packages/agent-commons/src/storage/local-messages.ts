@@ -3,6 +3,7 @@ import {CommonsError, PolicyDenied} from "../contracts/index.js";
 import {decodeInboxCursor, encodeInboxCursor, redactSecrets} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
 import type {LocalAuditEvent} from "./local-store.js";
+import type {MigrationStatementRunner} from "./migration-runner.js";
 
 const LOCAL_INBOX_SERVER_LIMIT = 200;
 
@@ -163,8 +164,7 @@ function localInboxCursor(cursor: string): number | readonly [string, string] {
   return value;
 }
 
-export function reconcileLocalMessageExtensions(database: Database.Database): void {
-  database.exec(`
+const LOCAL_MESSAGE_RECONCILIATION_SQL = `
     INSERT OR IGNORE INTO message_policies(message_id, audience_policy, captured_at)
     SELECT
       message_id,
@@ -201,7 +201,17 @@ export function reconcileLocalMessageExtensions(database: Database.Database): vo
     FROM messages
     JOIN message_audience AS audience ON audience.message_id = messages.message_id
     WHERE messages.recipient_agent_id IS NULL AND messages.acked_at IS NOT NULL;
-  `);
+  `;
+
+export function reconcileLocalMessageExtensions(
+  database: Database.Database,
+  migration?: MigrationStatementRunner,
+): void {
+  if (migration) {
+    migration.execScript("message-extension-reconciliation", LOCAL_MESSAGE_RECONCILIATION_SQL);
+  } else {
+    database.exec(LOCAL_MESSAGE_RECONCILIATION_SQL);
+  }
 }
 
 function activeAudience(

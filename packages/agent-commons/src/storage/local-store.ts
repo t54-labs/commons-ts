@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {chmodSync, mkdirSync} from "node:fs";
+import {chmodSync, existsSync, mkdirSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
@@ -21,6 +21,8 @@ import {createLocalPlanOperations} from "./local-plans.js";
 import type {LocalPlanOperations} from "./local-plans.js";
 import {createLocalResourceOperations} from "./local-resources.js";
 import type {LocalResourceOperations} from "./local-resources.js";
+import {createMigrationStatementRunner} from "./migration-runner.js";
+import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
 import {
   LOCAL_EXTENSION_MIGRATIONS,
   LOCAL_EXTENSION_SCHEMA_COLUMNS,
@@ -37,6 +39,7 @@ export interface OpenLocalStoreOptions {
   now?: () => Date;
   nowSeconds?: () => number;
   makeId?: (prefix: CommonsIdPrefix) => string;
+  migrationFaultInjector?: MigrationFaultInjector;
 }
 
 export interface LocalAgentRecord {
@@ -142,6 +145,12 @@ function setPrivateFileMode(path: string): void {
   }
 }
 
+function protectDatabaseFiles(path: string): void {
+  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
+    if (existsSync(candidate)) setPrivateFileMode(candidate);
+  }
+}
+
 function tableExists(database: Database.Database, name: string): boolean {
   return Boolean(
     database
@@ -220,10 +229,11 @@ function verifySchema(database: Database.Database): void {
 function applyExtensionMigrations(
   database: Database.Database,
   existingVersion: number | null,
+  migrationRunner: MigrationStatementRunner,
 ): void {
   let version = existingVersion ?? 0;
   for (const migration of LOCAL_EXTENSION_MIGRATIONS) {
-    database.exec(migration.sql);
+    migrationRunner.execScript(`extension-v${String(migration.version)}`, migration.sql);
     if (migration.version > version) {
       if (migration.version !== version + 1) {
         throw new CommonsError("TypeScript extension migration ledger is not contiguous", {
@@ -231,11 +241,13 @@ function applyExtensionMigrations(
           details: {current_version: version, next_version: migration.version},
         });
       }
-      database
-        .prepare(
-          "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('typescript_schema_version', ?)",
-        )
-        .run(String(migration.version));
+      migrationRunner.run(`extension-v${String(migration.version)}.schema-version`, () =>
+        database
+          .prepare(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('typescript_schema_version', ?)",
+          )
+          .run(String(migration.version)),
+      );
       version = migration.version;
     }
   }
@@ -288,6 +300,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
   ensureBaseDirectories(options.paths);
   const database = new Database(options.paths.localDatabase, {timeout: 30_000});
   try {
+    protectDatabaseFiles(options.paths.localDatabase);
     const existingVersion = readSchemaVersion(database);
     const existingExtensionVersion = readExtensionSchemaVersion(database);
     if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
@@ -320,20 +333,29 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
     database.pragma("foreign_keys = ON");
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 5000");
+    protectDatabaseFiles(options.paths.localDatabase);
+    const migrationRunner = createMigrationStatementRunner({
+      database,
+      store: "local",
+      faultInjector: options.migrationFaultInjector,
+    });
     database
       .transaction(() => {
-        database.exec(LOCAL_SCHEMA);
-        database
-          .prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)")
-          .run(String(LOCAL_SCHEMA_VERSION));
-        applyExtensionMigrations(database, existingExtensionVersion);
+        migrationRunner.execScript("base-schema", LOCAL_SCHEMA);
+        migrationRunner.run("base-schema.schema-version", () =>
+          database
+            .prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)")
+            .run(String(LOCAL_SCHEMA_VERSION)),
+        );
+        applyExtensionMigrations(database, existingExtensionVersion, migrationRunner);
         verifySchema(database);
-        reconcileLocalMessageExtensions(database);
+        reconcileLocalMessageExtensions(database, migrationRunner);
       })
       .immediate();
-    setPrivateFileMode(options.paths.localDatabase);
+    protectDatabaseFiles(options.paths.localDatabase);
   } catch (error: unknown) {
     database.close();
+    protectDatabaseFiles(options.paths.localDatabase);
     throw error;
   }
 

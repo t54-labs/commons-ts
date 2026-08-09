@@ -63,6 +63,7 @@
     "test:durability": "npm run build && vitest run --no-file-parallelism test/inbox-stream-durability.test.ts",
     "test:fuzz": "npm run build && vitest run --no-file-parallelism test/fuzz-cli-config.test.ts test/fuzz-relay.test.ts test/fuzz-runtime-hooks.test.ts",
     "test:lease:stress": "npm run build && vitest run --no-file-parallelism test/lease-linearizability-stress.test.ts",
+    "test:migration:faults": "npm run build && vitest run --no-file-parallelism test/migration-fault-injection.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {

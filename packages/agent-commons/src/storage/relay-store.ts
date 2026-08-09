@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import {randomInt} from "node:crypto";
-import {chmodSync, mkdirSync, rmSync} from "node:fs";
+import {chmodSync, existsSync, mkdirSync, rmSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
 import {ensureBaseDirectories} from "../config/index.js";
@@ -40,6 +40,8 @@ import {createRelayLeaseOperations} from "./relay-leases.js";
 import {createRelayMessageOperations} from "./relay-messages.js";
 import {relayPresence} from "./relay-presence.js";
 import {createRelayTaskOperations} from "./relay-tasks.js";
+import {createMigrationStatementRunner} from "./migration-runner.js";
+import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
 import {
   RELAY_MIGRATION_MARKERS,
   RELAY_SCHEMA,
@@ -56,6 +58,7 @@ export interface OpenRelayStoreOptions {
   randomIndex?: (maximumExclusive: number) => number;
   requireUserPrefix?: boolean;
   backupMaxAgeSeconds?: number;
+  migrationFaultInjector?: MigrationFaultInjector;
 }
 
 export interface RelayAgentRecord {
@@ -180,6 +183,12 @@ function setPrivateFileMode(path: string): void {
   }
 }
 
+function protectDatabaseFiles(path: string): void {
+  for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
+    if (existsSync(candidate)) setPrivateFileMode(candidate);
+  }
+}
+
 function columns(database: Database.Database, table: string): Set<string> {
   return new Set(
     (database.prepare(`PRAGMA table_info(${JSON.stringify(table)})`).all() as ColumnRow[]).map(
@@ -188,7 +197,10 @@ function columns(database: Database.Database, table: string): Set<string> {
   );
 }
 
-function ensureAgentColumns(database: Database.Database): void {
+function ensureAgentColumns(
+  database: Database.Database,
+  migration: MigrationStatementRunner,
+): void {
   const existing = columns(database, "agents");
   const additions: Array<[string, string]> = [
     ["handle", "TEXT"],
@@ -198,9 +210,13 @@ function ensureAgentColumns(database: Database.Database): void {
     ["host", "TEXT"],
   ];
   for (const [name, type] of additions) {
-    if (!existing.has(name)) database.exec(`ALTER TABLE agents ADD COLUMN ${name} ${type}`);
+    if (!existing.has(name)) {
+      migration.run(`agent-columns.add-${name}`, () =>
+        database.exec(`ALTER TABLE agents ADD COLUMN ${name} ${type}`),
+      );
+    }
   }
-  database.exec(`
+  migration.execScript("agent-indexes", `
     CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_handle
       ON agents(project_id, handle)
       WHERE handle IS NOT NULL;
@@ -210,24 +226,31 @@ function ensureAgentColumns(database: Database.Database): void {
   `);
 }
 
-function ensureMessageColumns(database: Database.Database): void {
+function ensureMessageColumns(
+  database: Database.Database,
+  migration: MigrationStatementRunner,
+): void {
   const existing = columns(database, "messages");
   const addedAudiencePolicy = !existing.has("audience_policy");
   if (addedAudiencePolicy) {
-    database.exec(
-      "ALTER TABLE messages ADD COLUMN audience_policy TEXT NOT NULL DEFAULT 'legacy_registered_at_send'",
+    migration.run("message-columns.add-audience-policy", () =>
+      database.exec(
+        "ALTER TABLE messages ADD COLUMN audience_policy TEXT NOT NULL DEFAULT 'legacy_registered_at_send'",
+      ),
     );
   }
-  database
-    .prepare(
-      `UPDATE messages
-       SET audience_policy = CASE
-         WHEN recipient_agent_id IS NULL THEN 'legacy_registered_at_send'
-         ELSE 'direct_recipient'
-       END
-       WHERE ? OR audience_policy IS NULL OR audience_policy = ''`,
-    )
-    .run(addedAudiencePolicy ? 1 : 0);
+  migration.run("message-columns.backfill-audience-policy", () =>
+    database
+      .prepare(
+        `UPDATE messages
+         SET audience_policy = CASE
+           WHEN recipient_agent_id IS NULL THEN 'legacy_registered_at_send'
+           ELSE 'direct_recipient'
+         END
+         WHERE ? OR audience_policy IS NULL OR audience_policy = ''`,
+      )
+      .run(addedAudiencePolicy ? 1 : 0),
+  );
 }
 
 function humanizeProjectId(projectId: string): string {
@@ -318,7 +341,11 @@ function agentWithPresence(agent: RelayAgentRecord, now: DateFactory): RelayAgen
   };
 }
 
-function ensureProjects(database: Database.Database, now: DateFactory): void {
+function ensureProjects(
+  database: Database.Database,
+  now: DateFactory,
+  migration: MigrationStatementRunner,
+): void {
   const projectIds = new Set<string>();
   for (const table of ["agents", "messages", "resources", "leases", "audit_events", "tasks"]) {
     const rows = database
@@ -350,12 +377,14 @@ function ensureProjects(database: Database.Database, now: DateFactory): void {
       .filter((value): value is string => Boolean(value));
     const createdAt = values.length > 0 ? values.toSorted()[0]! : utcTimestamp(now);
     const lastActivityAt = values.length > 0 ? values.toSorted().at(-1)! : createdAt;
-    upsert.run(
-      projectId,
-      humanizeProjectId(projectId),
-      createdAt,
-      lastActivityAt,
-      lastActivityAt,
+    migration.run("projects.upsert", () =>
+      upsert.run(
+        projectId,
+        humanizeProjectId(projectId),
+        createdAt,
+        lastActivityAt,
+        lastActivityAt,
+      ),
     );
   }
 }
@@ -389,10 +418,14 @@ function relaySchemaVersion(database: Database.Database): number | null {
   return version;
 }
 
-function ensureMessageAudience(database: Database.Database, now: DateFactory): void {
+function ensureMessageAudience(
+  database: Database.Database,
+  now: DateFactory,
+  migration: MigrationStatementRunner,
+): void {
   const marker = "message_audience_backfill_v1";
   if (markerExists(database, marker)) return;
-  database.exec(`
+  migration.execScript("message-audience.backfill", `
     INSERT OR IGNORE INTO message_audience(message_id, agent_id, delivered_at)
     SELECT message_id, recipient_agent_id, created_at
     FROM messages
@@ -407,13 +440,19 @@ function ensureMessageAudience(database: Database.Database, now: DateFactory): v
      AND a.agent_id != COALESCE(m.sender_agent_id, '')
     WHERE m.recipient_agent_id IS NULL;
   `);
-  database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)").run(marker, utcTimestamp(now));
+  migration.run("message-audience.marker", () =>
+    database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)").run(marker, utcTimestamp(now)),
+  );
 }
 
-function ensureMessageReceipts(database: Database.Database, now: DateFactory): void {
+function ensureMessageReceipts(
+  database: Database.Database,
+  now: DateFactory,
+  migration: MigrationStatementRunner,
+): void {
   const marker = "message_receipts_backfill_v2";
   if (markerExists(database, marker)) return;
-  database.exec(`
+  migration.execScript("message-receipts.backfill-direct", `
     INSERT OR IGNORE INTO message_receipts(message_id, agent_id, acked_at)
     SELECT message_id, recipient_agent_id, acked_at
     FROM messages
@@ -450,21 +489,27 @@ function ensureMessageReceipts(database: Database.Database, now: DateFactory): v
         .pluck()
         .get(message.message_id, audit.actor_agent_id);
       if (inAudience) {
-        database
-          .prepare(
-            "INSERT OR IGNORE INTO message_receipts(message_id, agent_id, acked_at) VALUES(?, ?, ?)",
-          )
-          .run(message.message_id, audit.actor_agent_id, message.acked_at);
+        migration.run("message-receipts.backfill-broadcast", () =>
+          database
+            .prepare(
+              "INSERT OR IGNORE INTO message_receipts(message_id, agent_id, acked_at) VALUES(?, ?, ?)",
+            )
+            .run(message.message_id, audit.actor_agent_id, message.acked_at),
+        );
         matchedActor = true;
       }
     }
     if (!matchedActor) uncertainBroadcasts += 1;
   }
-  database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)").run(marker, utcTimestamp(now));
+  migration.run("message-receipts.marker", () =>
+    database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)").run(marker, utcTimestamp(now)),
+  );
   if (uncertainBroadcasts > 0) {
-    database
-      .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
-      .run("uncertain_legacy_broadcast_receipts", String(uncertainBroadcasts));
+    migration.run("message-receipts.record-uncertain", () =>
+      database
+        .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+        .run("uncertain_legacy_broadcast_receipts", String(uncertainBroadcasts)),
+    );
   }
 }
 
@@ -487,6 +532,7 @@ function normalizeExistingResources(
   database: Database.Database,
   now: DateFactory,
   nowSeconds: () => number,
+  migration: MigrationStatementRunner,
 ): void {
   const rows = database
     .prepare("SELECT project_id, canonical_id, fencing_epoch FROM resources")
@@ -536,30 +582,40 @@ function normalizeExistingResources(
         });
       }
       const epoch = Math.max(existing.fencing_epoch, row.fencing_epoch);
-      database
-        .prepare(
-          "UPDATE resources SET fencing_epoch = ?, updated_at = ? WHERE project_id = ? AND canonical_id = ?",
-        )
-        .run(epoch, utcTimestamp(now), row.project_id, canonical);
-      database
-        .prepare(
-          "UPDATE leases SET canonical_resource_id = ? WHERE project_id = ? AND canonical_resource_id = ?",
-        )
-        .run(canonical, row.project_id, row.canonical_id);
-      database
-        .prepare("DELETE FROM resources WHERE project_id = ? AND canonical_id = ?")
-        .run(row.project_id, row.canonical_id);
+      migration.run("resources.merge-epoch", () =>
+        database
+          .prepare(
+            "UPDATE resources SET fencing_epoch = ?, updated_at = ? WHERE project_id = ? AND canonical_id = ?",
+          )
+          .run(epoch, utcTimestamp(now), row.project_id, canonical),
+      );
+      migration.run("resources.merge-leases", () =>
+        database
+          .prepare(
+            "UPDATE leases SET canonical_resource_id = ? WHERE project_id = ? AND canonical_resource_id = ?",
+          )
+          .run(canonical, row.project_id, row.canonical_id),
+      );
+      migration.run("resources.remove-legacy", () =>
+        database
+          .prepare("DELETE FROM resources WHERE project_id = ? AND canonical_id = ?")
+          .run(row.project_id, row.canonical_id),
+      );
     } else {
-      database
-        .prepare(
-          "UPDATE resources SET canonical_id = ?, updated_at = ? WHERE project_id = ? AND canonical_id = ?",
-        )
-        .run(canonical, utcTimestamp(now), row.project_id, row.canonical_id);
-      database
-        .prepare(
-          "UPDATE leases SET canonical_resource_id = ? WHERE project_id = ? AND canonical_resource_id = ?",
-        )
-        .run(canonical, row.project_id, row.canonical_id);
+      migration.run("resources.rename-canonical", () =>
+        database
+          .prepare(
+            "UPDATE resources SET canonical_id = ?, updated_at = ? WHERE project_id = ? AND canonical_id = ?",
+          )
+          .run(canonical, utcTimestamp(now), row.project_id, row.canonical_id),
+      );
+      migration.run("resources.rename-leases", () =>
+        database
+          .prepare(
+            "UPDATE leases SET canonical_resource_id = ? WHERE project_id = ? AND canonical_resource_id = ?",
+          )
+          .run(canonical, row.project_id, row.canonical_id),
+      );
     }
   }
 }
@@ -585,27 +641,37 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   }
   const database = new Database(path, {timeout: 30_000});
   try {
+    protectDatabaseFiles(path);
     database.pragma("foreign_keys = ON");
     database.pragma("journal_mode = WAL");
     database.pragma("busy_timeout = 30000");
+    protectDatabaseFiles(path);
+    const migration = createMigrationStatementRunner({
+      database,
+      store: "relay",
+      faultInjector: options.migrationFaultInjector,
+    });
     database
       .transaction(() => {
-        database.exec(RELAY_SCHEMA);
+        migration.execScript("base-schema", RELAY_SCHEMA);
         relaySchemaVersion(database);
-        ensureAgentColumns(database);
-        ensureMessageColumns(database);
-        ensureMessageAudience(database, now);
-        ensureMessageReceipts(database, now);
-        ensureProjects(database, now);
-        normalizeExistingResources(database, now, nowSeconds);
-        database
-          .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
-          .run(RELAY_SCHEMA_VERSION_KEY, String(RELAY_SCHEMA_VERSION));
+        ensureAgentColumns(database, migration);
+        ensureMessageColumns(database, migration);
+        ensureMessageAudience(database, now, migration);
+        ensureMessageReceipts(database, now, migration);
+        ensureProjects(database, now, migration);
+        normalizeExistingResources(database, now, nowSeconds, migration);
+        migration.run("schema-version", () =>
+          database
+            .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+            .run(RELAY_SCHEMA_VERSION_KEY, String(RELAY_SCHEMA_VERSION)),
+        );
       })
       .immediate();
-    setPrivateFileMode(path);
+    protectDatabaseFiles(path);
   } catch (error: unknown) {
     database.close();
+    protectDatabaseFiles(path);
     throw error;
   }
 

@@ -16,6 +16,8 @@ import {
   type RuntimeWakeMode,
   type RuntimeWakeRuntime,
 } from "../runtime-adapters/wake.js";
+import {createMigrationStatementRunner} from "./migration-runner.js";
+import type {MigrationFaultInjector} from "./migration-runner.js";
 
 export const RUNTIME_WAKE_SCHEMA_VERSION = 2;
 
@@ -323,6 +325,19 @@ export interface RuntimeWakeStore {
   }): RuntimeWakeSessionLock;
   getSessionLock(runtime: RuntimeWakeRuntime, sessionId: string): RuntimeWakeSessionLock | null;
   close(): void;
+}
+
+export interface OpenRuntimeWakeStoreOptions {
+  paths: CommonsPaths;
+  busyTimeoutMs?: number;
+  now?: DateFactory;
+  processId?: number;
+  makeClaimId?: () => string;
+  makeLockId?: () => string;
+  ownerProcessToken?: string;
+  processIdentityToken?: (pid: number) => string | null;
+  processExists?: (pid: number) => boolean | null;
+  migrationFaultInjector?: MigrationFaultInjector;
 }
 
 interface TargetRow {
@@ -658,17 +673,7 @@ function defaultProcessExists(pid: number): boolean | null {
   return pid > 1 ? inspectProcess(pid).alive : false;
 }
 
-export function openRuntimeWakeStore(options: {
-  paths: CommonsPaths;
-  busyTimeoutMs?: number;
-  now?: DateFactory;
-  processId?: number;
-  makeClaimId?: () => string;
-  makeLockId?: () => string;
-  ownerProcessToken?: string;
-  processIdentityToken?: (pid: number) => string | null;
-  processExists?: (pid: number) => boolean | null;
-}): RuntimeWakeStore {
+export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): RuntimeWakeStore {
   ensureBaseDirectories(options.paths);
   const path = options.paths.runtimeWakeDatabase;
   const database = new Database(path, {timeout: 30_000});
@@ -697,26 +702,42 @@ export function openRuntimeWakeStore(options: {
     return processExists(pid) !== false;
   };
   const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
+  const protectDatabaseFiles = (): void => {
+    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
+      if (existsSync(privatePath)) setPrivateMode(privatePath);
+    }
+  };
   try {
+    protectDatabaseFiles();
     database.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
     enableWalWithRetry(database, busyTimeoutMs);
-    database.exec(RUNTIME_WAKE_SCHEMA);
+    protectDatabaseFiles();
+    const migration = createMigrationStatementRunner({
+      database,
+      store: "runtime-wake",
+      faultInjector: options.migrationFaultInjector,
+    });
     database.transaction(() => {
-      database
-        .prepare(
-          `INSERT INTO runtime_wake_meta(key, value) VALUES('schema_version', ?)
-           ON CONFLICT(key) DO NOTHING`,
-        )
-        .run(String(RUNTIME_WAKE_SCHEMA_VERSION));
+      migration.execScript("base-schema", RUNTIME_WAKE_SCHEMA);
+      migration.run("schema-version.initialize", () =>
+        database
+          .prepare(
+            `INSERT INTO runtime_wake_meta(key, value) VALUES('schema_version', ?)
+             ON CONFLICT(key) DO NOTHING`,
+          )
+          .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
+      );
       const version = database
         .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
         .pluck()
         .get();
       const actualVersion = Number(version);
       if (actualVersion === 1) {
-        database
-          .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
-          .run(String(RUNTIME_WAKE_SCHEMA_VERSION));
+        migration.run("schema-version.update", () =>
+          database
+            .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
+            .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
+        );
       } else if (actualVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
         throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
           code: "unsupported_schema_version",
@@ -724,11 +745,10 @@ export function openRuntimeWakeStore(options: {
         });
       }
     }).immediate();
-    for (const privatePath of [path, `${path}-wal`, `${path}-shm`]) {
-      if (existsSync(privatePath)) setPrivateMode(privatePath);
-    }
+    protectDatabaseFiles();
   } catch (error: unknown) {
     database.close();
+    protectDatabaseFiles();
     throw error;
   }
 
