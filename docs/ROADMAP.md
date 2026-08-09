@@ -1340,7 +1340,14 @@ dependency is the frozen external oracle used by compatibility CI.
   consecutive local runs without retrying failed cases.
 - **M10.4:** Run inbox and stream durability tests with more than 500 messages,
   server caps, pagination, archive lookup, reconnect, duplicate events, missing
-  events, and cursor corruption.
+  events, and cursor corruption. Complete. A real loopback Relay proves a stable
+  625-message cursor window, explicit 200-item server caps, four-page client and
+  reconciliation collection, `--before`, and archive lookup after rollover. A
+  second schedule journals more than 500 SSE events while a transport duplicates
+  every delivery, publishes seven events during reconnect, and then corrupts,
+  quarantines, and rebuilds the atomic cursor from event zero. Exact high-water
+  marks, idempotent replay, bounded errors, and both SQLite integrity checks pass;
+  the dedicated gate completed four consecutive local runs.
 - **M10.5:** Run migration fault injection at every statement boundary and
   verify recovery, backup, and audit integrity.
 - **M10.6:** Test malicious messages/artifacts, terminal escapes, Markdown/HTML,

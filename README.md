@@ -93,7 +93,7 @@ The completed vertical slices currently include:
   archive, installed version, source count, and package digest.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
-scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.4-M10.10
+scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.5-M10.10
 hardening, M11 distribution gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
@@ -124,6 +124,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Frozen Python test parity](docs/testing/python-test-parity.md)
 - [M10 structured-input fuzzing](docs/testing/m10-fuzzing.md)
 - [M10 lease linearizability stress](docs/testing/m10-lease-linearizability.md)
+- [M10 inbox and stream durability](docs/testing/m10-inbox-stream-durability.md)
 
 ## Non-negotiable outcomes
 

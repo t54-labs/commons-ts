@@ -60,6 +60,7 @@
     "test:package:skill": "npm run test:package:install",
     "test:compat:cli-manifest": "node scripts/verify-python-cli-manifest.mjs",
     "test:compat:python": "node -e \"if (!process.env.COMMONS_PYTHON_CLI) { console.error('COMMONS_PYTHON_CLI must point to the frozen agent-commons 0.4.0 executable'); process.exit(2) }\" && npm run build && vitest run --no-file-parallelism test/cli-help-process.test.ts test/cli-parser-process.test.ts test/human-output-process.test.ts test/local-process-matrix.test.ts test/relay-identity-matrix.test.ts test/daemon-compatibility.test.ts test/guarded-remote-process.test.ts test/doctor.test.ts",
+    "test:durability": "npm run build && vitest run --no-file-parallelism test/inbox-stream-durability.test.ts",
     "test:fuzz": "npm run build && vitest run --no-file-parallelism test/fuzz-cli-config.test.ts test/fuzz-relay.test.ts test/fuzz-runtime-hooks.test.ts",
     "test:lease:stress": "npm run build && vitest run --no-file-parallelism test/lease-linearizability-stress.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
