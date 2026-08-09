@@ -171,17 +171,29 @@
     },
     {
       "source": "scripts/check_docs.py",
-      "owners": ["tools/repository"],
+      "owners": ["tools/repository/src/check-docs.ts", "tools/repository/test/check-docs.test.ts"],
       "milestones": ["M9"],
       "evidence": ["TypeScript documentation contract check"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "worktree-wide CommonMark and embedded HTML resource validation",
+        "symlink-safe repository containment and placeholder-safe absolute path checks",
+        "focused temporary-filesystem tests and a bounded Node-only CI gate"
+      ]
     },
     {
       "source": "scripts/check_public_tree.py",
-      "owners": ["tools/repository"],
+      "owners": ["tools/repository/src/check-public-tree.ts", "tools/repository/privacy-allowlist.json", "tools/repository/test/check-public-tree.test.ts"],
       "milestones": ["M9", "M11"],
       "evidence": ["current-tree and history privacy scan"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "tracked and unignored worktree filename, credential, path, and IPv4 scanning without value disclosure",
+        "all reachable Git blobs scanned through size-aware bounded batch object reads",
+        "commit and annotated-tag messages plus hashed ref names scanned after live remote-ref equality proof",
+        "rule- and match-digest-bound reviewed exceptions with stale-exception failure",
+        "deleted historical credential and exception integrity regression tests"
+      ]
     },
     {
       "source": "scripts/check_release_artifacts.py",

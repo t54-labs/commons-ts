@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "exceptions": [
+    {
+      "scope": "all",
+      "path": ".npmrc",
+      "rule": "sensitive-filename",
+      "matchSha256": "e813096d69c49812e40e00be9ac8fa14d77f0ec1f97ab4c45cb096b3bedd35de",
+      "reason": "Reviewed root npm engine policy; file content remains scanned"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/scripts/verify-skill-tarball.mjs",
+      "rule": "credential-url",
+      "matchSha256": "39293b8e0b1e660a4faeae6a7d09b99a163fb429a45ab661cafd6131996385d8",
+      "reason": "Synthetic environment-scrubbing lifecycle vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/cli-local-context.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "cf7de1bfd8302845b92852e0c55c2df83e1c2798abc7c5ed2a461c22cc31b3e9",
+      "reason": "Synthetic context redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/cli-local-message.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "bebe9fd81f5769205eb6774494fe0e1350922b4284d29ddee87a9e6d129a14c4",
+      "reason": "Synthetic direct-message redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/cli-local-message.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "c2a22f1370a8bc46c9cb87604e4aca314412c2ce91bc5c41f57552bd32ba0fbc",
+      "reason": "Synthetic broadcast redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/guarded-command-process.test.ts",
+      "rule": "credential-url",
+      "matchSha256": "9911f253715985de503ffe681f74fc4eea3218c02f2a868f0e482d7878d144d2",
+      "reason": "Synthetic guarded-command URL redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/guarded-command-process.test.ts",
+      "rule": "credential-url",
+      "matchSha256": "b6d10aac5d2d612b459bf23115f2ca817f0b649b3924a89b0eff14080385ab39",
+      "reason": "Synthetic serialized argv URL redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "0d441af2a7e29578c02170174c565f7318a4ddb9db79b61f0a6102785adbae3a",
+      "reason": "Synthetic matrix artifact redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "35878766e890454d4efdadfc2f3e59f9d730c05c8418f8ab7688dd42b374411e",
+      "reason": "Synthetic matrix context redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "3ee82301e0a84046c1b3f990c7d328a63e71c4f63c98507cc321014d4383a94b",
+      "reason": "Synthetic matrix request redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "c9f1431f71b96d0213b3a0dbcca31b6bb7badf035757b2eecbb33348e81107ce",
+      "reason": "Synthetic matrix answer redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "assigned-credential",
+      "matchSha256": "ccbd7109f34a7f7c25ebad5188dc84ccf44c3a08a6a94a93e8f0a682d73dc1bd",
+      "reason": "Synthetic matrix secret-artifact vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/local-process-matrix.test.ts",
+      "rule": "aws-access-key",
+      "matchSha256": "743554670c6065b3f7f13ac4f07e392f977b3556ceb7457411633c454bcbece8",
+      "reason": "Synthetic high-confidence redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/redaction.test.ts",
+      "rule": "aws-access-key",
+      "matchSha256": "743554670c6065b3f7f13ac4f07e392f977b3556ceb7457411633c454bcbece8",
+      "reason": "Synthetic unit-level AWS redaction vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/redaction.test.ts",
+      "rule": "credential-url",
+      "matchSha256": "9911f253715985de503ffe681f74fc4eea3218c02f2a868f0e482d7878d144d2",
+      "reason": "Synthetic unit-level credential URL vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/redaction.test.ts",
+      "rule": "credential-url",
+      "matchSha256": "bf122a1e2a1f4e8b1fef57f2df66bc5d2fdecb0ff67819ecb57086654bcef883",
+      "reason": "Synthetic encoded credential URL vector"
+    },
+    {
+      "scope": "all",
+      "path": "packages/agent-commons/test/runtime-claude-hooks.test.ts",
+      "rule": "private-absolute-path",
+      "matchSha256": "a520698539ba805ed4ba187ba7ec1da05c15205921eeb82101b8c53a22c70379",
+      "reason": "Synthetic macOS hook-path normalization vector"
+    }
+  ]
+}

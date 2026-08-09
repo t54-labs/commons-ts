@@ -18,6 +18,8 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "check": "npm run typecheck && npm run test",
+    "check:docs": "npm run check:docs --workspace @agent-commons/repository-tools",
+    "check:public": "npm run check:public --workspace @agent-commons/repository-tools && npm run check:history --workspace @agent-commons/repository-tools",
     "test": "npm run test --workspaces --if-present",
     "test:gate:m7": "node scripts/run-m7-gate.mjs",
     "test:gate:m8": "npm run test:runtime:recovery:package --workspace agent-commons",
@@ -25,6 +27,7 @@
     "test:gate:m9:console": "npm run test:console:relay --workspace agent-commons && npm run build --workspace @agent-commons/console && npm run test:unit --workspace @agent-commons/console && npm run test:e2e --workspace @agent-commons/console",
     "test:gate:m9:assets": "npm run typecheck --workspace @agent-commons/console && npm run test:assets --workspace @agent-commons/console",
     "test:gate:m9:demo": "node -e \"if (!process.env.COMMONS_PYTHON_CLI) throw new Error('COMMONS_PYTHON_CLI is required for the M9 demo gate')\" && npm run build --workspace agent-commons && npm run typecheck --workspace @agent-commons/multi-agent-demo && npm run test:unit --workspace @agent-commons/multi-agent-demo && npm run test:matrix --workspace @agent-commons/multi-agent-demo",
+    "test:gate:m9:repository": "npm run typecheck --workspace @agent-commons/repository-tools && npm run test --workspace @agent-commons/repository-tools && npm run check:docs && npm run check:public",
     "test:gate:m9:video": "npm run check --workspace @agent-commons/video && npm run render:smoke --workspace @agent-commons/video",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },

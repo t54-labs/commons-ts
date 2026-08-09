@@ -1,0 +1,19 @@
+{
+  "name": "@agent-commons/repository-tools",
+  "version": "0.5.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check:docs": "node --experimental-strip-types src/check-docs.ts",
+    "check:public": "node --experimental-strip-types src/check-public-tree.ts",
+    "check:history": "node --experimental-strip-types src/check-public-tree.ts --history",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "mdast-util-from-markdown": "2.0.3",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  }
+}
