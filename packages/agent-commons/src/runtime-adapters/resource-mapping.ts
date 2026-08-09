@@ -1,4 +1,5 @@
-import {basename, isAbsolute, relative, resolve, sep} from "node:path";
+import {lstatSync, realpathSync} from "node:fs";
+import {basename, dirname, isAbsolute, relative, resolve, sep} from "node:path";
 import {canonicalResourceId} from "../core/index.js";
 import type {RuntimeHookEnvelope} from "./protocol.js";
 
@@ -143,15 +144,7 @@ function workspaceTarget(context: RuntimeResourceMappingContext): string {
   return encodedSegments(context.workspace_key);
 }
 
-function pathResource(
-  rawPath: string,
-  envelope: RuntimeHookEnvelope,
-  context: RuntimeResourceMappingContext,
-): RuntimeProtectedResource | null {
-  const root = resolve(context.workspace_root);
-  const candidate = resolve(
-    isAbsolute(rawPath) ? rawPath : resolve(envelope.workspace.cwd, rawPath),
-  );
+function descendantPath(root: string, candidate: string): string | null {
   const descendant = relative(root, candidate);
   if (
     descendant === ""
@@ -161,13 +154,170 @@ function pathResource(
   ) {
     return null;
   }
-  return resource(
-    "path",
-    `${workspaceTarget(context)}/${encodedSegments(descendant)}`,
-    "write",
-    "15m",
-    "runtime file write",
-  );
+  return descendant;
+}
+
+type ProtectedPathResolution =
+  | {ok: true; descendant: string}
+  | {ok: false; mapping: RuntimeResourceMapping};
+
+function lstatIfPresent(path: string): ReturnType<typeof lstatSync> | null {
+  try {
+    return lstatSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function protectedWorkspacePath(
+  rawPath: string,
+  envelope: RuntimeHookEnvelope,
+  context: RuntimeResourceMappingContext,
+): ProtectedPathResolution {
+  try {
+    const rootLexical = resolve(context.workspace_root);
+    const root = realpathSync.native(rootLexical);
+    if (!lstatSync(root).isDirectory()) {
+      return {
+        ok: false,
+        mapping: deny(
+          "runtime_workspace_unresolved",
+          "The enrolled workspace root is not a directory.",
+          "Repair or re-enroll the workspace before running mutation tools.",
+        ),
+      };
+    }
+    const cwdLexical = resolve(envelope.workspace.cwd);
+    const cwd = realpathSync.native(cwdLexical);
+    if (cwd !== root && descendantPath(root, cwd) === null) {
+      return {
+        ok: false,
+        mapping: deny(
+          "runtime_path_outside_workspace",
+          "The tool working directory resolves outside the enrolled workspace.",
+          "Run the tool from the enrolled workspace or enroll the other workspace separately.",
+        ),
+      };
+    }
+    let candidate: string;
+    if (isAbsolute(rawPath)) {
+      const lexicalCandidate = resolve(rawPath);
+      const rootRelative = lexicalCandidate === rootLexical
+        ? ""
+        : descendantPath(rootLexical, lexicalCandidate);
+      candidate = rootRelative === null
+        ? lexicalCandidate
+        : resolve(root, rootRelative);
+    } else {
+      candidate = resolve(cwd, rawPath);
+    }
+    const descendant = descendantPath(root, candidate);
+    if (descendant === null) {
+      return {
+        ok: false,
+        mapping: deny(
+          "runtime_path_outside_workspace",
+          "The file mutation targets the workspace root or a path outside the enrolled workspace.",
+          "Enroll the target workspace separately or ask the user before changing an external path.",
+        ),
+      };
+    }
+
+    let current = root;
+    const segments = descendant.split(sep).filter(Boolean);
+    for (let index = 0; index < segments.length; index += 1) {
+      current = resolve(current, segments[index]!);
+      const status = lstatIfPresent(current);
+      if (!status) break;
+      if (status.isSymbolicLink()) {
+        return {
+          ok: false,
+          mapping: deny(
+            "runtime_path_symlink",
+            "The file mutation crosses a symbolic link inside the workspace.",
+            "Use the canonical non-symlink path or replace the link with an owned workspace path.",
+          ),
+        };
+      }
+      if (status.isFile() && status.nlink > 1) {
+        return {
+          ok: false,
+          mapping: deny(
+            "runtime_path_hardlink",
+            "The file mutation targets a multiply linked file.",
+            "Replace the hard link with an independently owned workspace file before retrying.",
+          ),
+        };
+      }
+      if (index < segments.length - 1 && !status.isDirectory()) {
+        return {
+          ok: false,
+          mapping: deny(
+            "runtime_path_unresolved",
+            "A file mutation ancestor is not a directory.",
+            "Choose a valid workspace path before retrying the mutation.",
+          ),
+        };
+      }
+    }
+
+    let existing = candidate;
+    while (lstatIfPresent(existing) === null) {
+      const parent = dirname(existing);
+      if (parent === existing) {
+        return {
+          ok: false,
+          mapping: deny(
+            "runtime_path_unresolved",
+            "Commons could not resolve a safe ancestor for the file mutation.",
+            "Choose an existing workspace parent directory before retrying.",
+          ),
+        };
+      }
+      existing = parent;
+    }
+    const physicalAncestor = realpathSync.native(existing);
+    if (physicalAncestor !== root && descendantPath(root, physicalAncestor) === null) {
+      return {
+        ok: false,
+        mapping: deny(
+          "runtime_path_outside_workspace",
+          "The file mutation resolves outside the enrolled workspace.",
+          "Use a canonical path contained by the enrolled workspace.",
+        ),
+      };
+    }
+    return {ok: true, descendant};
+  } catch {
+    return {
+      ok: false,
+      mapping: deny(
+        "runtime_path_unresolved",
+        "Commons could not resolve the file mutation path safely.",
+        "Use an existing, non-symlink workspace path before retrying.",
+      ),
+    };
+  }
+}
+
+function pathResource(
+  rawPath: string,
+  envelope: RuntimeHookEnvelope,
+  context: RuntimeResourceMappingContext,
+): {resource: RuntimeProtectedResource | null; denial: RuntimeResourceMapping | null} {
+  const resolved = protectedWorkspacePath(rawPath, envelope, context);
+  if (!resolved.ok) return {resource: null, denial: resolved.mapping};
+  return {
+    resource: resource(
+      "path",
+      `${workspaceTarget(context)}/${encodedSegments(resolved.descendant)}`,
+      "write",
+      "15m",
+      "runtime file write",
+    ),
+    denial: null,
+  };
 }
 
 function inputString(input: object, keys: readonly string[]): string | null {
@@ -224,14 +374,8 @@ function mapFileWrite(
   const resources: RuntimeProtectedResource[] = [];
   for (const path of paths) {
     const mapped = pathResource(path, envelope, context);
-    if (!mapped) {
-      return deny(
-        "runtime_path_outside_workspace",
-        "The file mutation targets the workspace root or a path outside the enrolled workspace.",
-        "Enroll the target workspace separately or ask the user before changing an external path.",
-      );
-    }
-    resources.push(mapped);
+    if (mapped.denial) return mapped.denial;
+    resources.push(mapped.resource!);
   }
   const unique = new Map(resources.map((item) => [item.resource_id, item]));
   return {
@@ -280,8 +424,11 @@ function simpleShellWords(command: string): string[] | null {
   return words;
 }
 
-function executableName(value: string): string {
-  return basename(value).toLowerCase();
+function bareExecutableName(value: string): string | null {
+  if (!value || value !== basename(value) || value.includes("/") || value.includes("\\")) {
+    return null;
+  }
+  return value.toLowerCase();
 }
 
 function sedMayMutate(words: readonly string[]): boolean {
@@ -325,8 +472,78 @@ function explicitResource(words: readonly string[]): string | null {
   return null;
 }
 
+function startsWithCommand(words: readonly string[], command: readonly string[]): boolean {
+  return command.every((part, index) => words[index + 1]?.toLowerCase() === part);
+}
+
+const readOnlyCommonsCommands = [
+  ["version"],
+  ["doctor"],
+  ["status"],
+  ["scope", "resolve"],
+  ["user", "show"],
+  ["remote", "status"],
+  ["remote", "agent", "list"],
+  ["remote", "inbox"],
+  ["remote", "msg", "get"],
+  ["remote", "lease", "list"],
+  ["remote", "task", "list"],
+  ["remote", "task", "show"],
+  ["remote", "subscribe", "list"],
+  ["remote", "subscribe", "status"],
+  ["agent", "list"],
+  ["msg", "inbox"],
+  ["lease", "list"],
+  ["task", "list"],
+  ["task", "show"],
+  ["plan", "show"],
+  ["artifact", "list"],
+  ["artifact", "show"],
+  ["audit", "query"],
+  ["audit", "verify"],
+  ["resource", "list"],
+  ["board", "path"],
+  ["daemon", "status"],
+  ["runtime", "status"],
+] as const;
+
+const selfCoordinatingCommonsCommands = [
+  ["run"],
+  ["scope", "enroll"],
+  ["user", "set"],
+  ["remote", "agent", "register"],
+  ["remote", "agent", "heartbeat"],
+  ["remote", "msg", "send"],
+  ["remote", "msg", "broadcast"],
+  ["remote", "msg", "ack"],
+  ["remote", "lease", "acquire"],
+  ["remote", "lease", "renew"],
+  ["remote", "lease", "release"],
+  ["remote", "task", "create"],
+  ["remote", "task", "update"],
+  ["remote", "subscribe", "add"],
+  ["remote", "subscribe", "remove"],
+  ["agent", "register"],
+  ["agent", "heartbeat"],
+  ["msg", "send"],
+  ["msg", "broadcast"],
+  ["msg", "reply"],
+  ["msg", "ack"],
+  ["lease", "acquire"],
+  ["lease", "renew"],
+  ["lease", "release"],
+  ["lease", "force-release"],
+  ["task", "create"],
+  ["task", "update"],
+  ["plan", "publish"],
+  ["artifact", "attach"],
+  ["context", "publish"],
+  ["context", "request"],
+  ["browser", "claim"],
+] as const;
+
 function delegatedCommonsWrapper(words: readonly string[]): RuntimeResourceMapping | null {
-  if (words[0] === undefined || executableName(words[0]) !== "commons") return null;
+  if (words[0] !== "commons") return null;
   const command = `${words[1] ?? ""} ${words[2] ?? ""}`.trim();
   const configuration = new Map<
     string,
@@ -338,7 +555,19 @@ function delegatedCommonsWrapper(words: readonly string[]): RuntimeResourceMappi
     ["server restart", {mode: "exclusive", ttl: "10m"}],
   ]);
   const policy = configuration.get(command);
-  if (!policy) return {disposition: "read_only", resources: []};
+  if (!policy) {
+    if (readOnlyCommonsCommands.some((candidate) => startsWithCommand(words, candidate))) {
+      return {disposition: "read_only", resources: []};
+    }
+    if (selfCoordinatingCommonsCommands.some((candidate) => startsWithCommand(words, candidate))) {
+      return {disposition: "delegated", resources: []};
+    }
+    return deny(
+      "runtime_commons_command_unmapped",
+      "The Commons command is not in the explicit read-only or self-coordinating allowlist.",
+      "Use a documented Commons command or an explicit guarded wrapper with --resource.",
+    );
+  }
   const requested = explicitResource(words);
   if (!requested) {
     return deny(
@@ -363,6 +592,32 @@ function delegatedCommonsWrapper(words: readonly string[]): RuntimeResourceMappi
     );
   }
   return {disposition: "delegated", resources: [protectedResource]};
+}
+
+function mapPackageManager(words: readonly string[]): RuntimeResourceMapping {
+  const executable = words[0]?.toLowerCase() ?? "package-manager";
+  const subcommand = words[1]?.toLowerCase() ?? "";
+  const readOnly = new Set([
+    "--help",
+    "--version",
+    "-h",
+    "-v",
+    "help",
+    "info",
+    "list",
+    "ls",
+    "outdated",
+    "search",
+    "show",
+    "view",
+    "why",
+  ]);
+  if (readOnly.has(subcommand)) return {disposition: "read_only", resources: []};
+  return deny(
+    "runtime_package_script_untrusted",
+    `The ${executable} command may execute lifecycle or Project-defined scripts.`,
+    "Inspect the package script, then run it through an explicit Commons guarded wrapper with the resources it may change.",
+  );
 }
 
 function gitSubcommand(words: readonly string[]): string | null {
@@ -461,7 +716,14 @@ function mapShell(
   }
   const delegated = delegatedCommonsWrapper(words);
   if (delegated) return delegated;
-  const executable = executableName(words[0] ?? "");
+  const executable = bareExecutableName(words[0] ?? "");
+  if (executable === null) {
+    return deny(
+      "runtime_executable_path_untrusted",
+      "A path-qualified executable cannot inherit a basename-based safety classification.",
+      "Use the bare allowlisted command or an explicit Commons guarded wrapper.",
+    );
+  }
   if (executable === "git") return mapGit(words, context);
   if (readOnlyShellCommands.has(executable)) {
     if (executable === "sed" && sedMayMutate(words)) {
@@ -473,13 +735,8 @@ function mapShell(
     }
     return {disposition: "read_only", resources: []};
   }
-  if (
-    ["npm", "pnpm", "yarn"].includes(executable)
-    && words.some((word) => ["build", "check", "lint", "test", "typecheck"].includes(word))
-    && !obviousExternalSideEffect.test(command)
-  ) {
-    return {disposition: "read_only", resources: []};
-  }
+  if (["npm", "pnpm", "yarn"].includes(executable)) return mapPackageManager(words);
+  if (executable === "npx") return mapPackageManager(words);
   if (obviousExternalSideEffect.test(command)) {
     return deny(
       "runtime_side_effect_unmapped",

@@ -1,16 +1,41 @@
-import {describe, expect, it} from "vitest";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {afterEach, beforeEach, describe, expect, it} from "vitest";
 import {
   mapRuntimeToolResources,
   type RuntimeResourceMappingContext,
 } from "../src/runtime-adapters/index.js";
 import type {RuntimeHookEnvelope} from "../src/runtime-adapters/index.js";
 
-const context: RuntimeResourceMappingContext = {
-  workspace_root: "/workspace/example",
-  workspace_key: "commons-team/example",
-  git_branch: "main",
-  device_key: "sergio-mac",
-};
+let context: RuntimeResourceMappingContext;
+const temporaryDirectories: string[] = [];
+
+beforeEach(() => {
+  const workspace = mkdtempSync(join(tmpdir(), "commons-runtime-resource-mapping-"));
+  temporaryDirectories.push(workspace);
+  mkdirSync(join(workspace, "docs"));
+  mkdirSync(join(workspace, "src"));
+  context = {
+    workspace_root: workspace,
+    workspace_key: "commons-team/example",
+    git_branch: "main",
+    device_key: "sergio-mac",
+  };
+});
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) {
+    rmSync(directory, {force: true, recursive: true});
+  }
+});
 
 function tool(
   name: string,
@@ -41,7 +66,10 @@ describe("runtime tool resource mapping", () => {
   it("maps structured file writes and apply_patch files to sorted canonical paths", () => {
     expect(
       mapRuntimeToolResources(
-        tool("Write", {file_path: "/workspace/example/docs/My Plan.md", content: "private"}),
+        tool("Write", {
+          file_path: join(context.workspace_root, "docs", "My Plan.md"),
+          content: "private",
+        }),
         context,
       ),
     ).toEqual({
@@ -84,6 +112,49 @@ describe("runtime tool resource mapping", () => {
     ).toMatchObject({
       disposition: "deny",
       reason_code: "runtime_path_outside_workspace",
+    });
+  });
+
+  it("denies symlink and hard-link escapes while allowing a new canonical child", () => {
+    const outside = mkdtempSync(join(tmpdir(), "commons-runtime-resource-outside-"));
+    temporaryDirectories.push(outside);
+    writeFileSync(join(outside, "secret.ts"), "outside\n");
+    symlinkSync(outside, join(context.workspace_root, "linked-outside"));
+    expect(
+      mapRuntimeToolResources(
+        tool("Write", {file_path: "linked-outside/secret.ts", content: "changed"}),
+        context,
+      ),
+    ).toMatchObject({disposition: "deny", reason_code: "runtime_path_symlink"});
+
+    symlinkSync(join(outside, "not-created.ts"), join(context.workspace_root, "dangling.ts"));
+    expect(
+      mapRuntimeToolResources(
+        tool("Write", {file_path: "dangling.ts", content: "escaped"}),
+        context,
+      ),
+    ).toMatchObject({disposition: "deny", reason_code: "runtime_path_symlink"});
+
+    const owned = join(context.workspace_root, "src", "owned.ts");
+    writeFileSync(owned, "owned\n");
+    linkSync(owned, join(outside, "shared.ts"));
+    expect(
+      mapRuntimeToolResources(
+        tool("Write", {file_path: "src/owned.ts", content: "changed"}),
+        context,
+      ),
+    ).toMatchObject({disposition: "deny", reason_code: "runtime_path_hardlink"});
+
+    expect(
+      mapRuntimeToolResources(
+        tool("Write", {file_path: "src/new/nested.ts", content: "new"}),
+        context,
+      ),
+    ).toMatchObject({
+      disposition: "guarded",
+      resources: [expect.objectContaining({
+        resource_id: "path:commons-team/example/src/new/nested.ts",
+      })],
     });
   });
 
@@ -134,6 +205,65 @@ describe("runtime tool resource mapping", () => {
         },
       ],
     });
+    expect(
+      mapRuntimeToolResources(
+        tool("Bash", {
+          command: "commons run --resource path:commons-team/example -- npm test",
+        }),
+        context,
+      ),
+    ).toEqual({disposition: "delegated", resources: []});
+    expect(
+      mapRuntimeToolResources(
+        tool("Bash", {command: "commons browser claim codex/default"}),
+        context,
+      ),
+    ).toEqual({disposition: "delegated", resources: []});
+  });
+
+  it("fails closed for unknown Commons commands and path-qualified impostors", () => {
+    expect(
+      mapRuntimeToolResources(tool("Bash", {command: "commons arbitrary-script deploy"}), context),
+    ).toMatchObject({
+      disposition: "deny",
+      reason_code: "runtime_commons_command_unmapped",
+    });
+    expect(
+      mapRuntimeToolResources(
+        tool("Bash", {
+          command:
+            "/tmp/commons git push --resource git-branch:commons-team/example/main -- git push",
+        }),
+        context,
+      ),
+    ).toMatchObject({
+      disposition: "deny",
+      reason_code: "runtime_executable_path_untrusted",
+    });
+    expect(
+      mapRuntimeToolResources(tool("Bash", {command: "/tmp/git status"}), context),
+    ).toMatchObject({
+      disposition: "deny",
+      reason_code: "runtime_executable_path_untrusted",
+    });
+  });
+
+  it("does not infer package scripts are read-only from their names", () => {
+    for (const command of [
+      "npm test",
+      "npm run build",
+      "pnpm typecheck",
+      "yarn lint",
+      "npx vitest run",
+      "npm publish",
+    ]) {
+      expect(mapRuntimeToolResources(tool("Bash", {command}), context)).toMatchObject({
+        disposition: "deny",
+        reason_code: "runtime_package_script_untrusted",
+      });
+    }
+    expect(mapRuntimeToolResources(tool("Bash", {command: "npm view agent-commons"}), context))
+      .toEqual({disposition: "read_only", resources: []});
   });
 
   it("maps browser automation to one device-scoped exclusive profile", () => {
@@ -154,7 +284,6 @@ describe("runtime tool resource mapping", () => {
     for (const command of [
       "kubectl apply -f deploy.yaml",
       "ssh root@example.internal systemctl restart api",
-      "npm publish",
       "alembic upgrade head",
       "curl -X POST https://example.internal/deploy",
       "echo secret > .env",

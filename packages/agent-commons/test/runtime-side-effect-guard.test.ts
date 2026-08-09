@@ -1,7 +1,7 @@
-import {mkdtempSync, rmSync} from "node:fs";
+import {mkdirSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {afterEach, describe, expect, it, vi} from "vitest";
+import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {createCommonsPaths} from "../src/config/index.js";
 import {CommonsError, PolicyDenied} from "../src/contracts/index.js";
 import {
@@ -17,6 +17,7 @@ import type {
 } from "../src/runtime-adapters/index.js";
 
 const temporaryDirectories: string[] = [];
+let workspaceRoot: string;
 
 function temporaryHome(): string {
   const root = mkdtempSync(join(tmpdir(), "commons-runtime-side-effect-"));
@@ -38,7 +39,7 @@ function toolEnvelope(
     turn_id: "turn_123",
     native_event: "PreToolUse",
     occurred_at: "2026-08-07T16:40:00Z",
-    workspace: {cwd: "/workspace/example", roots: ["/workspace/example"]},
+    workspace: {cwd: workspaceRoot, roots: [workspaceRoot]},
     tool: {name, call_id: "tool_123", input},
   };
 }
@@ -49,7 +50,7 @@ function reserve(
   return state.reserveSession({
     runtime: "codex",
     session_id: "session_123",
-    workspace: "/workspace/example",
+    workspace: workspaceRoot,
     mode: "remote",
     remote: "default",
     project: "commons-team",
@@ -62,8 +63,8 @@ function remoteScope(): EnrolledRuntimeScope {
   return {
     mode: "remote",
     source: "project",
-    workspace: "/workspace/example",
-    project_config: "/workspace/example/.commons/project.toml",
+    workspace: workspaceRoot,
+    project_config: join(workspaceRoot, ".commons", "project.toml"),
     remote: "default",
     project: "commons-team",
     scope: "work",
@@ -100,7 +101,7 @@ function guardOptions(
       state,
       gateway,
       mappingContext: async () => ({
-        workspace_root: "/workspace/example",
+        workspace_root: workspaceRoot,
         workspace_key: "commons-team/example",
         git_branch: "main",
         device_key: "fixture-mac",
@@ -110,6 +111,11 @@ function guardOptions(
     gateway,
   };
 }
+
+beforeEach(() => {
+  workspaceRoot = temporaryHome();
+  mkdirSync(join(workspaceRoot, "src"), {recursive: true});
+});
 
 afterEach(() => {
   vi.restoreAllMocks();

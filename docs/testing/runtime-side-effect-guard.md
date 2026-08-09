@@ -27,13 +27,18 @@ applies its own permission and sandbox policy.
 
 Read-only tools do not open a lease session. Explicit `commons ... --resource`
 guarded wrappers own their lease lifecycle and are not double-acquired.
-Unmapped external effects, ambiguous compound commands, paths outside the
-enrolled workspace, and missing guard configuration fail closed.
+Package scripts are arbitrary code and must run through `commons run` with an
+explicit resource. Unmapped external effects, unknown Commons commands,
+path-qualified executable impostors, ambiguous compound commands, paths
+outside the enrolled workspace, symbolic or hard-linked write targets, and
+missing guard configuration fail closed. New descendants remain valid only
+when their nearest existing physical ancestor is canonical and contained by
+the enrolled workspace. See ADR 0032.
 
 ## Verification
 
-- `runtime-resource-mapping.test.ts` covers canonical mapping and shell
-  evasion cases.
+- `runtime-resource-mapping.test.ts` covers canonical mapping, shell evasion,
+  explicit command allowlists, package scripts, and physical path containment.
 - `runtime-hook-state-store.test.ts` covers schema v1/v2-to-v3 migration,
   fenced persistence, session cleanup state, crash reopen, claim renewal, and
   exact-epoch deletion.
