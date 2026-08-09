@@ -425,12 +425,35 @@ function ensureEventStreamIdentity(
   return streamId;
 }
 
-function advanceAuditEventChain(database: Database.Database): RelayEventHashHead {
-  const head = relayEventHashHead(database) ?? {
+function advanceAuditEventChain(
+  database: Database.Database,
+  options: {verifyHistory?: boolean} = {},
+): RelayEventHashHead {
+  const storedHead = relayEventHashHead(database);
+  const verifyHistory = options.verifyHistory ?? false;
+  if (!storedHead && markerExists(database, EVENT_HASH_CHAIN_MARKER)) {
+    throw new CommonsError("Relay audit hash head is missing", {
+      code: "relay_audit_chain_invalid",
+      remediation: "Restore a verified Relay backup before restarting the service.",
+    });
+  }
+  if (!storedHead && !verifyHistory) {
+    throw new CommonsError("Relay audit hash chain is unavailable", {
+      code: "relay_audit_chain_invalid",
+      remediation: "Restart the Relay so its complete audit history can be verified.",
+    });
+  }
+  const head = storedHead ?? {
     event_id: 0,
     event_hash: EVENT_HASH_GENESIS,
   };
-  if (head.event_id > 0) {
+  if (head.event_id === 0 && head.event_hash !== EVENT_HASH_GENESIS) {
+    throw new CommonsError("Relay audit hash genesis is invalid", {
+      code: "relay_audit_chain_invalid",
+      remediation: "Restore a verified Relay backup before restarting the service.",
+    });
+  }
+  if (!verifyHistory && head.event_id > 0) {
     const eventExists = database
       .prepare("SELECT 1 FROM audit_events WHERE event_id = ?")
       .pluck()
@@ -447,15 +470,47 @@ function advanceAuditEventChain(database: Database.Database): RelayEventHashHead
     }
   }
   const rows = database
-    .prepare("SELECT * FROM audit_events WHERE event_id > ? ORDER BY event_id ASC")
-    .all(head.event_id) as RelayAuditHashRow[];
+    .prepare(
+      verifyHistory
+        ? "SELECT * FROM audit_events ORDER BY event_id ASC"
+        : "SELECT * FROM audit_events WHERE event_id > ? ORDER BY event_id ASC",
+    )
+    .all(...(verifyHistory ? [] : [head.event_id])) as RelayAuditHashRow[];
   const readHash = database
     .prepare("SELECT value FROM relay_meta WHERE key = ?")
     .pluck();
   const writeHash = database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)");
-  let previousHash = head.event_hash;
-  let latestEventId = head.event_id;
+  const storedHashes = verifyHistory
+    ? database
+      .prepare("SELECT key, value FROM relay_meta WHERE key LIKE ? ORDER BY key")
+      .all(`${EVENT_HASH_KEY_PREFIX}%`) as Array<{key: string; value: string}>
+    : [];
+  const storedHashByEventId = new Map<number, string>();
+  for (const row of storedHashes) {
+    const rawEventId = row.key.slice(EVENT_HASH_KEY_PREFIX.length);
+    if (!/^[1-9][0-9]*$/u.test(rawEventId)) {
+      throw new CommonsError("Relay audit hash metadata is invalid", {
+        code: "relay_audit_chain_invalid",
+        details: {key: row.key},
+        remediation: "Restore a verified Relay backup before restarting the service.",
+      });
+    }
+    const eventId = Number(rawEventId);
+    if (!Number.isSafeInteger(eventId)) {
+      throw new CommonsError("Relay audit hash event id is invalid", {
+        code: "relay_audit_chain_invalid",
+        details: {key: row.key},
+        remediation: "Restore a verified Relay backup before restarting the service.",
+      });
+    }
+    storedHashByEventId.set(eventId, row.value);
+  }
+  const observedEventIds = new Set<number>();
+  let previousHash = verifyHistory ? EVENT_HASH_GENESIS : head.event_hash;
+  let latestEventId = verifyHistory ? 0 : head.event_id;
+  let verifiedStoredHeadHash = head.event_id === 0 ? EVENT_HASH_GENESIS : null;
   for (const row of rows) {
+    observedEventIds.add(row.event_id);
     const expectedHash = hashAuditEvent(
       previousHash,
       row.event_type,
@@ -463,8 +518,15 @@ function advanceAuditEventChain(database: Database.Database): RelayEventHashHead
       row.created_at,
     );
     const key = `${EVENT_HASH_KEY_PREFIX}${String(row.event_id)}`;
-    const storedHash = readHash.get(key);
+    const storedHash = verifyHistory ? storedHashByEventId.get(row.event_id) : readHash.get(key);
     if (storedHash === undefined) {
+      if (storedHead && row.event_id <= storedHead.event_id) {
+        throw new CommonsError(`Relay audit hash is missing at event ${row.event_id}`, {
+          code: "relay_audit_chain_invalid",
+          details: {event_id: row.event_id},
+          remediation: "Restore a verified Relay backup before restarting the service.",
+        });
+      }
       writeHash.run(key, expectedHash);
     } else if (storedHash !== expectedHash) {
       throw new CommonsError(`Relay audit hash chain is invalid at event ${row.event_id}`, {
@@ -475,6 +537,25 @@ function advanceAuditEventChain(database: Database.Database): RelayEventHashHead
     }
     previousHash = expectedHash;
     latestEventId = row.event_id;
+    if (row.event_id === head.event_id) verifiedStoredHeadHash = expectedHash;
+  }
+  if (verifyHistory && storedHead && verifiedStoredHeadHash !== storedHead.event_hash) {
+    throw new CommonsError("Relay audit hash head does not match the verified history", {
+      code: "relay_audit_chain_invalid",
+      details: {event_id: storedHead.event_id},
+      remediation: "Restore a verified Relay backup before restarting the service.",
+    });
+  }
+  if (verifyHistory) {
+    for (const eventId of storedHashByEventId.keys()) {
+      if (!observedEventIds.has(eventId)) {
+        throw new CommonsError(`Relay audit hash has no event at ${eventId}`, {
+          code: "relay_audit_chain_invalid",
+          details: {event_id: eventId},
+          remediation: "Restore a verified Relay backup before restarting the service.",
+        });
+      }
+    }
   }
   const nextHead = {event_id: latestEventId, event_hash: previousHash};
   database
@@ -487,7 +568,9 @@ function ensureAuditEventChain(
   database: Database.Database,
   migration: MigrationStatementRunner,
 ): void {
-  migration.run("audit-chain.backfill-and-verify", () => advanceAuditEventChain(database));
+  migration.run("audit-chain.backfill-and-verify", () =>
+    advanceAuditEventChain(database, {verifyHistory: true}),
+  );
   if (!markerExists(database, EVENT_HASH_CHAIN_MARKER)) {
     migration.run("audit-chain.marker", () =>
       database

@@ -1420,6 +1420,9 @@ dependency is the frozen external oracle used by compatibility CI.
   reconciliation and again on SSE admission. A real backup/restore divergence
   test proves safe reset even after replacement history reuses the same numeric
   event ID, while the Python Relay table and index schema remains unchanged.
+  Startup now also recomputes the complete chain from genesis and rejects an
+  offline mutation, deletion, missing committed hash, orphan hash, or divergent
+  head before the Relay serves requests; steady-state writes remain incremental.
   ADR 0032 closes the first runtime-security findings: command classification
   now requires bare allowlisted executables, unknown Commons commands and
   package scripts fail closed, and physical workspace mapping rejects symbolic
