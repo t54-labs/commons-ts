@@ -1,7 +1,16 @@
-import {mkdtempSync, readFileSync, realpathSync, statSync} from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import {mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
+import {parse} from "smol-toml";
 import {afterEach, describe, expect, it} from "vitest";
 import {CommonsError} from "../src/contracts/index.js";
 import {createCommonsPaths, createScopeManager} from "../src/config/index.js";
@@ -20,6 +29,62 @@ function fakeGit(root: string | null, remoteUrl: string | null = null): GitInspe
     findRoot: () => root,
     remoteUrl: () => remoteUrl,
   };
+}
+
+interface ScopeRuleWorker {
+  ready: Promise<void>;
+  done: Promise<void>;
+  worker: Worker;
+}
+
+function runScopeRuleWorker(
+  home: string,
+  index: number,
+  gate: SharedArrayBuffer,
+): ScopeRuleWorker {
+  const source = String.raw`
+    const {parentPort, workerData} = require("node:worker_threads");
+    void (async () => {
+      const {createCommonsPaths, createScopeManager} = await import(workerData.moduleUrl);
+      const manager = createScopeManager({
+        paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+      });
+      parentPort.postMessage("ready");
+      Atomics.wait(new Int32Array(workerData.gate), 0, 0);
+      manager.addRule({
+        matchPath: "/workspace/" + String(workerData.index),
+        mode: "local",
+        scope: "scope-" + String(workerData.index),
+      });
+      parentPort.postMessage("done");
+    })().catch((error) => {
+      throw error;
+    });
+  `;
+  const worker = new Worker(source, {
+    eval: true,
+    workerData: {
+      moduleUrl: new URL("../dist/config/index.js", import.meta.url).href,
+      home,
+      index,
+      gate,
+    },
+  });
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const done = new Promise<void>((resolve, reject) => {
+    worker.on("message", (message: unknown) => {
+      if (message === "ready") resolveReady();
+      if (message === "done") resolve();
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`scope rule worker exited with ${code}`));
+    });
+  });
+  return {ready, done, worker};
 }
 
 afterEach(async () => {
@@ -84,6 +149,47 @@ describe("scope-first workspace enrollment", () => {
       '[commons]\nmode = "remote"\nremote = "default"\nproject = "fixture-\\"project\\nnext"\nscope = "work"\n',
     );
     expect(manager.resolve(nested).project_config).toBe(projectConfig);
+    expect(statSync(join(canonicalRepository, ".commons")).mode & 0o777).toBe(0o700);
+    expect(statSync(projectConfig).mode & 0o777).toBe(0o600);
+  });
+
+  it("keeps the previous enrollment when atomic publication fails", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    await mkdir(workspace);
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    createScopeManager({paths, git: fakeGit(null)}).enroll({workspace, mode: "local"});
+    const manager = createScopeManager({
+      paths,
+      git: fakeGit(null),
+      writeFaultInjector: (boundary) => {
+        if (boundary === "before-publish") throw new Error("injected-before-publish");
+      },
+    });
+
+    expect(() => manager.enroll({workspace, mode: "disabled"})).toThrow(
+      "injected-before-publish",
+    );
+    expect(createScopeManager({paths, git: fakeGit(null)}).resolve(workspace).mode).toBe("local");
+    expect(readdirSync(join(workspace, ".commons"))).toEqual(["project.toml"]);
+  });
+
+  it("refuses to publish enrollment through a symbolic .commons directory", async () => {
+    const root = makeTemporaryDirectory();
+    const workspace = join(root, "workspace");
+    const outside = join(root, "outside");
+    await mkdir(workspace);
+    await mkdir(outside);
+    symlinkSync(outside, join(workspace, ".commons"), "dir");
+    const manager = createScopeManager({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      git: fakeGit(null),
+    });
+
+    expect(() => manager.enroll({workspace, mode: "local"})).toThrowError(
+      expect.objectContaining({code: "unsafe_config_directory"}),
+    );
+    expect(readdirSync(outside)).toEqual([]);
   });
 
   it.each([
@@ -140,6 +246,34 @@ describe("scope-first workspace enrollment", () => {
     });
     expect(statSync(paths.config).mode & 0o777).toBe(0o600);
   });
+
+  it("preserves every global rule during concurrent process writes", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "home");
+    const gate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+    const workers = Array.from({length: 12}, (_, index) =>
+      runScopeRuleWorker(home, index, gate),
+    );
+    try {
+      await Promise.all(workers.map((worker) => worker.ready));
+      Atomics.store(new Int32Array(gate), 0, 1);
+      Atomics.notify(new Int32Array(gate), 0, workers.length);
+      await Promise.all(workers.map((worker) => worker.done));
+    } finally {
+      await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+    }
+
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const configuration = parse(readFileSync(paths.config, "utf8")) as {
+      workspace_rules: Array<{match_path: string; scope: string}>;
+    };
+    expect(configuration.workspace_rules).toHaveLength(workers.length);
+    expect(configuration.workspace_rules.map((rule) => rule.match_path).toSorted()).toEqual(
+      Array.from({length: workers.length}, (_, index) => `/workspace/${String(index)}`).toSorted(),
+    );
+    expect(statSync(paths.config).mode & 0o777).toBe(0o600);
+    expect(statSync(join(paths.state, "configuration-mutex.db")).mode & 0o777).toBe(0o600);
+  }, 30_000);
 
   it("rejects invalid and incomplete scope entries", async () => {
     const root = makeTemporaryDirectory();

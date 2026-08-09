@@ -1430,7 +1430,12 @@ dependency is the frozen external oracle used by compatibility CI.
   database is verified and flushed before atomic replacement, existing parent
   permissions are preserved, source aliases are rejected, and failed
   publication cannot remove the previous good backup or advance Relay backup
-  freshness.
+  freshness. ADR 0036 moves all mutable non-database configuration to private,
+  flushed, UUID-temporary atomic publication; it additionally serializes the
+  complete global scope-rule and Relay-definition read-modify-write sequences
+  so concurrent processes cannot publish valid files while silently losing one
+  another's updates. Project enrollment now rejects symbolic `.commons`
+  directories and preserves the previous complete choice on interruption.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

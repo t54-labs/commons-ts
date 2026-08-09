@@ -1,8 +1,7 @@
-import {chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync} from "node:fs";
-import {basename, dirname, join} from "node:path";
+import {existsSync, readFileSync} from "node:fs";
 import {IdentityError, profileFromName} from "../core/index.js";
 import type {UserProfile} from "../core/index.js";
-import {isPermissionError} from "./filesystem.js";
+import {writePrivateFileAtomically} from "./filesystem.js";
 import {
   createCommonsPaths,
   ensureBaseDirectories,
@@ -82,22 +81,11 @@ export function createIdentityProfileStore(
   function save(name: string): SavedUserProfile {
     ensureDirectories();
     const profile = profileFromName(name, "config");
-    const temporary = join(dirname(paths.user), `.${basename(paths.user)}.${processId}.tmp`);
-    try {
-      writeFileSync(
-        temporary,
-        `${JSON.stringify({version: 1, name: profile.name, slug: profile.slug}, null, 2)}\n`,
-        {encoding: "utf8", mode: 0o600},
-      );
-      try {
-        chmodSync(temporary, 0o600);
-      } catch (error: unknown) {
-        if (!isPermissionError(error)) throw error;
-      }
-      renameSync(temporary, paths.user);
-    } finally {
-      rmSync(temporary, {force: true});
-    }
+    writePrivateFileAtomically(
+      paths.user,
+      `${JSON.stringify({version: 1, name: profile.name, slug: profile.slug}, null, 2)}\n`,
+      {processId},
+    );
     return {...profile, ok: true, config: paths.user};
   }
 

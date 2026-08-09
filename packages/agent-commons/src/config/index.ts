@@ -1,4 +1,14 @@
 export {createIdentityProfileStore} from "./identity-profile-store.js";
+export {
+  createPrivateFileAtomically,
+  ensurePrivateDirectory,
+  writePrivateFileAtomically,
+} from "./filesystem.js";
+export type {
+  AtomicFileWriteFaultBoundary,
+  AtomicFileWriteFaultInjector,
+  AtomicPrivateFileOptions,
+} from "./filesystem.js";
 export type {
   IdentityProfileStore,
   IdentityProfileStoreOptions,

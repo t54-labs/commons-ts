@@ -1,17 +1,10 @@
-import {
-  chmodSync,
-  existsSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import {existsSync, readFileSync, statSync} from "node:fs";
 import {homedir} from "node:os";
-import {basename, dirname, join} from "node:path";
+import {join} from "node:path";
 import {CommonsError, RemoteClientError} from "../contracts/index.js";
 import {prettyJson} from "../core/index.js";
-import {isPermissionError} from "./filesystem.js";
+import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
+import {writePrivateFileAtomically} from "./filesystem.js";
 import type {CommonsEnvironment, CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
 
@@ -123,56 +116,52 @@ export function createRemoteConfigStore(options: RemoteConfigStoreOptions): Remo
 
   function save(configuration: RemoteConfiguration): void {
     ensureBaseDirectories(options.paths);
-    const temporary = join(
-      dirname(options.paths.remotes),
-      `.${basename(options.paths.remotes)}.${processId}.tmp`,
-    );
-    try {
-      writeFileSync(temporary, `${prettyJson(configuration)}\n`, {encoding: "utf8", mode: 0o600});
-      try {
-        chmodSync(temporary, 0o600);
-      } catch (error: unknown) {
-        if (!isPermissionError(error)) throw error;
-      }
-      renameSync(temporary, options.paths.remotes);
-    } finally {
-      rmSync(temporary, {force: true});
-    }
+    writePrivateFileAtomically(options.paths.remotes, `${prettyJson(configuration)}\n`, {
+      processId,
+    });
   }
 
   function add(input: AddRemoteInput): AddRemoteResult {
     if (!input.name) throw new CommonsError("remote name is required");
     if (!input.url) throw new CommonsError("remote url is required");
-    const configuration = load();
-    const tokenEnv = input.tokenEnv ?? "COMMONS_RELAY_TOKEN";
-    const url = input.url.replace(/\/+$/u, "");
-    const tokenFile = input.tokenFile ? expandUser(input.tokenFile) : null;
-    const hasConsoleToken =
-      input.consoleTokenEnv !== undefined || input.consoleTokenFile !== undefined;
-    const consoleTokenEnv = hasConsoleToken
-      ? (input.consoleTokenEnv ?? "COMMONS_CONSOLE_TOKEN")
-      : null;
-    const consoleTokenFile = input.consoleTokenFile ? expandUser(input.consoleTokenFile) : null;
-    configuration.remotes[input.name] = {
-      url,
-      token_env: tokenEnv,
-      ...(input.project ? {project: input.project} : {}),
-      ...(tokenFile ? {token_file: tokenFile} : {}),
-      ...(consoleTokenEnv ? {console_token_env: consoleTokenEnv} : {}),
-      ...(consoleTokenFile ? {console_token_file: consoleTokenFile} : {}),
-    };
-    save(configuration);
-    return {
-      ok: true,
-      name: input.name,
-      url,
-      token_env: tokenEnv,
-      token_file: tokenFile,
-      ...(consoleTokenEnv === null
-        ? {}
-        : {console_token_env: consoleTokenEnv, console_token_file: consoleTokenFile}),
-      project: input.project ?? null,
-    };
+    ensureBaseDirectories(options.paths);
+    return withFileLockAcquisitionMutex(
+      join(options.paths.state, "configuration-mutex.db"),
+      () => {
+        const configuration = load();
+        const tokenEnv = input.tokenEnv ?? "COMMONS_RELAY_TOKEN";
+        const url = input.url.replace(/\/+$/u, "");
+        const tokenFile = input.tokenFile ? expandUser(input.tokenFile) : null;
+        const hasConsoleToken =
+          input.consoleTokenEnv !== undefined || input.consoleTokenFile !== undefined;
+        const consoleTokenEnv = hasConsoleToken
+          ? (input.consoleTokenEnv ?? "COMMONS_CONSOLE_TOKEN")
+          : null;
+        const consoleTokenFile = input.consoleTokenFile
+          ? expandUser(input.consoleTokenFile)
+          : null;
+        configuration.remotes[input.name] = {
+          url,
+          token_env: tokenEnv,
+          ...(input.project ? {project: input.project} : {}),
+          ...(tokenFile ? {token_file: tokenFile} : {}),
+          ...(consoleTokenEnv ? {console_token_env: consoleTokenEnv} : {}),
+          ...(consoleTokenFile ? {console_token_file: consoleTokenFile} : {}),
+        };
+        save(configuration);
+        return {
+          ok: true,
+          name: input.name,
+          url,
+          token_env: tokenEnv,
+          token_file: tokenFile,
+          ...(consoleTokenEnv === null
+            ? {}
+            : {console_token_env: consoleTokenEnv, console_token_file: consoleTokenFile}),
+          project: input.project ?? null,
+        };
+      },
+    );
   }
 
   function get(name = "default"): RemoteDefinition {

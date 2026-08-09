@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, createRemoteConfigStore} from "../src/config/index.js";
 
@@ -19,6 +20,62 @@ function makeTemporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-remote-config-test-"));
   temporaryDirectories.push(directory);
   return directory;
+}
+
+interface RemoteConfigWorker {
+  ready: Promise<void>;
+  done: Promise<void>;
+  worker: Worker;
+}
+
+function runRemoteConfigWorker(
+  home: string,
+  index: number,
+  gate: SharedArrayBuffer,
+): RemoteConfigWorker {
+  const source = String.raw`
+    const {parentPort, workerData} = require("node:worker_threads");
+    void (async () => {
+      const {createCommonsPaths, createRemoteConfigStore} = await import(workerData.moduleUrl);
+      const store = createRemoteConfigStore({
+        paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+        environment: {},
+      });
+      parentPort.postMessage("ready");
+      Atomics.wait(new Int32Array(workerData.gate), 0, 0);
+      store.add({
+        name: "remote-" + String(workerData.index),
+        url: "https://relay-" + String(workerData.index) + ".example.test",
+      });
+      parentPort.postMessage("done");
+    })().catch((error) => {
+      throw error;
+    });
+  `;
+  const worker = new Worker(source, {
+    eval: true,
+    workerData: {
+      moduleUrl: new URL("../dist/config/index.js", import.meta.url).href,
+      home,
+      index,
+      gate,
+    },
+  });
+  let resolveReady!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+  const done = new Promise<void>((resolve, reject) => {
+    worker.on("message", (message: unknown) => {
+      if (message === "ready") resolveReady();
+      if (message === "done") resolve();
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`remote config worker exited with ${code}`));
+    });
+  });
+  return {ready, done, worker};
 }
 
 afterEach(() => {
@@ -152,6 +209,31 @@ describe("remote configuration", () => {
     expect(saved).not.toContain("relay-secret");
     expect(saved).not.toContain("console-secret");
   });
+
+  it("preserves every remote during concurrent process writes", async () => {
+    const root = makeTemporaryDirectory();
+    const home = join(root, "home");
+    const gate = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+    const workers = Array.from({length: 12}, (_, index) =>
+      runRemoteConfigWorker(home, index, gate),
+    );
+    try {
+      await Promise.all(workers.map((worker) => worker.ready));
+      Atomics.store(new Int32Array(gate), 0, 1);
+      Atomics.notify(new Int32Array(gate), 0, workers.length);
+      await Promise.all(workers.map((worker) => worker.done));
+    } finally {
+      await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+    }
+
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    const remotes = createRemoteConfigStore({paths, environment: {}}).load().remotes;
+    expect(Object.keys(remotes).toSorted()).toEqual(
+      Array.from({length: workers.length}, (_, index) => `remote-${String(index)}`).toSorted(),
+    );
+    expect(statSync(paths.remotes).mode & 0o777).toBe(0o600);
+    expect(statSync(join(paths.state, "configuration-mutex.db")).mode & 0o777).toBe(0o600);
+  }, 30_000);
 
   it("rejects broad token-file permissions and missing token sources", () => {
     const root = makeTemporaryDirectory();

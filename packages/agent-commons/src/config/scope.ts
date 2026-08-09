@@ -1,12 +1,15 @@
-import {chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync} from "node:fs";
+import {existsSync, readFileSync, realpathSync} from "node:fs";
 import {homedir} from "node:os";
-import {dirname, join, resolve as resolvePath} from "node:path";
+import {join, resolve as resolvePath} from "node:path";
 import {spawnSync} from "node:child_process";
 import {minimatch} from "minimatch";
 import {parse} from "smol-toml";
 import {CommonsError} from "../contracts/index.js";
-import {isPermissionError} from "./filesystem.js";
+import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
+import {writePrivateFileAtomically} from "./filesystem.js";
+import type {AtomicFileWriteFaultInjector} from "./filesystem.js";
 import type {CommonsPaths} from "./paths.js";
+import {ensureBaseDirectories} from "./paths.js";
 
 export type ScopeMode = "remote" | "local" | "disabled";
 
@@ -47,6 +50,8 @@ export interface WorkspaceRule {
 export interface ScopeManagerOptions {
   paths: CommonsPaths;
   git?: GitInspector;
+  processId?: number;
+  writeFaultInjector?: AtomicFileWriteFaultInjector;
 }
 
 export interface ScopeManager {
@@ -242,9 +247,13 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
       throw new CommonsError("remote Commons scope requires --remote and --project");
     }
     const path = projectConfigPath(enrollment.workspace);
-    mkdirSync(dirname(path), {recursive: true});
-    writeFileSync(path, renderProjectConfig(enrollment), "utf8");
-    return resolveScope(dirname(dirname(path)));
+    writePrivateFileAtomically(path, renderProjectConfig(enrollment), {
+      ...(options.processId === undefined ? {} : {processId: options.processId}),
+      ...(options.writeFaultInjector
+        ? {faultInjector: options.writeFaultInjector}
+        : {}),
+    });
+    return resolveScope(workspaceRoot(enrollment.workspace));
   }
 
   function addRule(rule: WorkspaceRule): {ok: true; config: string; rule: Record<string, string>} {
@@ -254,31 +263,36 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
     if (rule.mode === "remote" && (!rule.remote || !rule.project)) {
       throw new CommonsError("remote workspace rule requires --remote and --project");
     }
-    const current = existsSync(paths.config) ? readFileSync(paths.config, "utf8") : "";
-    const persisted: Record<string, string> = {};
-    const values: Array<[string, string | undefined]> = [
-      ["match_path", rule.matchPath],
-      ["match_git_remote", rule.matchGitRemote],
-      ["mode", rule.mode],
-      ["remote", rule.remote],
-      ["project", rule.project],
-      ["scope", rule.scope],
-    ];
-    const lines = [current.trimEnd(), "", "[[workspace_rules]]"];
-    for (const [key, value] of values) {
-      if (value) {
-        lines.push(`${key} = ${tomlString(value)}`);
-        persisted[key] = value;
-      }
-    }
-    mkdirSync(dirname(paths.config), {mode: 0o700, recursive: true});
-    writeFileSync(paths.config, `${lines.join("\n").trimStart()}\n`, {encoding: "utf8", mode: 0o600});
-    try {
-      chmodSync(paths.config, 0o600);
-    } catch (error: unknown) {
-      if (!isPermissionError(error)) throw error;
-    }
-    return {ok: true, config: paths.config, rule: persisted};
+    ensureBaseDirectories(paths);
+    return withFileLockAcquisitionMutex(
+      join(paths.state, "configuration-mutex.db"),
+      () => {
+        const current = existsSync(paths.config) ? readFileSync(paths.config, "utf8") : "";
+        const persisted: Record<string, string> = {};
+        const values: Array<[string, string | undefined]> = [
+          ["match_path", rule.matchPath],
+          ["match_git_remote", rule.matchGitRemote],
+          ["mode", rule.mode],
+          ["remote", rule.remote],
+          ["project", rule.project],
+          ["scope", rule.scope],
+        ];
+        const lines = [current.trimEnd(), "", "[[workspace_rules]]"];
+        for (const [key, value] of values) {
+          if (value) {
+            lines.push(`${key} = ${tomlString(value)}`);
+            persisted[key] = value;
+          }
+        }
+        writePrivateFileAtomically(paths.config, `${lines.join("\n").trimStart()}\n`, {
+          ...(options.processId === undefined ? {} : {processId: options.processId}),
+          ...(options.writeFaultInjector
+            ? {faultInjector: options.writeFaultInjector}
+            : {}),
+        });
+        return {ok: true, config: paths.config, rule: persisted};
+      },
+    );
   }
 
   return {
@@ -288,4 +302,3 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
     renderProjectConfig,
   };
 }
-

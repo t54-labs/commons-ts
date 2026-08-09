@@ -1,23 +1,21 @@
 import {createHash, randomUUID} from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
   fstatSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import {basename, dirname, join} from "node:path";
+import {dirname, join} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import {prettyJson, utcTimestamp} from "../core/index.js";
 import type {DateFactory} from "../core/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {inspectProcess} from "../process/process-identity.js";
-import {isPermissionError} from "./filesystem.js";
+import {writePrivateFileAtomically} from "./filesystem.js";
 import type {CommonsPaths} from "./paths.js";
 import {ensureBaseDirectories} from "./paths.js";
 
@@ -402,21 +400,9 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
 
   function saveConfiguration(configuration: EventCursorConfiguration): void {
     ensureBaseDirectories(options.paths);
-    const temporary = join(
-      dirname(options.paths.eventCursors),
-      `.${basename(options.paths.eventCursors)}.${processId}.tmp`,
-    );
-    try {
-      writeFileSync(temporary, `${prettyJson(configuration)}\n`, {encoding: "utf8", mode: 0o600});
-      try {
-        chmodSync(temporary, 0o600);
-      } catch (error: unknown) {
-        if (!isPermissionError(error)) throw error;
-      }
-      renameSync(temporary, options.paths.eventCursors);
-    } finally {
-      rmSync(temporary, {force: true});
-    }
+    writePrivateFileAtomically(options.paths.eventCursors, `${prettyJson(configuration)}\n`, {
+      processId,
+    });
   }
 
   function get(remote: string, project: string, subscriber: string): number {
