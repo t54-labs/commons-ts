@@ -299,6 +299,33 @@ describe("Relay leases", () => {
     expect(
       store.eventsAfter("renewal", 0).filter((event) => event.event_type === "lease.renewed"),
     ).toHaveLength(1);
+
+    clock = new Date("2026-08-05T23:30:00Z");
+    const preserved = store.renewLease(acquired.lease_id, {
+      project_id: "renewal",
+      holder_agent_id: "holder",
+      fencing_epoch: acquired.fencing_epoch,
+      ttl: "1m",
+    });
+    expect(preserved).toMatchObject({
+      ok: true,
+      lease_id: acquired.lease_id,
+      previous_expires_at: renewed.expires_at,
+      expires_at: renewed.expires_at,
+      ttl_seconds: 60,
+    });
+    expect(
+      store.eventsAfter("renewal", 0).filter((event) => event.event_type === "lease.renewed"),
+    ).toContainEqual(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          previous_expires_at: renewed.expires_at,
+          requested_expires_at: clock.getTime() / 1_000 + 60,
+          expires_at: renewed.expires_at,
+          expiry_preserved: true,
+        }),
+      }),
+    );
     store.close();
   });
 

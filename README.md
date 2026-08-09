@@ -95,9 +95,13 @@ The completed vertical slices currently include:
   comparisons, a 500-Agent Relay database, large Console queries, 24-way SSE
   and HTTP bursts, event-loop fairness, memory, SQLite size, and a digest-pinned
   non-root image built from the exact npm tarball.
+- a deterministic restart and fault soak covering graceful and crashed Relay
+  and subscriber restarts, broken SSE connections, multi-process SQLite
+  contention, backward and forward clock changes, and process suspend/resume,
+  with exact durable high-water marks and zero message loss.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
-scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.8-M10.10
+scenarios, native Codex hook trust, causal Cline terminal cleanup, M10.9-M10.10
 hardening, M11 distribution gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
@@ -130,6 +134,7 @@ opt-in Codex gate launches an authenticated model host.
 - [M10 lease linearizability stress](docs/testing/m10-lease-linearizability.md)
 - [M10 inbox and stream durability](docs/testing/m10-inbox-stream-durability.md)
 - [M10 performance budgets](docs/testing/m10-performance.md)
+- [M10 restart and fault soak](docs/testing/m10-soak.md)
 - [Relay container](docs/deployment/relay-container.md)
 
 ## Non-negotiable outcomes

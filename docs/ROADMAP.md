@@ -1391,6 +1391,16 @@ dependency is the frozen external oracle used by compatibility CI.
   preserving lease, message, receipt, and audit atomicity.
 - **M10.8:** Run soak tests with Relay restart, subscriber restart, database
   contention, network partitions, clock changes, and machine sleep/wake.
+  Complete. A deterministic 12-cycle local matrix runs the production Relay,
+  authenticated HTTP/SSE transport, durable subscription state, and four
+  independent SQLite writers. It injects graceful and crashed Relay and
+  subscriber restarts, two TCP partitions, a subscriber `SIGSTOP`/`SIGCONT`
+  interval, and backward/forward clock jumps. Exact cursor, snapshot, journal,
+  inbox, audit, fencing, integrity, RSS, duration, and database-size assertions
+  pass with zero message loss and zero duplicate events. The first run exposed
+  reconnect classification for interrupted SSE reads and a backward-clock lease
+  shortening defect; both now have direct regressions, and ADR 0030 makes active
+  renewal expiry monotonic.
 - **M10.9:** Perform an independent architecture review, security review, and
   operations review; resolve all release-blocking findings.
 - **M10.10:** Generate the final compatibility report with every accepted

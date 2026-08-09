@@ -385,7 +385,8 @@ export function createRelayLeaseOperations(
         };
       }
       const previousExpiresAt = lease.expires_at;
-      const expiresAt = clock.seconds + ttlSeconds;
+      const requestedExpiresAt = clock.seconds + ttlSeconds;
+      const expiresAt = Math.max(previousExpiresAt, requestedExpiresAt);
       touchAgent(projectId, holderAgentId, clock.timestamp);
       database
         .prepare("UPDATE leases SET expires_at = ? WHERE lease_id = ? AND state = 'active'")
@@ -397,7 +398,9 @@ export function createRelayLeaseOperations(
           resource_id: lease.resource_id,
           fencing_epoch: lease.fencing_epoch,
           previous_expires_at: previousExpiresAt,
+          requested_expires_at: requestedExpiresAt,
           expires_at: expiresAt,
+          expiry_preserved: expiresAt === previousExpiresAt && requestedExpiresAt < previousExpiresAt,
           ttl_seconds: ttlSeconds,
         },
         clock.timestamp,

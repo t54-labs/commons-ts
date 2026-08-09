@@ -442,7 +442,10 @@ perform the protected action. Message the holder, wait, change the plan, or ask
 the user.
 
 Renew a long-running lease in place before expiry. Never release and reacquire
-as a renewal strategy because that creates an ownership gap.
+as a renewal strategy because that creates an ownership gap. Renewal never
+shortens an active lease: if the requested TTL would expire earlier than the
+current lease, Commons preserves the later expiry. Use fenced release to end
+ownership intentionally.
 
 ```bash
 "$COMMONS_BIN" remote lease renew "$COMMONS_LEASE_ID" \

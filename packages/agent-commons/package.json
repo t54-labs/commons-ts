@@ -66,6 +66,7 @@
     "test:migration:faults": "npm run build && vitest run --no-file-parallelism test/migration-fault-injection.test.ts",
     "test:performance": "node -e \"if (!process.env.COMMONS_PYTHON_CLI) { console.error('COMMONS_PYTHON_CLI must point to the frozen agent-commons 0.4.0 executable'); process.exit(2) }\" && npm run build && node dist/testing/performance-benchmark-runner.js",
     "test:security": "npm run build && vitest run --no-file-parallelism test/malicious-message-security.test.ts test/runtime-installer-security.test.ts test/runtime-configuration-lifecycle.test.ts test/runtime-codex-hooks.test.ts test/runtime-claude-hooks.test.ts test/runtime-cline-hooks.test.ts test/output.test.ts test/doctor.test.ts test/redaction.test.ts test/cli-local-artifact.test.ts test/filesystem-board.test.ts test/install-skill.test.ts test/remote-client.test.ts test/console-session.test.ts test/relay-console-http.test.ts test/relay-observability.test.ts test/authenticated-host-support.test.ts",
+    "test:soak": "npm run build && node dist/testing/soak-runner.js",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {

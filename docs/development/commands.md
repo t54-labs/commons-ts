@@ -40,6 +40,7 @@ Run the smallest command that proves the affected boundary:
 | Fault every SQLite migration statement and prove rollback, backup, audit, and recovery | `npm run test:gate:m10:migrations` |
 | Exercise malicious inputs and the shared Codex/Claude Code/Cline installer ownership protocol | `npm run test:gate:m10:security` |
 | Benchmark CLI, Relay, Console, SSE, memory, SQLite, and the exact-tarball container against explicit budgets | `npm run test:gate:m10:performance` |
+| Soak Relay, subscriber, SSE replay, SQLite contention, clock changes, and process suspend/resume faults | `npm run test:gate:m10:soak` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 The [migration fault-injection matrix](../testing/m10-migration-fault-injection.md)
@@ -57,6 +58,10 @@ contract and verified bootstrap.
 The [M10 performance gate](../testing/m10-performance.md) additionally requires
 a running Docker daemon. It records results under `.cache/performance` and
 does not publish or deploy its temporary container image.
+
+The [M10 restart and fault soak](../testing/m10-soak.md) requires POSIX process
+signals. It writes only isolated temporary state and `.cache/soak`, and it does
+not contact a configured Relay.
 
 Authenticated model-host gates are intentionally separate because they need
 credentials and can create bounded external model usage. They are not hidden

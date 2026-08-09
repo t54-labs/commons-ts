@@ -538,7 +538,8 @@ export function createLocalResourceOperations(
         };
       }
       const previousExpiresAt = currentLease.expires_at;
-      const expiresAt = clock.seconds + ttlSeconds;
+      const requestedExpiresAt = clock.seconds + ttlSeconds;
+      const expiresAt = Math.max(previousExpiresAt, requestedExpiresAt);
       database.prepare("UPDATE leases SET expires_at = ? WHERE lease_id = ?").run(expiresAt, leaseId);
       audits.push(
         options.appendAudit(
@@ -548,7 +549,9 @@ export function createLocalResourceOperations(
             resource_id: currentLease.resource_id,
             fencing_epoch: currentLease.fencing_epoch,
             previous_expires_at: previousExpiresAt,
+            requested_expires_at: requestedExpiresAt,
             expires_at: expiresAt,
+            expiry_preserved: expiresAt === previousExpiresAt && requestedExpiresAt < previousExpiresAt,
             ttl_seconds: ttlSeconds,
           },
           clock.timestamp,

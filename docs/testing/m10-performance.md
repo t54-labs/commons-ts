@@ -107,6 +107,6 @@ databases, and temporary image tags. It removes child Relays, files, and images
 on success or failure. It does not contact a configured team Relay, publish an
 npm package or container, deploy production, or mutate user state.
 
-This gate measures bounded load and artifact size. Long elapsed-time restart,
-database contention, network partition, clock-change, and machine sleep/wake
-behavior belong to M10.8 soak testing.
+This gate measures bounded load and artifact size. Restart, database
+contention, network partition, clock-change, and process sleep/wake behavior
+belong to the [M10.8 restart and fault soak](m10-soak.md).

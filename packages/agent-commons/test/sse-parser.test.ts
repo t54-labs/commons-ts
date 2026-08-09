@@ -112,6 +112,35 @@ describe("SSE parser", () => {
     }).rejects.toMatchObject({code: "relay_event_invalid"});
   });
 
+  it("classifies a transport read failure as reconnectable", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new TypeError("terminated");
+      },
+    });
+
+    await expect(async () => {
+      for await (const _event of parseRelayEventStream(stream)) {
+        // A failed transport cannot expose a partial event.
+      }
+    }).rejects.toMatchObject({code: "relay_connection_failed"});
+  });
+
+  it("keeps malformed UTF-8 non-retryable", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.from([0xc3, 0x28]));
+        controller.close();
+      },
+    });
+
+    await expect(async () => {
+      for await (const _event of parseRelayEventStream(stream)) {
+        // Invalid wire bytes cannot become a reconnect loop.
+      }
+    }).rejects.toMatchObject({code: "relay_event_invalid"});
+  });
+
   it("cancels a blocked stream when its signal is aborted", async () => {
     let cancelled = false;
     const stream = new ReadableStream<Uint8Array>({

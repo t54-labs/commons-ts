@@ -203,6 +203,29 @@ describe("local resource and lease storage", () => {
       expect.objectContaining({event_type: "lease.renewed", actor_agent_id: "agent_a"}),
     ]);
 
+    nowSeconds -= 3_600;
+    const preserved = store.renewLease(granted.lease.lease_id, {
+      ttl: "1m",
+      holderAgentId: "agent_a",
+      fencingEpoch: granted.lease.fencing_epoch,
+    });
+    expect(preserved.ok).toBe(true);
+    if (!preserved.ok) throw preserved.error;
+    expect(preserved.lease.expires_at).toBe(renewed.lease.expires_at);
+    expect(preserved.audits).toEqual([
+      expect.objectContaining({
+        event_type: "lease.renewed",
+        actor_agent_id: "agent_a",
+        payload: expect.objectContaining({
+          previous_expires_at: renewed.lease.expires_at,
+          requested_expires_at: nowSeconds + 60,
+          expires_at: renewed.lease.expires_at,
+          expiry_preserved: true,
+        }),
+      }),
+    ]);
+    nowSeconds += 3_600;
+
     expect(() =>
       store.releaseLease(granted.lease.lease_id, {
         holderAgentId: "agent_b",

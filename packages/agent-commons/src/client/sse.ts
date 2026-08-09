@@ -61,8 +61,20 @@ export async function* parseRelayEventStream(
   let eventBytes = 0;
   try {
     while (!options.signal?.aborted) {
-      const {done, value} = await reader.read();
-      if (done) break;
+      let done: boolean;
+      let value: Uint8Array | undefined;
+      try {
+        const readResult = await reader.read();
+        done = readResult.done;
+        value = readResult.value;
+      } catch (error: unknown) {
+        if (options.signal?.aborted) return;
+        throw new RemoteClientError("Relay event stream was interrupted", {
+          code: "relay_connection_failed",
+          cause: error,
+        });
+      }
+      if (done || value === undefined) break;
       buffer += decoder.decode(value, {stream: true});
       while (true) {
         const newline = buffer.indexOf("\n");
