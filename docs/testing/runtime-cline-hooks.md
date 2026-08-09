@@ -158,17 +158,14 @@ canonical real path, including macOS `/var` and `/private/var` aliases. External
 paths remain external and the shared mapper denies them.
 
 Hook mutation rejects symlinked directory components, non-files, oversized
-files, exact-name collisions, and concurrent Commons writers. It uses a
-private exclusive lock held through its original file descriptor, records a
-process owner, process-start identity, and unique lock identity, detects reused
-PIDs for current and legacy metadata when the host exposes process start time,
-recovers locks left by exited current- or pre-upgrade installers, verifies
-content digests, uses same-directory atomic rename and mode `0600` for every
-managed file, and performs marker-only removal.
-The current installer does not claim an atomic CAS against non-Commons writers
-between digest verification and replacement or deletion; cross-runtime
-manifest ownership, simultaneous stale-lock reclaim ABA, parent ownership, and
-hostile filesystem fault injection remain explicit M10.6 gates.
+files, hard links, writable-by-others files, exact-name collisions, and
+concurrent Commons writers. It uses the shared owned-file transaction from
+[ADR 0028](../adr/0028-cross-runtime-owned-file-transactions.md): a private
+process-identified lock, verified lock quarantine, descriptor/path snapshots,
+private manifests, exclusive hard-link publication, verified removal, and
+deterministic recovery. Every managed module uses mode `0600`. Ownership
+requires the generated wrapper structure, Cline target, marker, and matching
+event; marker-only files remain user-owned and are never removed.
 
 ## Verification performed
 
@@ -178,7 +175,8 @@ The M8.7 boundary includes:
   isolation, stable tool-call replay, path canonicalization, privacy reduction,
   bounded context, and native cancellation;
 - user/project installation, `CLINE_DIR`, exact-name collision, unrelated
-  extension coexistence, idempotent refresh, marker-only uninstall, symlink,
+  extension coexistence, idempotent refresh, structural-owner uninstall,
+  marker-forgery preservation, symlink,
   lock, wrapper-child failure, and invalid-child-output tests;
 - production CLI tests with real local SQLite for first-tool-before-start,
   first-tool-before-resume, stable Agent identity, fenced reacquisition,
@@ -186,7 +184,7 @@ The M8.7 boundary includes:
   terminal adapter cleanup without automatic terminal file installation;
 - the exact npm tarball installed into paths containing spaces and an
   ampersand, followed by execution of the generated `PreToolUse.mjs`, protected
-  lease acquisition, relabelled-event denial, Doctor, and marker-only
+  lease acquisition, relabelled-event denial, Doctor, and structural-owner
   uninstall; and
 - one manual Cline `3.0.51` user-scope observation with isolated Cline and
   Commons state and an explicit hooks directory. The host emitted repeated

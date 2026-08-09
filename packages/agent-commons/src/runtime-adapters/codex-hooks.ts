@@ -3,6 +3,7 @@ import {join, resolve} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, posixShellJoin} from "../core/index.js";
 import type {CodexHookEventName} from "./codex-adapter.js";
+import type {RuntimeInstallerFaultInjector} from "./runtime-owned-file.js";
 import {
   readRuntimeJsonConfig,
   type RuntimeJsonConfigPolicy,
@@ -34,6 +35,7 @@ export interface CodexRuntimeHookLocation extends CodexRuntimeHookCommands {
   home: string;
   project: string;
   scope: CodexRuntimeHookScope;
+  fault_injector?: RuntimeInstallerFaultInjector;
 }
 
 export interface CodexRuntimeHookInspection {
@@ -114,10 +116,16 @@ function hookPath(input: Pick<CodexRuntimeHookLocation, "home" | "project" | "sc
   return join(resolve(root), ".codex", "hooks.json");
 }
 
+function isCommonsCodexInvocation(command: string): boolean {
+  return /(?:^|\s)--json\s+runtime\s+hook\s+--target\s+codex\s+--managed-by\s+commons-runtime-codex-v1(?:\s|$)/u
+    .test(command);
+}
+
 function ownedHandler(value: unknown): boolean {
   const handler = object(value);
-  return typeof handler?.["command"] === "string"
-    && handler["command"].includes(`--managed-by ${CODEX_RUNTIME_HOOK_MARKER}`);
+  return handler?.["type"] === "command"
+    && typeof handler["command"] === "string"
+    && isCommonsCodexInvocation(handler["command"]);
 }
 
 function removeOwnedGroups(value: unknown, event: string): unknown[] {
@@ -217,6 +225,7 @@ export function inspectCodexRuntimeHooks(
   input: CodexRuntimeHookLocation,
 ): CodexRuntimeHookInspection {
   const path = hookPath(input);
+  const root = resolve(input.scope === "user" ? input.home : input.project);
   if (!existsSync(path)) {
     return {
       target: "codex",
@@ -228,7 +237,7 @@ export function inspectCodexRuntimeHooks(
       missing_events: [...CODEX_RUNTIME_HOOK_EVENTS],
     };
   }
-  const current = readRuntimeJsonConfig(path, configPolicy).value;
+  const current = readRuntimeJsonConfig(path, configPolicy, root).value;
   const hooks = object(current["hooks"]) ?? {};
   const missing = CODEX_RUNTIME_HOOK_EVENTS.filter(
     (event) => ownedHandlers(hooks, event).length === 0,
@@ -256,14 +265,21 @@ export function installCodexRuntimeHooks(
   return withRuntimeJsonMutation(root, path, configPolicy, () => {
     const current = readRuntimeJsonConfig(path, configPolicy);
     const merged = mergeCodexRuntimeHooks(current.value, input);
-    writeRuntimeJsonConfig(root, path, merged, current.digest, configPolicy);
+    writeRuntimeJsonConfig(
+      root,
+      path,
+      merged,
+      current,
+      configPolicy,
+      input.fault_injector,
+    );
     return {
       ok: true,
       requires_trust: true,
       events: [...CODEX_RUNTIME_HOOK_EVENTS],
       ...inspectCodexRuntimeHooks(input),
     };
-  });
+  }, input.fault_injector);
 }
 
 export function uninstallCodexRuntimeHooks(
@@ -297,12 +313,19 @@ export function uninstallCodexRuntimeHooks(
       if (retained.length > 0 || owned === 0) hooks[event] = retained;
     }
     if (removed > 0) {
-      writeRuntimeJsonConfig(root, path, {...current.value, hooks}, current.digest, configPolicy);
+      writeRuntimeJsonConfig(
+        root,
+        path,
+        {...current.value, hooks},
+        current,
+        configPolicy,
+        input.fault_injector,
+      );
     }
     return {
       ok: true,
       removed_handler_count: removed,
       ...inspectCodexRuntimeHooks(input),
     };
-  });
+  }, input.fault_injector);
 }

@@ -4,16 +4,20 @@ import {
   constants,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   openSync,
   readFileSync,
+  renameSync,
   type Stats,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import {basename, dirname, join} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {inspectProcess} from "../process/process-identity.js";
+import type {RuntimeInstallerFaultInjector} from "./runtime-owned-file.js";
 
 interface RuntimeFileLockMetadata {
   pid: number;
@@ -36,6 +40,8 @@ export interface RuntimeFileLockPolicy {
   busy_remediation: string;
   mutex_database?: string;
   inspect_process?: (pid: number) => RuntimeProcessIdentity;
+  unsafe_code?: string;
+  fault_injector?: RuntimeInstallerFaultInjector;
 }
 
 const maximumLockBytes = 16 * 1024;
@@ -49,6 +55,37 @@ function nodeErrorCode(error: unknown): string | null {
 
 function sameIdentity(left: Stats, right: Stats): boolean {
   return left.dev === right.dev && left.ino === right.ino;
+}
+
+function unsafeLock(path: string, policy: RuntimeFileLockPolicy, reason: string): never {
+  throw new CommonsError(`refusing to use unsafe ${policy.label} lock: ${path}`, {
+    code: policy.unsafe_code ?? `${policy.busy_code}_unsafe`,
+    details: {...policy.busy_details, path, reason},
+    remediation:
+      "Restore a private, single-link lock and a user-owned non-writable parent directory, then retry.",
+  });
+}
+
+function assertPrivateOwnedFile(path: string, entry: Stats, policy: RuntimeFileLockPolicy): void {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (!entry.isFile() || entry.nlink !== 1) unsafeLock(path, policy, "lock is not a single-link file");
+  if (uid !== null && entry.uid !== uid) unsafeLock(path, policy, "lock is owned by another user");
+  if (uid !== null && (entry.mode & 0o077) !== 0) {
+    unsafeLock(path, policy, "lock permissions are not private");
+  }
+}
+
+function assertSafeParent(path: string, policy: RuntimeFileLockPolicy): void {
+  const parent = dirname(path);
+  const entry = pathMetadata(parent);
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  if (entry === null || entry.isSymbolicLink() || !entry.isDirectory()) {
+    unsafeLock(parent, policy, "lock parent is not a real directory");
+  }
+  if (uid !== null && entry.uid !== uid) unsafeLock(parent, policy, "lock parent is owned by another user");
+  if (uid !== null && (entry.mode & 0o022) !== 0) {
+    unsafeLock(parent, policy, "lock parent is group- or world-writable");
+  }
 }
 
 function pathMetadata(path: string): Stats | null {
@@ -110,6 +147,7 @@ function pathStillMatches(
   path: string,
   opened: Stats,
   expectedContent: string,
+  policy: RuntimeFileLockPolicy,
 ): boolean {
   let descriptor: number | null = null;
   try {
@@ -119,10 +157,65 @@ function pathStillMatches(
       return false;
     }
     const current = fstatSync(descriptor);
+    assertPrivateOwnedFile(path, current, policy);
     return current.isFile()
       && current.size <= maximumLockBytes
       && sameIdentity(opened, current)
       && readFileSync(descriptor, "utf8") === expectedContent;
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+  }
+}
+
+function restoreQuarantinedLock(quarantine: string, path: string): void {
+  if (pathMetadata(path) !== null) return;
+  try {
+    linkSync(quarantine, path);
+  } catch {
+    // The caller leaves the unexpected object quarantined rather than deleting it.
+  }
+}
+
+function removeExactLock(
+  path: string,
+  opened: Stats,
+  expectedContent: string,
+  operation: "lock-reclaim" | "lock-release",
+  policy: RuntimeFileLockPolicy,
+): boolean {
+  if (!pathStillMatches(path, opened, expectedContent, policy)) return false;
+  policy.fault_injector?.({
+    operation,
+    point: operation === "lock-reclaim" ? "before-lock-reclaim" : "before-lock-release",
+    path,
+  });
+  const quarantine = join(dirname(path), `.${basename(path)}.${randomUUID()}.quarantine`);
+  try {
+    renameSync(path, quarantine);
+  } catch (error: unknown) {
+    return nodeErrorCode(error) === "ENOENT";
+  }
+  let descriptor: number | null = null;
+  try {
+    try {
+      descriptor = openSync(quarantine, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch {
+      restoreQuarantinedLock(quarantine, path);
+      return false;
+    }
+    const moved = fstatSync(descriptor);
+    if (
+      !moved.isFile()
+      || moved.size > maximumLockBytes
+      || !sameIdentity(opened, moved)
+      || readFileSync(descriptor, "utf8") !== expectedContent
+    ) {
+      restoreQuarantinedLock(quarantine, path);
+      return false;
+    }
+    assertPrivateOwnedFile(quarantine, moved, policy);
+    unlinkSync(quarantine);
+    return true;
   } finally {
     if (descriptor !== null) closeSync(descriptor);
   }
@@ -147,6 +240,7 @@ function ownerIsStale(
 function reclaimStaleLock(
   path: string,
   inspectProcess: (pid: number) => RuntimeProcessIdentity,
+  policy: RuntimeFileLockPolicy,
 ): boolean {
   let descriptor: number | null = null;
   try {
@@ -156,7 +250,8 @@ function reclaimStaleLock(
       return nodeErrorCode(error) === "ENOENT";
     }
     const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > maximumLockBytes) return false;
+    if (opened.size > maximumLockBytes) return false;
+    assertPrivateOwnedFile(path, opened, policy);
     const content = readFileSync(descriptor, "utf8");
     const metadata = parseMetadata(content);
     if (metadata !== null) {
@@ -164,11 +259,7 @@ function reclaimStaleLock(
     } else if (Date.now() - opened.mtimeMs < malformedLockGraceMilliseconds) {
       return false;
     }
-    const current = pathMetadata(path);
-    if (current === null) return true;
-    if (!pathStillMatches(path, opened, content)) return false;
-    unlinkSync(path);
-    return true;
+    return removeExactLock(path, opened, content, "lock-reclaim", policy);
   } finally {
     if (descriptor !== null) closeSync(descriptor);
   }
@@ -190,6 +281,7 @@ export function withRuntimeFileLock<T>(
   policy: RuntimeFileLockPolicy,
   action: () => T,
 ): T {
+  assertSafeParent(path, policy);
   const inspectProcess = policy.inspect_process ?? defaultProcessIdentity;
   const ownerIdentity = inspectProcess(process.pid);
   const descriptor = withFileLockAcquisitionMutex(
@@ -211,7 +303,7 @@ export function withRuntimeFileLock<T>(
           if (nodeErrorCode(error) !== "EEXIST") throw error;
           if (
             attempt === 0
-            && reclaimStaleLock(path, inspectProcess)
+            && reclaimStaleLock(path, inspectProcess, policy)
           ) {
             continue;
           }
@@ -230,19 +322,23 @@ export function withRuntimeFileLock<T>(
     created_at: new Date().toISOString(),
   };
   try {
-    writeFileSync(descriptor, `${JSON.stringify(metadata)}\n`, "utf8");
+    const content = `${JSON.stringify(metadata)}\n`;
+    writeFileSync(descriptor, content, "utf8");
     fsyncSync(descriptor);
+    const owned = fstatSync(descriptor);
+    assertPrivateOwnedFile(path, owned, policy);
+    if (!pathStillMatches(path, owned, content, policy)) throw busyError(policy);
     return action();
   } finally {
     try {
       const owned = fstatSync(descriptor);
-      const current = pathMetadata(path);
-      if (
-        current?.isFile()
-        && pathStillMatches(path, owned, `${JSON.stringify(metadata)}\n`)
-      ) {
-        unlinkSync(path);
-      }
+      removeExactLock(
+        path,
+        owned,
+        `${JSON.stringify(metadata)}\n`,
+        "lock-release",
+        policy,
+      );
     } finally {
       closeSync(descriptor);
     }

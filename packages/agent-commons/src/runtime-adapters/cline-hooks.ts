@@ -1,26 +1,19 @@
-import {createHash, randomUUID} from "node:crypto";
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fchmodSync,
-  fstatSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  type Stats,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import {basename, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
+import {existsSync} from "node:fs";
+import {join, resolve} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import type {ClineHookEventName} from "./cline-adapter.js";
 import {withRuntimeFileLock} from "./runtime-file-lock.js";
+import {
+  ensureRuntimeOwnedDirectory,
+  inspectRuntimeOwnedDirectory,
+  readRuntimeOwnedTextFile,
+  recoverRuntimeFileTransaction,
+  removeRuntimeOwnedTextFile,
+  replaceRuntimeOwnedTextFile,
+  type RuntimeInstallerFaultInjector,
+  type RuntimeOwnedFilePolicy,
+  type RuntimeOwnedTextFile,
+} from "./runtime-owned-file.js";
 
 export const CLINE_RUNTIME_HOOK_MARKER = "commons-runtime-cline-v1";
 
@@ -62,6 +55,7 @@ export interface ClineRuntimeHookLocation extends ClineRuntimeHookCommand {
   cline: string;
   project: string;
   scope: ClineRuntimeHookScope;
+  fault_injector?: RuntimeInstallerFaultInjector;
 }
 
 export interface ClineRuntimeHookInspection {
@@ -99,6 +93,17 @@ export interface ClineRuntimeHookUninstallResult extends ClineRuntimeHookInspect
 
 const markerLine = `// Managed by agent-commons: ${CLINE_RUNTIME_HOOK_MARKER}`;
 const maximumFileBytes = 1_048_576;
+const clineFilePolicy: RuntimeOwnedFilePolicy = {
+  label: "Cline hook file",
+  unsafe_code: "unsafe_cline_hook_destination",
+  unreadable_code: "cline_hook_destination_unreadable",
+  concurrent_code: "cline_hooks_concurrent_change",
+  recovery_code: "cline_hooks_recovery_failed",
+  unsupported_code: "cline_hooks_unsupported_filesystem",
+  maximum_bytes: maximumFileBytes,
+  unsafe_message: (path) => `refusing to use unsafe Cline hook destination: ${path}`,
+  unreadable_message: (path) => `unable to inspect Cline hook path: ${path}`,
+};
 
 export function createClineRuntimeHookCommand(
   node: string,
@@ -107,65 +112,6 @@ export function createClineRuntimeHookCommand(
   const command = {node, entrypoint};
   validateCommand(command);
   return command;
-}
-
-function nodeErrorCode(error: unknown): string | null {
-  return error !== null && typeof error === "object" && "code" in error
-    ? String(error.code)
-    : null;
-}
-
-function metadata(path: string): Stats | null {
-  try {
-    return lstatSync(path);
-  } catch (error: unknown) {
-    if (nodeErrorCode(error) === "ENOENT") return null;
-    throw new CommonsError(`unable to inspect Cline hook path: ${path}`, {
-      code: "cline_hook_destination_unreadable",
-      details: {path},
-      cause: error,
-    });
-  }
-}
-
-function unsafe(path: string): never {
-  throw new CommonsError(`refusing to use unsafe Cline hook destination: ${path}`, {
-    code: "unsafe_cline_hook_destination",
-    details: {path},
-    remediation: "Replace destination symlinks and non-directory components, then retry.",
-  });
-}
-
-function descendantSegments(root: string, path: string): string[] {
-  const descendant = relative(resolve(root), resolve(path));
-  if (descendant === ".." || descendant.startsWith(`..${sep}`) || isAbsolute(descendant)) {
-    unsafe(path);
-  }
-  return descendant.split(sep).filter(Boolean);
-}
-
-function assertRoot(root: string): void {
-  const entry = metadata(root);
-  if (entry === null || entry.isDirectory()) return;
-  if (entry.isSymbolicLink()) {
-    try {
-      if (statSync(root).isDirectory()) return;
-    } catch {
-      unsafe(root);
-    }
-  }
-  unsafe(root);
-}
-
-function assertDirectoryTree(root: string, path: string): void {
-  assertRoot(root);
-  let current = resolve(root);
-  for (const segment of descendantSegments(root, path)) {
-    current = join(current, segment);
-    const entry = metadata(current);
-    if (entry === null) return;
-    if (entry.isSymbolicLink() || !entry.isDirectory()) unsafe(current);
-  }
 }
 
 function hooksRoot(input: ClineRuntimeHookLocation): string {
@@ -180,42 +126,30 @@ export function clineRuntimeHooksPath(
     : join(resolve(input.project), ".cline", "hooks");
 }
 
-function checksum(content: string | null): string {
-  return content === null ? "absent" : createHash("sha256").update(content).digest("hex");
+function readHook(path: string): RuntimeOwnedTextFile {
+  return readRuntimeOwnedTextFile(path, clineFilePolicy);
 }
 
-function readHook(path: string): string | null {
-  const entry = metadata(path);
-  if (entry === null) return null;
-  if (!entry.isFile() || entry.size > maximumFileBytes) unsafe(path);
-  let descriptor: number;
+function owned(content: string | null, event?: ClineHookEventName): boolean {
+  if (content === null || !content.startsWith(`${markerLine}\n`)) return false;
+  const declaredEvent = /^const event = ("(?:[^"\\]|\\.)*");$/mu.exec(content)?.[1];
+  if (declaredEvent === undefined) return false;
+  let parsedEvent: unknown;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  } catch (error: unknown) {
-    throw new CommonsError(`unable to read Cline hook file: ${path}`, {
-      code: "cline_hook_destination_unreadable",
-      details: {path},
-      cause: error,
-    });
+    parsedEvent = JSON.parse(declaredEvent) as unknown;
+  } catch {
+    return false;
   }
-  try {
-    const opened = fstatSync(descriptor);
-    if (!opened.isFile() || opened.size > maximumFileBytes) unsafe(path);
-    return readFileSync(descriptor, "utf8");
-  } catch (error: unknown) {
-    if (error instanceof CommonsError) throw error;
-    throw new CommonsError(`unable to read Cline hook file: ${path}`, {
-      code: "cline_hook_destination_unreadable",
-      details: {path},
-      cause: error,
-    });
-  } finally {
-    closeSync(descriptor);
-  }
-}
-
-function owned(content: string | null): boolean {
-  return content?.startsWith(`${markerLine}\n`) ?? false;
+  if (event !== undefined && parsedEvent !== event) return false;
+  return typeof parsedEvent === "string"
+    && content.includes('import {spawnSync} from "node:child_process";')
+    && content.includes('import {readSync} from "node:fs";')
+    && content.includes('const node = ')
+    && content.includes('const entrypoint = ')
+    && content.includes('    "--json",\n    "runtime",\n    "hook",\n    "--target",\n    "cline",')
+    && content.includes(`    ${JSON.stringify(CLINE_RUNTIME_HOOK_MARKER)},`)
+    && content.includes('    "--expected-event",\n    event,')
+    && content.includes('process.stdout.write(`');
 }
 
 function validateCommand(input: ClineRuntimeHookCommand): void {
@@ -330,9 +264,7 @@ function omittedScripts(input: ClineRuntimeHookLocation): Array<{
 function withMutation<T>(input: ClineRuntimeHookLocation, action: () => T): T {
   const root = hooksRoot(input);
   const directory = clineRuntimeHooksPath(input);
-  assertDirectoryTree(root, directory);
-  mkdirSync(directory, {mode: 0o755, recursive: true});
-  assertDirectoryTree(root, directory);
+  ensureRuntimeOwnedDirectory(root, directory, clineFilePolicy);
   const lockPath = join(directory, ".commons-runtime-cline.lock");
   return withRuntimeFileLock(lockPath, {
     label: "Cline hooks",
@@ -341,79 +273,82 @@ function withMutation<T>(input: ClineRuntimeHookLocation, action: () => T): T {
     busy_details: {path: directory},
     busy_remediation: "Wait for the other hook update to finish, then retry.",
     mutex_database: join(directory, ".commons-file-lock-mutex.db"),
-  }, action);
-}
-
-function writeHook(root: string, path: string, content: string, expectedDigest: string): void {
-  const parent = dirname(path);
-  assertDirectoryTree(root, parent);
-  const current = metadata(path);
-  if (current !== null && !current.isFile()) unsafe(path);
-  const temporary = join(parent, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
-  let descriptor: number | null = null;
-  try {
-    descriptor = openSync(
-      temporary,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-      0o600,
-    );
-    writeFileSync(descriptor, content, "utf8");
-    fchmodSync(descriptor, 0o600);
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = null;
-    assertDirectoryTree(root, parent);
-    if (checksum(readHook(path)) !== expectedDigest) {
-      throw new CommonsError("Cline hook changed while Commons was preparing an update", {
-        code: "cline_hooks_concurrent_change",
-        details: {path},
-        remediation: "Review the concurrent change and retry the Commons hook command.",
-      });
-    }
-    renameSync(temporary, path);
-  } finally {
-    if (descriptor !== null) closeSync(descriptor);
-    rmSync(temporary, {force: true});
-  }
-}
-
-function removeOwnedHook(path: string, content: string): void {
-  if (checksum(readHook(path)) !== checksum(content)) {
-    throw new CommonsError("Cline hook changed while Commons was preparing removal", {
-      code: "cline_hooks_concurrent_change",
-      details: {path},
-      remediation: "Review the concurrent change and retry the Commons hook command.",
+    ...(input.fault_injector === undefined ? {} : {fault_injector: input.fault_injector}),
+  }, () => {
+    recoverRuntimeFileTransaction(root, directory, clineFilePolicy);
+    input.fault_injector?.({
+      operation: "replace",
+      point: "after-lock-acquired",
+      path: directory,
     });
-  }
-  unlinkSync(path);
+    return action();
+  });
+}
+
+function writeHook(
+  root: string,
+  path: string,
+  content: string,
+  previous: RuntimeOwnedTextFile,
+  faultInjector?: RuntimeInstallerFaultInjector,
+): void {
+  replaceRuntimeOwnedTextFile({
+    root,
+    path,
+    content,
+    mode: 0o600,
+    expected: previous.snapshot,
+    policy: clineFilePolicy,
+    ...(faultInjector === undefined ? {} : {faultInjector}),
+  });
+}
+
+function removeOwnedHook(
+  root: string,
+  path: string,
+  previous: RuntimeOwnedTextFile,
+  faultInjector?: RuntimeInstallerFaultInjector,
+): void {
+  removeRuntimeOwnedTextFile({
+    root,
+    path,
+    expected: previous.snapshot,
+    policy: clineFilePolicy,
+    ...(faultInjector === undefined ? {} : {faultInjector}),
+  });
 }
 
 export function inspectClineRuntimeHooks(
   input: ClineRuntimeHookLocation,
 ): ClineRuntimeHookInspection {
   const path = clineRuntimeHooksPath(input);
-  assertDirectoryTree(hooksRoot(input), path);
+  const directory = inspectRuntimeOwnedDirectory(hooksRoot(input), path, clineFilePolicy);
   const missing: ClineRuntimeHookEvent[] = [];
   const conflicts: string[] = [];
-  const legacyOwnedPaths = omittedScripts(input)
-    .filter((script) => owned(readHook(script.path)))
+  const legacyOwnedPaths = directory === null ? [] : omittedScripts(input)
+    .filter((script) => owned(readHook(script.path).content, script.event))
     .map((script) => script.path);
   let count = 0;
   let current = 0;
   for (const script of expectedScripts(input)) {
-    const entry = metadata(script.path);
-    const content = readHook(script.path);
-    if (content === null) {
+    const file = directory === null
+      ? {content: null, snapshot: {state: "absent", digest: "absent"} as const}
+      : readHook(script.path);
+    if (file.content === null) {
       missing.push(script.event);
       continue;
     }
-    if (!owned(content)) {
+    if (!owned(file.content, script.event)) {
       conflicts.push(script.path);
       missing.push(script.event);
       continue;
     }
     count += 1;
-    if (content === script.content && entry !== null && (entry.mode & 0o777) === 0o600) {
+    if (
+      file.content === script.content
+      && file.snapshot.state === "present"
+      && file.snapshot.mode === 0o600
+    ) {
       current += 1;
     }
     else missing.push(script.event);
@@ -452,7 +387,10 @@ export function installClineRuntimeHooks(
   return withMutation(input, () => {
     const scripts = expectedScripts(input);
     const snapshots = scripts.map((script) => ({...script, previous: readHook(script.path)}));
-    const conflict = snapshots.find((script) => script.previous !== null && !owned(script.previous));
+    const conflict = snapshots.find(
+      (script) => script.previous.content !== null
+        && !owned(script.previous.content, script.event),
+    );
     if (conflict) {
       throw new CommonsError(`Cline hook file is already owned by another integration: ${conflict.path}`, {
         code: "cline_hook_collision",
@@ -463,18 +401,21 @@ export function installClineRuntimeHooks(
     }
     const installedPaths: string[] = [];
     for (const script of snapshots) {
-      const mode = metadata(script.path)?.mode;
-      if (script.previous === script.content && mode !== undefined && (mode & 0o777) === 0o600) {
+      if (
+        script.previous.content === script.content
+        && script.previous.snapshot.state === "present"
+        && script.previous.snapshot.mode === 0o600
+      ) {
         continue;
       }
-      writeHook(root, script.path, script.content, checksum(script.previous));
+      writeHook(root, script.path, script.content, script.previous, input.fault_injector);
       installedPaths.push(script.path);
     }
     const removedLegacyPaths: string[] = [];
     for (const script of omittedScripts(input)) {
-      const content = readHook(script.path);
-      if (content === null || !owned(content)) continue;
-      removeOwnedHook(script.path, content);
+      const previous = readHook(script.path);
+      if (previous.content === null || !owned(previous.content, script.event)) continue;
+      removeOwnedHook(root, script.path, previous, input.fault_injector);
       removedLegacyPaths.push(script.path);
     }
     return {
@@ -501,11 +442,12 @@ export function uninstallClineRuntimeHooks(
     };
   }
   return withMutation(input, () => {
+    const root = hooksRoot(input);
     const removedPaths: string[] = [];
     for (const script of [...expectedScripts(input), ...omittedScripts(input)]) {
-      const content = readHook(script.path);
-      if (content === null || !owned(content)) continue;
-      removeOwnedHook(script.path, content);
+      const previous = readHook(script.path);
+      if (previous.content === null || !owned(previous.content, script.event)) continue;
+      removeOwnedHook(root, script.path, previous, input.fault_injector);
       removedPaths.push(script.path);
     }
     return {

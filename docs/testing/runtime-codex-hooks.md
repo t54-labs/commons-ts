@@ -31,26 +31,24 @@ that duplicate configuration.
 cannot prove that Codex trusted it, left it enabled, or executed it; the report
 uses `configured_unverified` and directs the user to review `/hooks` in Codex.
 
-The installer merges `hooks.json` structurally, removes only handlers carrying
-the `commons-runtime-codex-v1` marker, preserves unrelated hooks and unknown
+The installer merges `hooks.json` structurally, removes only handlers with the
+complete Commons runtime invocation and `commons-runtime-codex-v1` marker,
+preserves marker-only or unrelated hooks and unknown
 top-level fields, rejects unsafe symlink destinations, and replaces the file
 atomically. Re-running the installer upgrades the owned handlers in place.
 Before removing the npm package, run `commons runtime uninstall --target codex
 --scope user`; it removes only marker-owned handlers and preserves unrelated
 configuration.
 
-Commons writers are serialized by an exclusive marker lock and reject a
-destination digest change immediately before the atomic rename. The lock keeps
-its descriptor open, records its process owner, process-start identity, and
-unique lock identity, preserves live pre-upgrade locks, detects a reused PID
-from the legacy timestamp when the host exposes process start time, reclaims
-locks whose owner has exited, and removes only the same filesystem object it
-acquired. A
-non-cooperating local editor can still race the final check-to-rename syscall
-window because POSIX does not expose a portable content-conditional rename.
-Run installation while hook configuration is otherwise quiescent and inspect
-the resulting diff. M10 owns simultaneous stale-lock reclaimer races and the
-wider hostile concurrent-editor and local-filesystem fault matrix.
+Commons writers use the shared owned-file transaction from
+[ADR 0028](../adr/0028-cross-runtime-owned-file-transactions.md). The lock keeps
+its descriptor open, binds process-start and unique lock identity, and
+quarantines and verifies stale or released locks before deletion. The file
+transaction records a private manifest, validates the complete destination
+snapshot, quarantines an existing file, and publishes only through an
+exclusive hard link at an absent path. Interrupted states recover before the
+next mutation; a concurrent replacement or ambiguous state is preserved and
+reported instead of being overwritten.
 
 ## Native event mapping
 

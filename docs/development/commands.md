@@ -38,6 +38,7 @@ Run the smallest command that proves the affected boundary:
 | Stress Relay lease linearizability across real Node.js processes | `npm run test:gate:m10:leases` |
 | Prove 500+ message pagination, archive, SSE replay, and cursor recovery | `npm run test:gate:m10:durability` |
 | Fault every SQLite migration statement and prove rollback, backup, audit, and recovery | `npm run test:gate:m10:migrations` |
+| Exercise malicious inputs and the shared Codex/Claude Code/Cline installer ownership protocol | `npm run test:gate:m10:security` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 The [migration fault-injection matrix](../testing/m10-migration-fault-injection.md)

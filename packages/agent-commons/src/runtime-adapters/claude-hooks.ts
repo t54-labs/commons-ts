@@ -3,6 +3,7 @@ import {dirname, join, resolve} from "node:path";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import type {ClaudeHookEventName} from "./claude-adapter.js";
+import type {RuntimeInstallerFaultInjector} from "./runtime-owned-file.js";
 import {
   readRuntimeJsonConfig,
   type RuntimeJsonConfigPolicy,
@@ -38,6 +39,7 @@ export interface ClaudeRuntimeHookLocation extends ClaudeRuntimeHookCommand {
   config: string;
   project: string;
   scope: ClaudeRuntimeHookScope;
+  fault_injector?: RuntimeInstallerFaultInjector;
 }
 
 export interface ClaudeRuntimeHookInspection {
@@ -126,16 +128,46 @@ function settingsPath(
     : join(resolve(input.project), ".claude", "settings.local.json");
 }
 
+const claudeInvocationArguments = [
+  "--json",
+  "runtime",
+  "hook",
+  "--target",
+  "claude-code",
+  "--managed-by",
+  CLAUDE_RUNTIME_HOOK_MARKER,
+] as const;
+
+function containsOwnedArgumentShape(values: readonly unknown[]): boolean {
+  if (
+    typeof values[0] !== "string"
+    || values[0].length === 0
+    || !claudeInvocationArguments.every((value, index) => values[index + 1] === value)
+  ) {
+    return false;
+  }
+  const tail = values.slice(claudeInvocationArguments.length + 1);
+  return tail.length === 0
+    || (
+      tail.length === 2
+      && tail[0] === "--expected-event"
+      && typeof tail[1] === "string"
+      && (CLAUDE_RUNTIME_HOOK_EVENTS as readonly string[]).includes(tail[1])
+    );
+}
+
+function isCommonsClaudeInvocation(command: string): boolean {
+  return /(?:^|\s)--json\s+runtime\s+hook\s+--target\s+claude-code\s+--managed-by\s+commons-runtime-claude-v1(?:\s|$)/u
+    .test(command);
+}
+
 function ownedHandler(value: unknown): boolean {
   const candidate = object(value);
   if (candidate?.["type"] !== "command") return false;
   const args = candidate["args"];
-  if (Array.isArray(args)) {
-    const markerIndex = args.findIndex((item) => item === "--managed-by");
-    if (markerIndex >= 0 && args[markerIndex + 1] === CLAUDE_RUNTIME_HOOK_MARKER) return true;
-  }
+  if (Array.isArray(args) && containsOwnedArgumentShape(args)) return true;
   return typeof candidate["command"] === "string"
-    && candidate["command"].includes(`--managed-by ${CLAUDE_RUNTIME_HOOK_MARKER}`);
+    && isCommonsClaudeInvocation(candidate["command"]);
 }
 
 function removeOwnedGroups(value: unknown, event: string): unknown[] {
@@ -227,6 +259,9 @@ export function inspectClaudeRuntimeHooks(
   input: ClaudeRuntimeHookLocation,
 ): ClaudeRuntimeHookInspection {
   const path = settingsPath(input);
+  const root = input.scope === "user"
+    ? dirname(resolve(input.config))
+    : resolve(input.project);
   const settingsScope = input.scope === "user" ? "user" : "local";
   if (!existsSync(path)) {
     return {
@@ -241,7 +276,7 @@ export function inspectClaudeRuntimeHooks(
       missing_events: [...CLAUDE_RUNTIME_HOOK_EVENTS],
     };
   }
-  const current = readRuntimeJsonConfig(path, configPolicy).value;
+  const current = readRuntimeJsonConfig(path, configPolicy, root).value;
   const hooks = object(current["hooks"]) ?? {};
   const missing = CLAUDE_RUNTIME_HOOK_EVENTS.filter(
     (event) => ownedHandlers(hooks, event).length === 0,
@@ -267,13 +302,22 @@ export function inspectClaudeRuntimeHookDisablement(
   input: Pick<ClaudeRuntimeHookLocation, "config" | "project">,
 ): ClaudeRuntimeHookDisablement {
   const candidates = [
-    join(resolve(input.project), ".claude", "settings.local.json"),
-    join(resolve(input.project), ".claude", "settings.json"),
-    join(resolve(input.config), "settings.json"),
+    {
+      path: join(resolve(input.project), ".claude", "settings.local.json"),
+      root: resolve(input.project),
+    },
+    {
+      path: join(resolve(input.project), ".claude", "settings.json"),
+      root: resolve(input.project),
+    },
+    {
+      path: join(resolve(input.config), "settings.json"),
+      root: dirname(resolve(input.config)),
+    },
   ];
-  for (const path of candidates) {
+  for (const {path, root} of candidates) {
     if (!existsSync(path)) continue;
-    const value = readRuntimeJsonConfig(path, configPolicy).value["disableAllHooks"];
+    const value = readRuntimeJsonConfig(path, configPolicy, root).value["disableAllHooks"];
     if (typeof value === "boolean") {
       return {disabled: value, paths: value ? [path] : []};
     }
@@ -291,14 +335,21 @@ export function installClaudeRuntimeHooks(
   return withRuntimeJsonMutation(root, path, configPolicy, () => {
     const current = readRuntimeJsonConfig(path, configPolicy);
     const merged = mergeClaudeRuntimeHooks(current.value, input);
-    writeRuntimeJsonConfig(root, path, merged, current.digest, configPolicy);
+    writeRuntimeJsonConfig(
+      root,
+      path,
+      merged,
+      current,
+      configPolicy,
+      input.fault_injector,
+    );
     return {
       ok: true,
       requires_trust: input.scope === "project",
       events: [...CLAUDE_RUNTIME_HOOK_EVENTS],
       ...inspectClaudeRuntimeHooks(input),
     };
-  });
+  }, input.fault_injector);
 }
 
 export function uninstallClaudeRuntimeHooks(
@@ -338,8 +389,9 @@ export function uninstallClaudeRuntimeHooks(
         root,
         path,
         {...current.value, hooks},
-        current.digest,
+        current,
         configPolicy,
+        input.fault_injector,
       );
     }
     return {
@@ -347,5 +399,5 @@ export function uninstallClaudeRuntimeHooks(
       removed_handler_count: removed,
       ...inspectClaudeRuntimeHooks(input),
     };
-  });
+  }, input.fault_injector);
 }

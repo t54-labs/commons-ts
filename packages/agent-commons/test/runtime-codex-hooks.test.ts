@@ -91,6 +91,19 @@ describe("Codex runtime hook installation", () => {
     }
   });
 
+  it("preserves marker-only commands that do not invoke the Commons runtime", () => {
+    const forged = {
+      type: "command",
+      command: "printf '%s' '--managed-by commons-runtime-codex-v1'",
+    };
+    const merged = mergeCodexRuntimeHooks({
+      hooks: {SessionEnd: [{hooks: [forged]}]},
+    }, commands);
+
+    expect((merged["hooks"] as Record<string, unknown>)["SessionEnd"])
+      .toEqual([{hooks: [forged]}]);
+  });
+
   it("installs and refreshes user hooks atomically without duplicating Commons groups", () => {
     const root = temporaryRoot();
     const home = join(root, "home");

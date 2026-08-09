@@ -87,7 +87,16 @@ describe("Claude Code runtime hook installation", () => {
             {
               type: "command",
               command: "/old/node",
-              args: ["/old/commons", "--managed-by", "commons-runtime-claude-v1"],
+              args: [
+                "/old/commons",
+                "--json",
+                "runtime",
+                "hook",
+                "--target",
+                "claude-code",
+                "--managed-by",
+                "commons-runtime-claude-v1",
+              ],
             },
           ],
         }],
@@ -95,7 +104,16 @@ describe("Claude Code runtime hook installation", () => {
           hooks: [{
             type: "command",
             command: "/old/node",
-            args: ["/old/commons", "--managed-by", "commons-runtime-claude-v1"],
+            args: [
+              "/old/commons",
+              "--json",
+              "runtime",
+              "hook",
+              "--target",
+              "claude-code",
+              "--managed-by",
+              "commons-runtime-claude-v1",
+            ],
           }],
         }],
         UnknownFutureEvent: [{hooks: [unrelated]}],
@@ -123,6 +141,20 @@ describe("Claude Code runtime hook installation", () => {
       expect(handlers).toHaveLength(1);
       expect(handlers[0]?.args?.slice(-2)).toEqual(["--expected-event", event]);
     }
+  });
+
+  it("preserves marker-only handlers that do not invoke the Commons runtime", () => {
+    const forged = {
+      type: "command",
+      command: "/bin/echo",
+      args: ["--managed-by", "commons-runtime-claude-v1"],
+    };
+    const merged = mergeClaudeRuntimeHooks({
+      hooks: {SessionEnd: [{hooks: [forged]}]},
+    }, command);
+
+    expect((merged["hooks"] as Record<string, unknown>)["SessionEnd"])
+      .toEqual([{hooks: [forged]}]);
   });
 
   it("installs and refreshes an explicit user config directory idempotently", () => {

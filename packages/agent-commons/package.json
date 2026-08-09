@@ -64,6 +64,7 @@
     "test:fuzz": "npm run build && vitest run --no-file-parallelism test/fuzz-cli-config.test.ts test/fuzz-relay.test.ts test/fuzz-runtime-hooks.test.ts",
     "test:lease:stress": "npm run build && vitest run --no-file-parallelism test/lease-linearizability-stress.test.ts",
     "test:migration:faults": "npm run build && vitest run --no-file-parallelism test/migration-fault-injection.test.ts",
+    "test:security": "npm run build && vitest run --no-file-parallelism test/malicious-message-security.test.ts test/runtime-installer-security.test.ts test/runtime-configuration-lifecycle.test.ts test/runtime-codex-hooks.test.ts test/runtime-claude-hooks.test.ts test/runtime-cline-hooks.test.ts test/output.test.ts test/doctor.test.ts test/redaction.test.ts test/cli-local-artifact.test.ts test/filesystem-board.test.ts test/install-skill.test.ts test/remote-client.test.ts test/console-session.test.ts test/relay-console-http.test.ts test/relay-observability.test.ts test/authenticated-host-support.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {

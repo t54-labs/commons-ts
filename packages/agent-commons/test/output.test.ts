@@ -55,6 +55,21 @@ describe("Python-compatible human output", () => {
     ].join("\n"));
   });
 
+  it("renders untrusted coordination fields without terminal control sequences", () => {
+    const rendered = humanize({
+      messages: [{
+        message_id: "msg_1\u001b]8;;https://example.invalid\u0007",
+        sender_agent_id: "agent_1\u001b[31m",
+        body: "<b>review</b> **now**\u001b[2J",
+      }],
+      page: {returned_count: 1, window_complete: true, pages_fetched: 1},
+    });
+
+    expect(rendered).toContain("<b>review</b> **now**\\x1b[2J");
+    expect(rendered).not.toContain("\u001b");
+    expect(rendered).not.toContain("\u0007");
+  });
+
   it("renders conflict results", () => {
     expect(humanize({
       resource_id: "path:api",

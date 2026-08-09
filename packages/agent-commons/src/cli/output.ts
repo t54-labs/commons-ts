@@ -35,12 +35,12 @@ function humanInbox(value: OutputRecord): string {
   ];
   for (const message of messages) {
     lines.push(
-      `  - ${pythonString(message["message_id"])} from ` +
-        `${pythonString(message["sender_agent_id"] || "unknown")}: ` +
-        `${pythonString(message["body"]).slice(0, 100)}`,
+      `  - ${terminalSafe(message["message_id"])} from ` +
+        `${terminalSafe(message["sender_agent_id"] || "unknown")}: ` +
+        `${terminalSafe(message["body"]).slice(0, 100)}`,
     );
   }
-  if (page["next_cursor"]) lines.push(`Next cursor: ${pythonString(page["next_cursor"])}`);
+  if (page["next_cursor"]) lines.push(`Next cursor: ${terminalSafe(page["next_cursor"])}`);
   return `${lines.join("\n")}\n`;
 }
 
@@ -52,33 +52,33 @@ function humanStatus(value: OutputRecord): string {
   const lines = ["Commons status", "", `Agents: ${agents.length}`];
   for (const agent of agents.slice(0, 8)) {
     lines.push(
-      `  - ${pythonString(agent["name"] || agent["agent_id"])} ` +
-        `[${pythonString(agent["runtime"])}] ${pythonString(agent["status"])} ` +
-        `${pythonString(agent["workspace"] || "")}`,
+      `  - ${terminalSafe(agent["name"] || agent["agent_id"])} ` +
+        `[${terminalSafe(agent["runtime"])}] ${terminalSafe(agent["status"])} ` +
+        `${terminalSafe(agent["workspace"] || "")}`,
     );
   }
   lines.push("", `Active leases: ${leases.length}`);
   for (const lease of leases.slice(0, 8)) {
     lines.push(
-      `  - ${pythonString(lease["resource_id"])} ${pythonString(lease["mode"])} by ` +
-        `${pythonString(lease["holder_agent_id"] || "unknown")} ` +
-        `(lease=${pythonString(lease["lease_id"])}, ` +
-        `epoch=${pythonString(lease["fencing_epoch"])})`,
+      `  - ${terminalSafe(lease["resource_id"])} ${terminalSafe(lease["mode"])} by ` +
+        `${terminalSafe(lease["holder_agent_id"] || "unknown")} ` +
+        `(lease=${terminalSafe(lease["lease_id"])}, ` +
+        `epoch=${terminalSafe(lease["fencing_epoch"])})`,
     );
   }
   lines.push("", `Unread messages: ${messages.length}`);
   for (const message of messages.slice(0, 8)) {
     lines.push(
-      `  - ${pythonString(message["message_id"])} from ` +
-        `${pythonString(message["sender_agent_id"])}: ` +
-        `${pythonString(message["body"]).slice(0, 100)}`,
+      `  - ${terminalSafe(message["message_id"])} from ` +
+        `${terminalSafe(message["sender_agent_id"])}: ` +
+        `${terminalSafe(message["body"]).slice(0, 100)}`,
     );
   }
   lines.push("", `Recent tasks: ${tasks.length}`);
   for (const task of tasks.slice(0, 8)) {
     lines.push(
-      `  - ${pythonString(task["task_id"])} [${pythonString(task["status"])}] ` +
-        `${pythonString(task["title"])}`,
+      `  - ${terminalSafe(task["task_id"])} [${terminalSafe(task["status"])}] ` +
+        `${terminalSafe(task["title"])}`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -86,15 +86,15 @@ function humanStatus(value: OutputRecord): string {
 
 function humanConflicts(value: OutputRecord): string {
   const conflicts = records(value["conflicts"]);
-  const resource = pythonString(value["resource_id"]);
-  const mode = pythonString(value["mode"]);
+  const resource = terminalSafe(value["resource_id"]);
+  const mode = terminalSafe(value["mode"]);
   if (conflicts.length === 0) return `No conflicts for ${resource} (${mode})\n`;
   const lines = [`Conflicts for ${resource} (${mode}):`];
   for (const conflict of conflicts) {
     lines.push(
-      `  - held by ${pythonString(conflict["holder_agent_id"] || "unknown")} as ` +
-        `${pythonString(conflict["mode"])} (lease=${pythonString(conflict["lease_id"])}, ` +
-        `epoch=${pythonString(conflict["fencing_epoch"])})`,
+      `  - held by ${terminalSafe(conflict["holder_agent_id"] || "unknown")} as ` +
+        `${terminalSafe(conflict["mode"])} (lease=${terminalSafe(conflict["lease_id"])}, ` +
+        `epoch=${terminalSafe(conflict["fencing_epoch"])})`,
     );
   }
   return `${lines.join("\n")}\n`;

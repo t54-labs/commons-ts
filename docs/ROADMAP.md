@@ -1083,7 +1083,8 @@ marker-scoped uninstall. Older Codex builds and automatic shutdown are not
 covered by the current capability claim.
 M8.6 now installs current Claude Code command hooks at user or project-local
 scope with exec-form argument delivery, `CLAUDE_CONFIG_DIR` support, structural
-settings merge, explicit `disableAllHooks` diagnosis, and marker-only removal.
+  settings merge, explicit `disableAllHooks` diagnosis, and structurally owned
+  handler removal.
 Every installed handler binds its expected native event outside stdin, so
 malformed or relabelled protected tool input remains fail-closed.
 It maps startup, resume, prompt, tool, compaction, subagent start/stop, stop, and
@@ -1175,7 +1176,7 @@ only the same lock identity. One
 cross-runtime test matrix proves crash recovery, user/project trust metadata,
 independent scope removal, and Doctor warnings for duplicate user/project
 configuration. The exact npm tarball separately proves upgrade, unrelated
-  configuration preservation, marker-only uninstall, Skill refresh, and Python
+  configuration preservation, structural-owner uninstall, Skill refresh, and Python
   0.4 PATH coexistence. Native Codex trust/re-trust remains open and is not
   inferred from configuration files. The separate authenticated Codex host
   gate passes while deliberately bypassing hook trust after checking all seven
@@ -1367,7 +1368,16 @@ dependency is the frozen external oracle used by compatibility CI.
   digest-to-replace/delete races, lock ABA and write failure, marker forgery,
   stale manifests, hard links, parent ownership, unsafe modes, and directory
   replacement; require one cross-platform atomic ownership protocol rather
-  than runtime-specific partial fixes.
+  than runtime-specific partial fixes. Complete. Codex, Claude Code, and Cline
+  now share one manifest-backed owned-file transaction: descriptor/path
+  identity, private single-link state, same-directory quarantine, exclusive
+  hard-link publication, deterministic recovery, and structural ownership
+  recognition replace runtime-specific digest/rename windows. The dedicated
+  local gate exercises malicious data through production Relay/SQLite/CLI,
+  artifact, cookie, proxy, log, and Skill boundaries, plus write/crash/race,
+  lock ABA, marker forgery, hard-link, ownership/mode, symlink, traversal, and
+  directory-replacement faults. Ambiguous concurrent states preserve evidence
+  and fail closed instead of deleting or overwriting an unrecognized object.
 - **M10.7:** Benchmark startup, common CLI reads/writes, register, inbox, lease,
   large-project Console queries, SSE fanout, event-loop lag, memory, and
   container size against explicit budgets and the Python baseline.

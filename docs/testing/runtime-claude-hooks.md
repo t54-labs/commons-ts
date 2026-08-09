@@ -121,16 +121,14 @@ the path onto the canonical cwd before enforcing workspace containment. Paths
 outside the original cwd remain unchanged and are denied by the shared mapper.
 
 Settings mutation rejects oversized files, malformed JSON, symlinked
-destination directories, non-files, and concurrent Commons writers. It uses an
-exclusive marker lock with process-owner, process-start, and unique lock
-identity, detects reused PIDs for current and legacy metadata when the host
-exposes process start time, reclaims a dead current- or pre-upgrade owner,
-removes only the filesystem object it acquired, verifies a content digest
-immediately before atomic rename, creates new Claude settings with mode `0600`,
-and preserves the mode of an existing file. A non-cooperating editor can
-still race the final digest-check-to-rename syscall window; the wider hostile
-filesystem and simultaneous stale-lock reclaimer matrix remains assigned to
-M10.
+destination directories, hard links, writable-by-others files, non-files, and
+concurrent Commons writers. It uses the shared manifest-backed owned-file
+transaction from [ADR 0028](../adr/0028-cross-runtime-owned-file-transactions.md):
+descriptor/path identity, verified lock quarantine, private transaction state,
+exclusive hard-link publication, and deterministic recovery. New Claude
+settings use mode `0600`; existing safe modes are preserved. Only a structurally
+complete Commons invocation counts as owned, so marker-only handlers remain
+untouched.
 
 ## Advisory session end boundary
 
@@ -176,7 +174,8 @@ The M8.6 boundary includes:
   canonicalization, privacy reduction, bounded output, and native denial;
 - structural merge, current-event refresh, removal of legacy owned events,
   user and project scope, `CLAUDE_CONFIG_DIR`, `disableAllHooks`, idempotent
-  reinstall, marker-only uninstall, malformed JSON, symlink, and lock tests;
+  reinstall, structural-owner uninstall, marker-forgery preservation,
+  malformed JSON, symlink, and lock tests;
 - production CLI tests using real local SQLite for startup, guarded `Write`,
   successful and failed tool outcomes, stop, repeated resume, stable Agent and
   lease identity, two parallel subagents contending for one resource,
@@ -188,7 +187,7 @@ The M8.6 boundary includes:
   ampersand. The verifier executes the generated Claude Code handler directly
   with `shell: false`, covers startup, isolated subagent contention and cleanup,
   fenced `Write`, fail-closed malformed pre-tool denial, post-tool, stop,
-  Doctor, and marker-only uninstall; and
+  Doctor, and structural-owner uninstall; and
 - a real Claude Code `2.1.221` native process with isolated settings and
   Commons state. Its event stream showed successful
   `SessionStart(startup)`, `UserPromptSubmit`, `SessionStart(resume)`, and

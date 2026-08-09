@@ -134,11 +134,11 @@ describe("Cline runtime hook installation", () => {
 
     const permissive = join(first.path, CLINE_RUNTIME_HOOK_FILES.agent_start);
     chmodSync(permissive, 0o666);
-    expect(inspectClineRuntimeHooks({cline, project, scope: "user", ...command}))
-      .toMatchObject({up_to_date: false, missing_events: ["agent_start"]});
-    const secured = installClineRuntimeHooks({cline, project, scope: "user", ...command});
-    expect(secured.installed_paths).toEqual([permissive]);
-    expect(lstatSync(permissive).mode & 0o777).toBe(0o600);
+    expect(() => inspectClineRuntimeHooks({cline, project, scope: "user", ...command}))
+      .toThrowError(/unsafe Cline hook destination/u);
+    expect(() => installClineRuntimeHooks({cline, project, scope: "user", ...command}))
+      .toThrowError(/unsafe Cline hook destination/u);
+    expect(lstatSync(permissive).mode & 0o777).toBe(0o666);
   });
 
   it("uses project-local hooks and refuses to overwrite an unrelated event file", () => {
@@ -193,7 +193,7 @@ describe("Cline runtime hook installation", () => {
     expect(uninstallClineRuntimeHooks(location).removed_handler_count).toBe(0);
   });
 
-  it("removes obsolete Commons-owned terminal hooks without touching user files", () => {
+  it("removes strict obsolete Commons hooks without trusting a forged marker", () => {
     const root = temporaryRoot();
     const cline = join(root, "cline-config");
     const project = join(root, "project");
@@ -209,9 +209,13 @@ describe("Cline runtime hook installation", () => {
     const userHook = join(installed.path, "TaskCancel.mjs");
     writeFileSync(
       obsolete,
-      "// Managed by agent-commons: commons-runtime-cline-v1\n// obsolete cleanup hook\n",
+      createClineRuntimeHookScript(location, "agent_start")
+        .replace('const event = "agent_start";', 'const event = "agent_end";'),
     );
-    writeFileSync(userHook, "// user-owned cancellation hook\n");
+    writeFileSync(
+      userHook,
+      "// Managed by agent-commons: commons-runtime-cline-v1\n// user-owned cancellation hook\n",
+    );
     expect(inspectClineRuntimeHooks(location)).toMatchObject({
       configured: true,
       up_to_date: false,
@@ -222,7 +226,7 @@ describe("Cline runtime hook installation", () => {
     const refreshed = installClineRuntimeHooks(location);
     expect(refreshed.removed_legacy_paths).toEqual([obsolete]);
     expect(refreshed).toMatchObject({up_to_date: true, legacy_owned_paths: []});
-    expect(readFileSync(userHook, "utf8")).toBe("// user-owned cancellation hook\n");
+    expect(readFileSync(userHook, "utf8")).toContain("user-owned cancellation hook");
   });
 
   it("rejects symlinked hook directories and a concurrent Commons lock", () => {

@@ -2,6 +2,7 @@ import {spawnSync} from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -286,6 +287,64 @@ describe("runtime configuration lock ownership", () => {
 
     expect(readFileSync(lock, "utf8")).toBe(replacement);
   });
+
+  it("does not reclaim a replacement inserted after the stale-lock ownership check", () => {
+    const root = temporaryRoot();
+    const lock = join(root, "runtime.lock");
+    const stale = lockMetadata(exitedProcessId(), "stale-runtime-lock");
+    const replacement = lockMetadata(process.pid, "replacement-runtime-lock");
+    writeFileSync(lock, stale, {mode: 0o600});
+
+    expect(() => withRuntimeFileLock(lock, {
+      ...policy,
+      fault_injector: (fault) => {
+        if (fault.point !== "before-lock-reclaim") return;
+        unlinkSync(lock);
+        writeFileSync(lock, replacement, {mode: 0o600});
+      },
+    }, () => undefined)).toThrowError(/being changed by another process/u);
+
+    expect(readFileSync(lock, "utf8")).toBe(replacement);
+  });
+
+  it("does not release a replacement inserted after the lock ownership check", () => {
+    const root = temporaryRoot();
+    const lock = join(root, "runtime.lock");
+    const replacement = lockMetadata(process.pid, "replacement-runtime-lock");
+
+    withRuntimeFileLock(lock, {
+      ...policy,
+      fault_injector: (fault) => {
+        if (fault.point !== "before-lock-release") return;
+        unlinkSync(lock);
+        writeFileSync(lock, replacement, {mode: 0o600});
+      },
+    }, () => undefined);
+
+    expect(readFileSync(lock, "utf8")).toBe(replacement);
+  });
+
+  it("rejects hard-linked lock ownership", () => {
+    const root = temporaryRoot();
+    const lock = join(root, "runtime.lock");
+    writeFileSync(lock, lockMetadata(process.pid, "linked-runtime-lock"), {mode: 0o600});
+    linkSync(lock, join(root, "runtime.lock.alias"));
+
+    expect(() => withRuntimeFileLock(lock, policy, () => undefined))
+      .toThrowError(/unsafe Runtime configuration lock/u);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a group-writable lock parent",
+    () => {
+      const root = temporaryRoot();
+      const lock = join(root, "runtime.lock");
+      chmodSync(root, 0o770);
+
+      expect(() => withRuntimeFileLock(lock, policy, () => undefined))
+        .toThrowError(/unsafe Runtime configuration lock/u);
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "rejects a symlinked acquisition-mutex database without touching its target",
