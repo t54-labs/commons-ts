@@ -269,6 +269,17 @@ describe("Relay leases", () => {
         ttl: "2h",
       }),
     ).toThrowError(expect.objectContaining({code: "fencing_epoch_required"}));
+    expect(() =>
+      store.renewLease(acquired.lease_id, {
+        project_id: "renewal",
+        holder_agent_id: "holder",
+        fencing_epoch: acquired.fencing_epoch + 1,
+        ttl: "2h",
+      }),
+    ).toThrowError(expect.objectContaining({code: "stale_fencing_epoch"}));
+    expect(
+      store.eventsAfter("renewal", 0).filter((event) => event.event_type === "lease.renewed"),
+    ).toHaveLength(0);
 
     const renewed = store.renewLease(acquired.lease_id, {
       project_id: "renewal",

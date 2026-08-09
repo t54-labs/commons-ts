@@ -1,0 +1,417 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "commit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+    "caseSetSha256": "33053676eef46733a7edc26d9fd376c6dc773b56f407c44a8156c0e8e15b794a",
+    "suites": [
+      {
+        "path": "tests/test_commons_core.py",
+        "sha256": "19c680d2af7881ceaa599309e6b121d3cf795f9a71e20f2df1777ab0b05b2745",
+        "testCount": 41
+      },
+      {
+        "path": "tests/test_release_artifacts.py",
+        "sha256": "8edc27745b9b92d4189cb11bbfa41effa95bd38ae40fdbba193b359c2ecec449",
+        "testCount": 2
+      }
+    ]
+  },
+  "cases": [
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_user_identity_configuration_and_local_agent_prefix",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/config-identity.test.ts", "title": "atomically saves a private profile and loads it again"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/cli-agent.test.ts", "title": "runs the complete registration and presence lifecycle"}
+      ],
+      "rationale": "Profile persistence and user-prefixed registration are separate TypeScript module tests so either ownership boundary can fail independently."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_requires_attributed_user_prefixed_agent_handles",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-agent.test.ts", "title": "requires human attribution and a matching prefixed handle"}
+      ],
+      "rationale": "The Relay store test preserves missing-owner, wrong-prefix, invalid-name, and owner-change denial semantics at the storage policy boundary."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_can_temporarily_accept_legacy_registration_during_user_prefix_rollout",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-agent.test.ts", "title": "accepts a legacy registration only when the rollout policy disables user prefixes"}
+      ],
+      "rationale": "The explicit Relay rollout option is tested with both unattributed legacy and attributed registrations in one isolated database."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_grandfathers_existing_unattributed_agent",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-store.test.ts", "title": "adds attribution columns without inventing an owner for a legacy Agent"}
+      ],
+      "rationale": "The migration fixture proves new attribution columns remain null and the pre-existing Agent stays readable after upgrade."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_console_large_project_queries_are_bounded",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-console-store.test.ts", "title": "bounds large Project pages while preserving Agent and receipt aggregates"}
+      ],
+      "rationale": "The TypeScript page contract enforces hard caps and verifies 40 Agents, 220 broadcasts, task, lease, audience, and receipt aggregates; SQL latency budgets are owned by M10.7."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_console_activity_calendar_buckets_events_by_day",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-console-store.test.ts", "title": "buckets UTC activity by day and paginates an overflowing day without gaps"}
+      ],
+      "rationale": "The port covers empty days, backdated categories, workspace and Project views, invalid dates, 250-event pagination, uniqueness, and index selection."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_console_directory_groups_agents_by_user",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-console-store.test.ts", "title": "builds authenticated Console views, cursors, directory attribution, and global activity"}
+      ],
+      "rationale": "Directory grouping is verified in the shared Console read-model test together with Project user counts and deterministic user ordering."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_remote_loopback_requests_bypass_proxies",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/remote-client.test.ts", "title": "bypasses a poisoned proxy for loopback without reverse DNS"}
+      ],
+      "rationale": "A real loopback HTTP server remains reachable with poisoned proxy variables and an empty NO_PROXY value."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_http_servers_do_not_require_reverse_dns",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/remote-client.test.ts", "title": "bypasses a poisoned proxy for loopback without reverse DNS"}
+      ],
+      "rationale": "Node binds and serves the numeric loopback address directly; the real transport test combines server startup, request handling, and the no-reverse-DNS client path."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_database_contexts_close_connections",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/sqlite-driver.test.ts", "title": "closes local and Relay database handles before returning ownership"}
+      ],
+      "rationale": "Both representative database handles accept work before close and reject statements after ownership is returned."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_agent_activity_window_and_task_evidence",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-agent.test.ts", "title": "expires activity after 30 minutes and refreshes it from task evidence"}
+      ],
+      "rationale": "The mutable Relay clock proves stale, task-refreshed, idle, and explicit-offline presence transitions at the 30-minute boundary."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_message_audience_migration_is_idempotent",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-store.test.ts", "title": "backfills audience and receipts exactly once"}
+      ],
+      "rationale": "Repeated Relay opens preserve one audience row, one receipt, and one durable migration marker from the legacy fixture."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_message_policy_migrates_legacy_rows",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-store.test.ts", "title": "backfills direct and legacy broadcast audience policies"}
+      ],
+      "rationale": "The fixture asserts direct_recipient and legacy_registered_at_send policy values after migration."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_broadcast_targets_only_active_agents_at_send",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-message.test.ts", "title": "freezes a broadcast audience to active Agents at send time"}
+      ],
+      "rationale": "Active, offline, stale, sender, and later-registered Agent cases plus independent receipt completion are preserved."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_initialization_runs_once_under_concurrency",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-store.test.ts", "title": "serializes concurrent first opens into one complete migration state"}
+      ],
+      "rationale": "Eight real worker threads race the first open; TypeScript serializes an idempotent transaction and proves one complete marker set and an intact database instead of asserting an internal call count."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_resource_migration_rejects_active_collision",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-store.test.ts", "title": "rolls back all migration writes when active resources collide"}
+      ],
+      "rationale": "Canonical alias collision is rejected while both active legacy leases and pre-migration rows remain unchanged."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_lease_ownership_and_fencing",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-lease.test.ts", "title": "coordinates compatible readers and rejects a conflicting writer on one canonical resource"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-lease.test.ts", "title": "requires the exact holder and fencing epoch for an idempotent release"}
+      ],
+      "rationale": "Conflict modes and holder ownership are separated from release fencing so failures identify the violated invariant precisely."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_lease_renewal_is_atomic_and_fenced",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-lease.test.ts", "title": "renews the current holder atomically without changing its lease id or fencing epoch"}
+      ],
+      "rationale": "Renewal requires the exact epoch, preserves lease identity, extends from Relay time, writes one event, and never re-acquires."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_remote_legacy_inbox_marks_completeness_unknown",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/remote-message-client.test.ts", "title": "marks a capped legacy list response as incomplete instead of silently truncating"}
+      ],
+      "rationale": "A 200-row legacy response requested at 500 reports unknown completeness, truncation, and the legacy-response flag."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_remote_project_uses_enrolled_workspace_scope",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/remote-support.test.ts", "title": "uses the enrolled workspace Project for the matching remote"}
+      ],
+      "rationale": "The shared remote-command resolver selects the enrolled Project only for its matching Relay and refuses cross-Relay leakage."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_remote_token_file_requires_private_permissions",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/remote-config.test.ts", "title": "rejects broad token-file permissions and missing token sources"}
+      ],
+      "rationale": "Unsafe mode bits are rejected with remediation while a private token file remains a supported credential source."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_inbox_pagination_receipts_and_archive",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-message.test.ts", "title": "paginates beyond the server cap and keeps per-Agent receipts and archive lookup"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/resource.test.ts", "title": "normalizes %s"}
+      ],
+      "rationale": "Message durability and canonical-resource vectors live in dedicated modules; pagination exceeds 200 rows and preserves independent receipts and archive authorization."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_scope_resolve_and_enroll",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/scope.test.ts", "title": "returns unknown without creating or enrolling state"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/scope.test.ts", "title": "enrolls a Git workspace remotely and round-trips untrusted TOML strings"}
+      ],
+      "rationale": "Unknown read-only resolution and explicit enrollment are separate tests to retain the privacy boundary before any state write."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_scope_toml_serialization_round_trips_untrusted_values",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/scope.test.ts", "title": "enrolls a Git workspace remotely and round-trips untrusted TOML strings"}
+      ],
+      "rationale": "Quotes and embedded newlines round-trip through the structured TOML serializer without becoming new keys."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_scope_global_workspace_rule",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/scope.test.ts", "title": "resolves the first matching global path or Git remote rule"}
+      ],
+      "rationale": "Ordered path and Git-remote rules preserve deterministic global workspace resolution."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_golden_path",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/local-golden-path.test.ts", "title": "coordinates attributed Agents from plan through fenced handoff and verified evidence"}
+      ],
+      "rationale": "The TypeScript golden path exercises the complete plan, direct message, receipt, task, lease, artifact, audit, and fenced handoff lifecycle."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_wrapped_command_denial_prevents_execution",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/guarded-command-process.test.ts", "title": "denies a conflicting operation before the child can create side effects"}
+      ],
+      "rationale": "A real child side-effect marker remains absent when the coordinator denies ownership."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_redacts_untrusted_messages_and_artifacts",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/redaction.test.ts", "title": "redacts supported credential shapes before persistence"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/local-process-matrix.test.ts", "title": "round-trips redacted artifact evidence through Python and TypeScript processes"}
+      ],
+      "rationale": "Credential-shape redaction is isolated as a pure policy test and then proven across real mixed-runtime artifact persistence."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_builtin_e2e",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/cli-test-command.test.ts", "title": "runs every isolated E2E coordination scenario"}
+      ],
+      "rationale": "The original single scenario is a strict subset of six deterministic isolated scenarios with explicit cleanup under ADR 0019."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_daemon_lifecycle",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/daemon-process.test.ts", "title": "starts, reports, reuses, logs, and stops one healthy background daemon"}
+      ],
+      "rationale": "The compiled commonsd process is started, discovered, reused, logged, stopped, and checked for durable PID ownership."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_resource_alias_prevents_bypass",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/local-resource-lease.test.ts", "title": "does not let a late alias bypass existing ownership"}
+      ],
+      "rationale": "A late alias resolves to the held canonical resource and cannot create a second ownership record."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_renew_rejects_stale_epoch",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-lease.test.ts", "title": "renews the current holder atomically without changing its lease id or fencing epoch"}
+      ],
+      "rationale": "The renewal test now rejects missing and incorrect epochs without a renewal audit before accepting the exact current epoch."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_concurrent_conflicting_acquire_has_single_winner",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-lease.test.ts", "title": "gives one winner when separate processes race for the same resource"}
+      ],
+      "rationale": "Separate operating-system processes race one canonical resource and produce exactly one grant and one policy denial."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_specialized_wrappers",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/guarded-command-process.test.ts", "title": "runs staging deploys with exclusive ownership and safe defaults"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/guarded-command-process.test.ts", "title": "claims a browser profile without inventing a wrapped operation"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/guarded-command-process.test.ts", "title": "runs the default git push in the invoking working directory"}
+      ],
+      "rationale": "Deploy, browser, and Git wrappers are independent real-process tests so each resource mapping and argv policy has isolated failure evidence."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_wrapped_command_launch_failure_releases_lease",
+      "coverage": "equivalent",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/guarded-command-process.test.ts", "title": "records exit 127 and releases the lease when the child cannot launch"}
+      ],
+      "rationale": "A missing executable records a failed operation, exit 127, and a released fenced lease."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_skill_install_and_suffix_json_flag",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/cli-bootstrap.test.ts", "title": "supports suffix --json through the public CLI interface"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/install-skill.test.ts", "title": "installs project targets independently and preserves unrelated files"}
+      ],
+      "rationale": "Parser-order compatibility and project Skill installation are separated; npm-native installation intentionally has no Python shim under ADR 0001 and ADR 0002."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_global_skill_install_paths",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/install-skill.test.ts", "title": "installs byte-identical global Skills for all runtimes without local state"}
+      ],
+      "rationale": "Codex, Claude Code, and Cline global Skills now install byte-identically without initializing state; the retired Python shim is replaced by the npm bin contract in ADR 0002."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_cli_shim_stays_inside_virtual_environment",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "artifact-gate", "path": "packages/agent-commons/scripts/verify-skill-tarball.mjs", "marker": "virtualenv_isolated"}
+      ],
+      "rationale": "The Python shim no longer exists; the exact npm bin is proven to run inside a poisoned Python virtualenv without resolving or invoking any Python executable under ADR 0001."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_installer_loads_packaged_cli_from_neutral_directory",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "artifact-gate", "path": "packages/agent-commons/scripts/verify-skill-tarball.mjs", "marker": "neutral_cwd_install"}
+      ],
+      "rationale": "The exact npm tarball is globally installed from a neutral directory with spaces and metacharacters, then the installed bin runs from an empty unrelated working directory."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_runtime_smoke_prepare_and_verify",
+      "coverage": "consolidated",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/cli-test-command.test.ts", "title": "prepares private runtime prompts and reports incomplete evidence honestly"},
+        {"kind": "vitest", "path": "packages/agent-commons/test/cli-test-command.test.ts", "title": "verifies a complete two-Agent runtime handshake from durable evidence"}
+      ],
+      "rationale": "Preparation and verification are independent tests with private prompt permissions, strict manifests, role binding, and honest incomplete-state reporting."
+    },
+    {
+      "sourceFile": "tests/test_commons_core.py",
+      "sourceTest": "test_relay_remote_cli_e2e",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "vitest", "path": "packages/agent-commons/test/relay-identity-matrix.test.ts", "title": "matches every successful remote CLI row across both client and Relay runtimes"}
+      ],
+      "rationale": "The original one-runtime E2E is a strict subset of the four-way real Python and TypeScript client/Relay matrix over real HTTP and SQLite."
+    },
+    {
+      "sourceFile": "tests/test_release_artifacts.py",
+      "sourceTest": "test_distribution_metadata_accepts_canonical_project_urls",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "vitest", "path": "tools/repository/test/check-release.test.ts", "title": "accepts canonical package URLs and rejects missing metadata or drifting legal files"}
+      ],
+      "rationale": "PyPI Project-URL metadata is replaced by canonical npm homepage, repository, and bugs URLs while preserving repository identity under ADR 0002."
+    },
+    {
+      "sourceFile": "tests/test_release_artifacts.py",
+      "sourceTest": "test_distribution_metadata_reports_missing_project_url",
+      "coverage": "superseded",
+      "evidence": [
+        {"kind": "vitest", "path": "tools/repository/test/check-release.test.ts", "title": "accepts canonical package URLs and rejects missing metadata or drifting legal files"}
+      ],
+      "rationale": "The npm release checker fails independently when homepage, repository, or issue metadata is missing and still verifies legal-file parity."
+    }
+  ]
+}

@@ -8,6 +8,7 @@
     "check:entrypoints": "node --experimental-strip-types src/check-entrypoints.ts",
     "check:public": "node --experimental-strip-types src/check-public-tree.ts",
     "check:history": "node --experimental-strip-types src/check-public-tree.ts --history",
+    "check:parity": "node --experimental-strip-types src/check-test-parity.ts",
     "check:release": "node --experimental-strip-types src/check-release.ts",
     "check:release:candidate": "node --experimental-strip-types src/check-release-candidate.ts",
     "install:python-oracle": "node --experimental-strip-types src/install-python-oracle.ts",
@@ -15,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
+    "@babel/parser": "7.29.8",
     "@types/node": "24.13.3",
     "mdast-util-from-markdown": "2.0.3",
     "tar": "7.5.22",

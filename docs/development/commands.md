@@ -32,6 +32,8 @@ Run the smallest command that proves the affected boundary:
 | Validate source release metadata | `npm run check:release:source` |
 | Build and inspect two reproducible npm candidates | `npm run check:release` |
 | Run the repository hygiene gate | `npm run test:repository` |
+| Verify all 43 frozen Python tests have live TypeScript evidence | `npm run check:parity` |
+| Run the parity ledger plus complete TypeScript core tests | `npm run test:gate:m10:parity` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 `npm run test:all` requires `COMMONS_PYTHON_CLI` and

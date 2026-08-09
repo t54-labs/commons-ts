@@ -237,7 +237,12 @@
       "owners": ["packages/agent-commons/test"],
       "milestones": ["M3", "M4", "M5", "M6", "M7", "M10"],
       "evidence": ["all 41 behavior tests mapped to TypeScript suites", "differential report"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "compatibility/python-test-parity.json fixes the source commit, suite hashes, all 41 names, and current TypeScript evidence",
+        "the repository parity checker parses live Vitest and exact-package evidence and rejects deleted, renamed, duplicated, or unexplained coverage",
+        "previously uncovered rollout, activity-window, large-Console, UTC-calendar, first-open concurrency, closed-handle, scoped-Project, stale-renewal, and missing-release-metadata assertions are ported directly"
+      ]
     },
     {
       "source": "tests/test_release_artifacts.py",
@@ -246,7 +251,7 @@
       "evidence": ["both release metadata cases ported", "npm artifact negatives"],
       "status": "implemented",
       "implementedEvidence": [
-        "canonical source metadata acceptance and legal-file drift rejection",
+        "canonical npm homepage, repository, and issue metadata acceptance plus missing-field and legal-file drift rejection",
         "strict-only tag, Changelog, onboarding pin, source-map, build-metadata, and test-runtime policy",
         "positive and private-state npm archive fixtures",
         "provenance digest/repository negatives and extracted-image state/mode/symlink negatives"

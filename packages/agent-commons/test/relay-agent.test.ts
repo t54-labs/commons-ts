@@ -131,6 +131,45 @@ describe("Relay Agent identity and presence", () => {
     store.close();
   });
 
+  it("accepts a legacy registration only when the rollout policy disables user prefixes", () => {
+    const root = makeTemporaryDirectory();
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      requireUserPrefix: false,
+    });
+
+    expect(
+      store.registerAgent({
+        project_id: "identity-rollout",
+        agent_id: "legacy-client",
+        runtime: "codex",
+        handle: "codex-legacy-client",
+        name: "Legacy Client",
+      }),
+    ).toMatchObject({
+      handle: "codex-legacy-client",
+      name: "Legacy Client",
+      user_name: null,
+      user_slug: null,
+    });
+    expect(
+      store.registerAgent({
+        project_id: "identity-rollout",
+        agent_id: "attributed-client",
+        runtime: "codex",
+        handle: "sergio-codex-client",
+        name: "client",
+        user_name: "Sergio",
+      }),
+    ).toMatchObject({
+      handle: "sergio-codex-client",
+      name: "Sergio-client",
+      user_name: "Sergio",
+      user_slug: "sergio",
+    });
+    store.close();
+  });
+
   it("never persists a literal automatic runtime from direct Relay input", () => {
     const root = makeTemporaryDirectory();
     const store = openRelayStore({
@@ -227,6 +266,45 @@ describe("Relay Agent identity and presence", () => {
     expect(() =>
       store.heartbeatAgent({project_id: "fixture", agent_id: "agent_missing", status: "online"}),
     ).toThrowError(expect.objectContaining({code: "agent_not_found"}));
+    store.close();
+  });
+
+  it("expires activity after 30 minutes and refreshes it from task evidence", () => {
+    const root = makeTemporaryDirectory();
+    let clock = new Date("2026-08-08T12:00:00Z");
+    const store = openRelayStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      now: () => clock,
+      nowSeconds: () => clock.getTime() / 1_000,
+      requireUserPrefix: false,
+    });
+    store.registerAgent({project_id: "activity", agent_id: "worker", runtime: "codex"});
+
+    clock = new Date("2026-08-08T12:31:00Z");
+    expect(store.listAgents("activity")[0]).toMatchObject({
+      active: false,
+      presence: "offline",
+    });
+
+    store.createTask({
+      project_id: "activity",
+      title: "Refresh activity through task creation",
+      owner_agent_id: "worker",
+      status: "in_progress",
+    });
+    expect(store.listAgents("activity")[0]).toMatchObject({
+      active: true,
+      presence: "online",
+    });
+
+    clock = new Date("2026-08-08T12:51:00Z");
+    expect(store.listAgents("activity")[0]).toMatchObject({
+      active: true,
+      presence: "idle",
+    });
+    expect(
+      store.heartbeatAgent({project_id: "activity", agent_id: "worker", status: "offline"}),
+    ).toMatchObject({active: false, presence: "offline"});
     store.close();
   });
 });

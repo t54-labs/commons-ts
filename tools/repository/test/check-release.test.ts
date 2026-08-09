@@ -152,9 +152,24 @@ describe("TypeScript release artifact checks", () => {
     }
   });
 
-  it("accepts canonical source metadata and rejects drifting legal files", () => {
+  it("accepts canonical package URLs and rejects missing metadata or drifting legal files", () => {
     const root = sourceFixture();
     expect(validateReleaseSource(root).failures).toEqual([]);
+    const missingUrls = packageJson();
+    delete missingUrls["homepage"];
+    delete missingUrls["repository"];
+    delete missingUrls["bugs"];
+    write(
+      join(root, "packages", "agent-commons", "package.json"),
+      `${JSON.stringify(missingUrls, null, 2)}\n`,
+    );
+    expect(validateReleaseSource(root).failures.map((failure) => failure.code)).toEqual(
+      expect.arrayContaining(["package_homepage", "package_repository", "package_bugs"]),
+    );
+    write(
+      join(root, "packages", "agent-commons", "package.json"),
+      `${JSON.stringify(packageJson(), null, 2)}\n`,
+    );
     write(join(root, "packages", "agent-commons", "NOTICE"), "different notice\n");
     expect(validateReleaseSource(root).failures).toContainEqual({
       code: "package_legal_file_mismatch",

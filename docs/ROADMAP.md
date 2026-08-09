@@ -1317,7 +1317,10 @@ dependency is the frozen external oracle used by compatibility CI.
 **Objective:** prove product experience, not just feature presence.
 
 - **M10.1:** Port every Python core/release test and explain any consolidation;
-  matching test count alone is not accepted.
+  matching test count alone is not accepted. Complete. A fixed-hash executable
+  ledger binds all 41 core and two release tests to live Vitest or exact-package
+  evidence, rejects stale evidence through TypeScript AST inspection, and
+  records every approved consolidation or superseded implementation detail.
 - **M10.2:** Fuzz CLI argv, HTTP bodies, cursors, config/TOML, handles, paths,
   canonical resources, message payloads, and hook JSON.
 - **M10.3:** Run lease linearizability stress tests across processes, expired

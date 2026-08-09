@@ -121,6 +121,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Release artifact verification](docs/testing/release-artifact-verification.md)
 - [Developer command surface](docs/development/commands.md)
 - [Frozen Python oracle boundary](docs/testing/python-oracle-boundary.md)
+- [Frozen Python test parity](docs/testing/python-test-parity.md)
 
 ## Non-negotiable outcomes
 

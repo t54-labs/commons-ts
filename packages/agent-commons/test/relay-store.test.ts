@@ -2,12 +2,83 @@ import Database from "better-sqlite3";
 import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
 import {openRelayStore} from "../src/storage/index.js";
 
 const fixtureRoot = new URL("../../../compatibility/fixtures/sqlite/", import.meta.url);
 const temporaryDirectories: string[] = [];
+const storageModuleUrl = new URL("../dist/storage/index.js", import.meta.url).href;
+const configModuleUrl = new URL("../dist/config/index.js", import.meta.url).href;
+
+interface RelayInitWorker {
+  ready: Promise<void>;
+  result: Promise<void>;
+  worker: Worker;
+}
+
+function startRelayInitWorker(home: string): RelayInitWorker {
+  const source = String.raw`
+    const {parentPort, workerData} = require("node:worker_threads");
+    Promise.all([import(workerData.storage), import(workerData.config)]).then(
+      ([{openRelayStore}, {createCommonsPaths}]) => {
+        parentPort.postMessage({type: "ready"});
+        parentPort.once("message", (message) => {
+          if (!message || message.type !== "start") return;
+          try {
+            const store = openRelayStore({
+              paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+            });
+            store.close();
+            parentPort.postMessage({type: "result"});
+          } catch (error) {
+            parentPort.postMessage({
+              type: "failure",
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        });
+      },
+      (error) => parentPort.postMessage({
+        type: "failure",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  `;
+  const worker = new Worker(source, {
+    eval: true,
+    workerData: {home, storage: storageModuleUrl, config: configModuleUrl},
+  });
+  let resolveReady!: () => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const result = new Promise<void>((resolve, reject) => {
+    worker.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const payload = message as {type?: unknown; message?: unknown};
+      if (payload.type === "ready") resolveReady();
+      if (payload.type === "result") resolve();
+      if (payload.type === "failure") reject(new Error(String(payload.message)));
+    });
+    worker.once("error", (error) => {
+      rejectReady(error);
+      reject(error);
+    });
+    worker.once("exit", (code) => {
+      if (code === 0) return;
+      const error = new Error(`Relay initialization worker exited with ${code}`);
+      rejectReady(error);
+      reject(error);
+    });
+  });
+  void ready.catch(() => undefined);
+  void result.catch(() => undefined);
+  return {ready, result, worker};
+}
 
 function makeTemporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-relay-store-test-"));
@@ -112,6 +183,37 @@ describe("Relay SQLite store migrations", () => {
     oracle.close();
     store.close();
   });
+
+  it("serializes concurrent first opens into one complete migration state", async () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const workers = Array.from({length: 8}, () => startRelayInitWorker(paths.home));
+    try {
+      await Promise.all(workers.map((worker) => worker.ready));
+      for (const worker of workers) worker.worker.postMessage({type: "start"});
+      await Promise.all(workers.map((worker) => worker.result));
+      await Promise.all(workers.map((worker) => worker.worker.terminate()));
+
+      const database = new Database(paths.relayDatabase, {readonly: true});
+      expect(database.pragma("integrity_check", {simple: true})).toBe("ok");
+      expect(
+        database
+          .prepare(
+            `SELECT key, COUNT(*) AS count FROM relay_meta
+             WHERE key IN ('message_audience_backfill_v1', 'message_receipts_backfill_v2', 'typescript_schema_version')
+             GROUP BY key ORDER BY key`,
+          )
+          .all(),
+      ).toEqual([
+        {key: "message_audience_backfill_v1", count: 1},
+        {key: "message_receipts_backfill_v2", count: 1},
+        {key: "typescript_schema_version", count: 1},
+      ]);
+      database.close();
+    } finally {
+      await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+    }
+  }, 30_000);
 
   it("records only verified backup completion and reports current versus stale age", async () => {
     const root = makeTemporaryDirectory();

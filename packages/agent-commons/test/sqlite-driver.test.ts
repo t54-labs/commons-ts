@@ -80,6 +80,17 @@ describe("better-sqlite3 compatibility spike", () => {
     },
   );
 
+  it("closes local and Relay database handles before returning ownership", () => {
+    const directory = makeTemporaryDirectory();
+    for (const name of ["local", "relay"] as const) {
+      const database = new Database(join(directory, `${name}.db`));
+      database.exec("CREATE TABLE evidence(value TEXT NOT NULL); INSERT INTO evidence VALUES('ok');");
+      expect(database.prepare("SELECT value FROM evidence").pluck().get()).toBe("ok");
+      database.close();
+      expect(() => database.prepare("SELECT value FROM evidence").pluck().get()).toThrow();
+    }
+  });
+
   it("creates a consistent backup that can be reopened", async () => {
     const directory = makeTemporaryDirectory();
     const sourcePath = join(directory, "source.db");
@@ -115,4 +126,3 @@ describe("better-sqlite3 compatibility spike", () => {
     verification.close();
   });
 });
-

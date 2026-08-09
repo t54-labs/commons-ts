@@ -1512,6 +1512,7 @@ process.exitCode = 97;
       npm_upgrade_from: "agent-commons@0.4.0",
       python_path_coexistence: "agent-commons==0.4.0",
       path_shadow_detected: true,
+      neutral_cwd_install: true,
       skills_refreshed: true,
       codex_hooks_exercised: true,
       codex_hooks_uninstalled: true,
