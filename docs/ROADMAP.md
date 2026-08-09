@@ -1331,7 +1331,13 @@ dependency is the frozen external oracle used by compatibility CI.
   integrity; its first fixed-seed run also closed a native artifact filesystem
   error leak with a direct regression.
 - **M10.3:** Run lease linearizability stress tests across processes, expired
-  holders, renew/release races, stale fencing, and canonical aliases.
+  holders, renew/release races, stale fencing, and canonical aliases. Complete.
+  Persistent child-process workers execute 624 commands per run against one
+  production Relay SQLite database: eight-way canonical-alias acquisition
+  races, 64 renew/release races, and 48 expiry handoffs. Fixed logical clocks,
+  exact audit counts, fresh verification handles, monotonic epochs, and SQLite
+  integrity checks define the accepted histories. The gate passed six
+  consecutive local runs without retrying failed cases.
 - **M10.4:** Run inbox and stream durability tests with more than 500 messages,
   server caps, pagination, archive lookup, reconnect, duplicate events, missing
   events, and cursor corruption.

@@ -35,6 +35,7 @@ Run the smallest command that proves the affected boundary:
 | Verify all 43 frozen Python tests have live TypeScript evidence | `npm run check:parity` |
 | Run the parity ledger plus complete TypeScript core tests | `npm run test:gate:m10:parity` |
 | Fuzz every structured CLI, Relay, configuration, path, and runtime-hook boundary | `npm run test:gate:m10:fuzz` |
+| Stress Relay lease linearizability across real Node.js processes | `npm run test:gate:m10:leases` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 `npm run test:all` requires `COMMONS_PYTHON_CLI` and
