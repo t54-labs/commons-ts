@@ -1439,7 +1439,10 @@ dependency is the frozen external oracle used by compatibility CI.
   0037 binds daemon reuse to both exact process-start identity and immutable npm
   package version; a trusted version 1 or older-release TypeScript daemon is
   safely stopped before the current release starts, while markerless Python
-  compatibility remains unchanged.
+  compatibility remains unchanged. ADR 0038 serializes the complete Relay WAL
+  negotiation and migration sequence through a separate private startup mutex,
+  eliminating scheduler-dependent `SQLITE_BUSY` failures during concurrent
+  first open without changing the Relay database schema or HTTP protocol.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

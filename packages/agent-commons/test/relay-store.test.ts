@@ -189,34 +189,37 @@ describe("Relay SQLite store migrations", () => {
 
   it("serializes concurrent first opens into one complete migration state", async () => {
     const root = makeTemporaryDirectory();
-    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
-    const workers = Array.from({length: 8}, () => startRelayInitWorker(paths.home));
-    try {
-      await Promise.all(workers.map((worker) => worker.ready));
-      for (const worker of workers) worker.worker.postMessage({type: "start"});
-      await Promise.all(workers.map((worker) => worker.result));
-      await Promise.all(workers.map((worker) => worker.worker.terminate()));
+    for (let cycle = 0; cycle < 8; cycle += 1) {
+      const paths = createCommonsPaths({COMMONS_HOME: join(root, `home-${String(cycle)}`)});
+      const workers = Array.from({length: 12}, () => startRelayInitWorker(paths.home));
+      try {
+        await Promise.all(workers.map((worker) => worker.ready));
+        for (const worker of workers) worker.worker.postMessage({type: "start"});
+        await Promise.all(workers.map((worker) => worker.result));
+        await Promise.all(workers.map((worker) => worker.worker.terminate()));
 
-      const database = new Database(paths.relayDatabase, {readonly: true});
-      expect(database.pragma("integrity_check", {simple: true})).toBe("ok");
-      expect(
-        database
-          .prepare(
-            `SELECT key, COUNT(*) AS count FROM relay_meta
-             WHERE key IN ('message_audience_backfill_v1', 'message_receipts_backfill_v2', 'typescript_schema_version')
-             GROUP BY key ORDER BY key`,
-          )
-          .all(),
-      ).toEqual([
-        {key: "message_audience_backfill_v1", count: 1},
-        {key: "message_receipts_backfill_v2", count: 1},
-        {key: "typescript_schema_version", count: 1},
-      ]);
-      database.close();
-    } finally {
-      await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+        const database = new Database(paths.relayDatabase, {readonly: true});
+        expect(database.pragma("integrity_check", {simple: true})).toBe("ok");
+        expect(
+          database
+            .prepare(
+              `SELECT key, COUNT(*) AS count FROM relay_meta
+               WHERE key IN ('message_audience_backfill_v1', 'message_receipts_backfill_v2', 'typescript_schema_version')
+               GROUP BY key ORDER BY key`,
+            )
+            .all(),
+        ).toEqual([
+          {key: "message_audience_backfill_v1", count: 1},
+          {key: "message_receipts_backfill_v2", count: 1},
+          {key: "typescript_schema_version", count: 1},
+        ]);
+        database.close();
+        expect(statSync(`${paths.relayDatabase}.startup-mutex.db`).mode & 0o777).toBe(0o600);
+      } finally {
+        await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+      }
     }
-  }, 30_000);
+  }, 60_000);
 
   it("records only verified backup completion and reports current versus stale age", async () => {
     const root = makeTemporaryDirectory();

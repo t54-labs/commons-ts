@@ -34,6 +34,7 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
+import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
 import {createRelayConsoleOperations} from "./relay-console.js";
 import type {RelayConsoleOperations} from "./relay-console.js";
@@ -871,36 +872,42 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   const database = new Database(path, {timeout: 30_000});
   let eventStreamId = "";
   try {
-    protectDatabaseFiles(path);
-    database.pragma("foreign_keys = ON");
-    database.pragma("journal_mode = WAL");
-    database.pragma("busy_timeout = 30000");
-    protectDatabaseFiles(path);
-    const migration = createMigrationStatementRunner({
-      database,
-      store: "relay",
-      faultInjector: options.migrationFaultInjector,
-    });
-    database
-      .transaction(() => {
-        migration.execScript("base-schema", RELAY_SCHEMA);
-        relaySchemaVersion(database);
-        eventStreamId = ensureEventStreamIdentity(database, migration, makeStreamId);
-        ensureAgentColumns(database, migration);
-        ensureMessageColumns(database, migration);
-        ensureMessageAudience(database, now, migration);
-        ensureMessageReceipts(database, now, migration);
-        ensureProjects(database, now, migration);
-        normalizeExistingResources(database, now, nowSeconds, migration);
-        ensureAuditEventChain(database, migration);
-        migration.run("schema-version", () =>
-          database
-            .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
-            .run(RELAY_SCHEMA_VERSION_KEY, String(RELAY_SCHEMA_VERSION)),
-        );
-      })
-      .immediate();
-    protectDatabaseFiles(path);
+    withFileLockAcquisitionMutex(
+      `${path}.startup-mutex.db`,
+      () => {
+        protectDatabaseFiles(path);
+        database.pragma("busy_timeout = 30000");
+        database.pragma("foreign_keys = ON");
+        database.pragma("journal_mode = WAL");
+        protectDatabaseFiles(path);
+        const migration = createMigrationStatementRunner({
+          database,
+          store: "relay",
+          faultInjector: options.migrationFaultInjector,
+        });
+        database
+          .transaction(() => {
+            migration.execScript("base-schema", RELAY_SCHEMA);
+            relaySchemaVersion(database);
+            eventStreamId = ensureEventStreamIdentity(database, migration, makeStreamId);
+            ensureAgentColumns(database, migration);
+            ensureMessageColumns(database, migration);
+            ensureMessageAudience(database, now, migration);
+            ensureMessageReceipts(database, now, migration);
+            ensureProjects(database, now, migration);
+            normalizeExistingResources(database, now, nowSeconds, migration);
+            ensureAuditEventChain(database, migration);
+            migration.run("schema-version", () =>
+              database
+                .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+                .run(RELAY_SCHEMA_VERSION_KEY, String(RELAY_SCHEMA_VERSION)),
+            );
+          })
+          .immediate();
+        protectDatabaseFiles(path);
+      },
+      30_000,
+    );
   } catch (error: unknown) {
     database.close();
     protectDatabaseFiles(path);

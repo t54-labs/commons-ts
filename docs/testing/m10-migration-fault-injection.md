@@ -73,6 +73,11 @@ and schema-version writes are inside one immediate transaction. A failed open
 closes the connection after reapplying private permissions; a later open can
 retry the complete migration from the unchanged durable state.
 
+Relay startup additionally serializes WAL selection and the complete migration
+sequence through a separate private SQLite startup mutex. The mutex controls
+cross-process ordering only; the Relay database's `BEGIN IMMEDIATE` transaction
+remains the rollback boundary exercised by every injected statement failure.
+
 The gate rehearses backup and restore locally. It does not publish a package,
 touch the T54 production Relay, or authorize an external deployment.
 
