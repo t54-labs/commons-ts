@@ -4,6 +4,23 @@
   "description": "Private, self-hosted coordination control plane for coding agents",
   "type": "module",
   "license": "Apache-2.0",
+  "author": "T54 Labs",
+  "homepage": "https://github.com/t54-labs/commons-ts#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/t54-labs/commons-ts.git"
+  },
+  "bugs": {
+    "url": "https://github.com/t54-labs/commons-ts/issues"
+  },
+  "keywords": [
+    "agents",
+    "claude-code",
+    "cline",
+    "codex",
+    "coordination",
+    "multi-agent"
+  ],
   "engines": {
     "node": ">=24 <25",
     "npm": ">=11.5.1 <13"
@@ -25,6 +42,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
   },
   "scripts": {
     "build": "tsc -b",

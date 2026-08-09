@@ -7,6 +7,8 @@ This private workspace owns publication-facing checks that must not enter the
 npm run check:docs --workspace @agent-commons/repository-tools
 npm run check:public --workspace @agent-commons/repository-tools
 npm run check:history --workspace @agent-commons/repository-tools
+npm run check:release --workspace @agent-commons/repository-tools
+npm run check:release:candidate --workspace @agent-commons/repository-tools
 ```
 
 The documentation check parses CommonMark and embedded HTML resources, then
@@ -18,3 +20,9 @@ checkouts, and compares every advertised remote branch and tag to its local
 object before reporting success. Findings never print matched credential
 values. Intentional synthetic vectors require a rule- and digest-bound entry in
 `privacy-allowlist.json`; path-wide content exclusions are not supported.
+
+The source release check validates publish metadata without building. The
+candidate check creates two clean source roots, builds and packs each under a
+separate minimal environment, inspects their exact bytes, and requires
+reproducible SHA-256 digests. It can retain the checked artifact and
+`SHA256SUMS` with `--output-dir`; it never publishes.

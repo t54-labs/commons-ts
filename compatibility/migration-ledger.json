@@ -197,10 +197,16 @@
     },
     {
       "source": "scripts/check_release_artifacts.py",
-      "owners": ["tools/repository"],
+      "owners": ["tools/repository/src/check-release.ts", "tools/repository/src/check-release-candidate.ts", "tools/repository/test/check-release.test.ts"],
       "milestones": ["M9", "M11"],
       "evidence": ["exact npm tarball, container, license, Skill, and provenance checks"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "source package identity, legal asset, exact dependency, bin, engine, repository, and publish policy validation",
+        "two independent clean build roots with byte-identical npm tarball SHA-256 requirement and optional retained SHA256SUMS",
+        "direct archive path, entry type, mode, private state, credential, Python content, and packaged asset inspection",
+        "decoded in-toto SLSA policy binding plus extracted image filesystem policy tests"
+      ]
     },
     {
       "source": "tests/test_commons_core.py",
@@ -211,10 +217,16 @@
     },
     {
       "source": "tests/test_release_artifacts.py",
-      "owners": ["packages/agent-commons/test", "tools/repository"],
+      "owners": ["tools/repository/test/check-release.test.ts"],
       "milestones": ["M10", "M11"],
       "evidence": ["both release metadata cases ported", "npm artifact negatives"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "canonical source metadata acceptance and legal-file drift rejection",
+        "strict-only tag, Changelog, onboarding pin, source-map, build-metadata, and test-runtime policy",
+        "positive and private-state npm archive fixtures",
+        "provenance digest/repository negatives and extracted-image state/mode/symlink negatives"
+      ]
     },
     {
       "source": "web/src",

@@ -7,12 +7,15 @@
     "check:docs": "node --experimental-strip-types src/check-docs.ts",
     "check:public": "node --experimental-strip-types src/check-public-tree.ts",
     "check:history": "node --experimental-strip-types src/check-public-tree.ts --history",
+    "check:release": "node --experimental-strip-types src/check-release.ts",
+    "check:release:candidate": "node --experimental-strip-types src/check-release-candidate.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
     "mdast-util-from-markdown": "2.0.3",
+    "tar": "7.5.22",
     "typescript": "7.0.2",
     "vitest": "4.1.10"
   }

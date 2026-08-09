@@ -16,7 +16,7 @@
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
-| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, and the multi-Agent demo are complete; repository tools and Python entry-point removal remain |
+| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, and repository/release checks are complete; Python entry-point removal remains |
 | M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1289,7 +1289,11 @@ model-host prompt-injection resistance. The bounded gate is
   its scenarios run against both Relay implementations during transition.
   Complete.
 - **M9.9:** Port documentation checks, public-tree checks, secret checks, and
-  release-artifact checks to TypeScript.
+  release-artifact checks to TypeScript. Complete. The gate parses CommonMark
+  and embedded HTML, scans current and live-remote-complete Git history without
+  disclosing matches, proves two independent clean builds produce byte-identical
+  npm archives, validates exact archive paths/modes/assets, and exposes
+  decoded SLSA provenance plus extracted-image filesystem policy checks.
 - **M9.10:** Replace Make/Python entry points with documented npm scripts or a
   small TypeScript task runner while retaining developer command clarity.
 - **M9.11:** Remove all Python commands from Docker, CI, examples, E2E, asset

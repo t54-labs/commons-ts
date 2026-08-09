@@ -84,10 +84,14 @@ The completed vertical slices currently include:
   village asset and geometry pipelines, a pinned Remotion product film, and a
   recording-safe six-Agent demo whose deploy, database, and branch handoff
   stories pass against both real TypeScript and frozen Python Relays.
+- TypeScript publication gates that parse CommonMark and embedded HTML,
+  compare the current tree and live remote-complete Git history for private
+  material, and build and inspect a byte-reproducible exact npm tarball with
+  source, provenance, and extracted-image policy checks.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
 scenarios, native Codex hook trust, causal Cline terminal cleanup, repository
-tool migration, the remaining hardening gates, and production cutover remain open.
+entry-point removal, the remaining hardening gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -111,6 +115,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Cline lifecycle hook boundary](docs/testing/runtime-cline-hooks.md)
 - [Cross-runtime recovery matrix](docs/testing/runtime-recovery-matrix.md)
 - [Runtime capability matrix](docs/testing/runtime-capability-matrix.md)
+- [Release artifact verification](docs/testing/release-artifact-verification.md)
 
 ## Non-negotiable outcomes
 
