@@ -209,5 +209,6 @@ The M8.7 boundary includes:
 - An authenticated model-generated Cline tool call, sleep/wake, Linux, version
   range, default/custom/project host discovery, a reproducible native harness,
   and cross-runtime handoff remain M8.9-M8.10 gates.
-- Production rollout remains blocked by later hardening, packaging, staging,
-  and explicit cutover approval.
+- General availability for independent TypeScript adopters remains gated by
+  later hardening, packaging, and clean-room release tests. T54 production
+  rollout is outside this Roadmap.

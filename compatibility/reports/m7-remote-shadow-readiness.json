@@ -66,10 +66,10 @@
     "the TypeScript Relay is eligible for a later read-only shadow exercise"
   ],
   "notAuthorizedOrProven": [
-    "production Relay deployment",
-    "production database mutation",
-    "production traffic cutover",
+    "T54 production Relay deployment (out of scope)",
+    "T54 production database mutation (out of scope)",
+    "T54 production traffic cutover (out of scope)",
     "npm publication",
-    "Python retirement"
+    "T54 Python or PyPI retirement (out of scope)"
   ]
 }

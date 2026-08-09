@@ -203,5 +203,6 @@ separate open gate.
   remain authoritative.
 - Native lifecycle integration does not prove model compliance with the
   Skill's higher-level planning and handoff rules.
-- Production cutover remains blocked by the later cross-runtime, hardening,
-  packaging, and release gates.
+- General availability for independent TypeScript adopters remains gated by
+  the later cross-runtime, hardening, packaging, and clean-room release tests.
+  T54 production cutover is outside this Roadmap.

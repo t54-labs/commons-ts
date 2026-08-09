@@ -66,8 +66,8 @@ in `PATH` continues to run the Python CLI even though the npm package exists.
 
 Client rollback remains possible during the declared mixed-version window when
 the current schema compatibility gate passes. Relay rollback is a separate
-staging/backup decision governed by the database and production-cutover
-milestones; package installation is not permission to replace a live Relay.
+self-hosted deployment and backup decision governed by the adopter release
+gates; package installation is not permission to replace any live Relay.
 
 ## Uninstall behavior
 

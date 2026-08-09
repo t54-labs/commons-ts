@@ -31,8 +31,9 @@ git -C /path/to/commons archive \
 ```
 
 The M7 gate verifies both this archive digest and the installed module
-fingerprint. The archive is not shipped in the npm package and must be deleted
-when Milestone 13 retires the Python compatibility window.
+fingerprint. The archive is not shipped in the npm package. It remains frozen
+test infrastructure for as long as the declared Python compatibility line is
+supported; it does not imply a Python retirement milestone.
 
 CI and maintainers install this archive only through the verified TypeScript
 bootstrap documented in the

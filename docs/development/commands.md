@@ -83,10 +83,10 @@ Run `npm run demo -- <command>` without a command to print the complete command
 list. Demo state stays under the selected demo workspace's `.demo_state`
 directory and never contacts production resources.
 
-## Legacy Make migration
+## Command mapping from the Python repository
 
-The Python repository's Make targets are retired. These are the complete
-replacements:
+The TypeScript repository uses the following npm commands in place of the
+Python repository's Make targets:
 
 | Legacy command | Canonical command |
 | --- | --- |

@@ -215,5 +215,6 @@ cross-runtime handoff remain release gates in M8.9-M8.10.
   matrix.
 - Claude Code versions other than `2.1.221`, managed-settings precedence, and
   authenticated real tool calls are not in the current claim.
-- Production rollout remains blocked by later cross-runtime, hardening,
-  packaging, staging, and cutover gates.
+- General availability for independent TypeScript adopters remains gated by
+  later cross-runtime, hardening, packaging, and clean-room release tests. T54
+  production rollout is outside this Roadmap.

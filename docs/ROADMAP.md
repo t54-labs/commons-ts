@@ -1,4 +1,4 @@
-# Commons TypeScript Rewrite Roadmap
+# Commons TypeScript Independent Implementation Roadmap
 
 **Status:** Active implementation
 **Planning date:** 2026-08-04  
@@ -1526,6 +1526,10 @@ without T54 production access or Python at runtime.
 The T54 Python Relay and PyPI package remain independently operated products.
 Their migration, deprecation, or retirement is explicitly outside this
 Roadmap.
+
+There is intentionally no Milestone 13 for T54 production cutover or Python
+retirement. Any future T54 adoption of this implementation requires a separate
+product decision, Roadmap, risk review, and explicit production authorization.
 
 ## 9. Dependency graph and critical path
 
