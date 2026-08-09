@@ -61,6 +61,8 @@ describe("runtime tool resource mapping", () => {
       .toEqual({disposition: "read_only", resources: []});
     expect(mapRuntimeToolResources(tool("Bash", {command: "git status --short"}), context))
       .toEqual({disposition: "read_only", resources: []});
+    expect(mapRuntimeToolResources(tool("Bash", {command: "git diff -- src/index.ts"}), context))
+      .toEqual({disposition: "read_only", resources: []});
   });
 
   it("maps structured file writes and apply_patch files to sorted canonical paths", () => {
@@ -221,6 +223,25 @@ describe("runtime tool resource mapping", () => {
     ).toEqual({disposition: "delegated", resources: []});
   });
 
+  it("guards Commons Doctor repairs instead of classifying them as read-only", () => {
+    expect(
+      mapRuntimeToolResources(tool("Bash", {command: "commons doctor --fix --json"}), context),
+    ).toEqual({
+      disposition: "guarded",
+      resources: [
+        {
+          resource_id: "commons-state:commons-team/example",
+          mode: "maintenance",
+          ttl: "10m",
+          reason: "runtime Commons Doctor repair",
+        },
+      ],
+    });
+    expect(
+      mapRuntimeToolResources(tool("Bash", {command: "commons doctor --json"}), context),
+    ).toEqual({disposition: "read_only", resources: []});
+  });
+
   it("fails closed for unknown Commons commands and path-qualified impostors", () => {
     expect(
       mapRuntimeToolResources(tool("Bash", {command: "commons arbitrary-script deploy"}), context),
@@ -295,6 +316,11 @@ describe("runtime tool resource mapping", () => {
       "awk 'BEGIN { system(\"rm -rf build\") }'",
       "sed --in-place s/old/new/ file.txt",
       "sed -e 'w leaked.txt' source.txt",
+      "sed '1w leaked.txt' source.txt",
+      "sed '1e touch leaked.txt' source.txt",
+      "sed 's/old/new/' source.txt",
+      "rg --pre ./transform pattern src",
+      "rg --hostname-bin ./transform pattern src",
     ]) {
       expect(mapRuntimeToolResources(tool("Bash", {command}), context)).toMatchObject({
         disposition: "deny",
@@ -319,6 +345,27 @@ describe("runtime tool resource mapping", () => {
         context,
       ),
     ).toEqual({disposition: "read_only", resources: []});
+    expect(
+      mapRuntimeToolResources(
+        tool("Bash", {command: "sed -n -e '1,40p' -e '80,120p' src/index.ts"}),
+        context,
+      ),
+    ).toEqual({disposition: "read_only", resources: []});
+  });
+
+  it("rejects write-capable or executable options on read-oriented Git commands", () => {
+    for (const command of [
+      "git diff --output=shared.patch",
+      "git diff --ext-diff",
+      "git show --textconv HEAD:file",
+      "git grep --open-files-in-pager='touch leaked' pattern",
+      "git --paginate log -1",
+      "git -c diff.external=./transform diff --ext-diff",
+    ]) {
+      expect(mapRuntimeToolResources(tool("Bash", {command}), context)).toMatchObject({
+        disposition: "deny",
+      });
+    }
   });
 
   it("denies complex Git mutation shells that cannot be parsed safely", () => {

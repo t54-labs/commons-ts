@@ -12,7 +12,7 @@ made before the host executes the tool. A permissive classification therefore
 creates a coordination bypass even when the Relay, lease service, and runtime
 state store are individually correct.
 
-Three classifications were unsafe:
+The review identified six unsafe classifications:
 
 1. Taking only an executable basename let a path-qualified program such as
    `/tmp/git` inherit the policy for the allowlisted `git` command.
@@ -22,6 +22,13 @@ Three classifications were unsafe:
 3. Lexical workspace containment did not detect symbolic links, dangling
    symbolic links, or hard-linked files that could make a workspace path write
    another filesystem object.
+4. A read-oriented Git subcommand could still write through `--output` or
+   execute another program through `--ext-diff`, `--textconv`, pager, or
+   configuration options.
+5. `rg --pre` and `rg --hostname-bin` could execute arbitrary programs while
+   inheriting the generic read-only `rg` classification.
+6. `commons doctor --fix` and address-prefixed `sed` write/execute expressions
+   were accepted by prefix or incomplete expression matching.
 
 ## Decision
 
@@ -51,11 +58,21 @@ Three classifications were unsafe:
    without accepting an unresolved workspace.
 7. Keep path lease identities repository-relative and canonical after the
    physical containment checks pass.
+8. Grant read-only Git status only after rejecting output, external diff,
+   text-conversion, pager, and configuration execution options. Unknown or
+   option-ambiguous Git commands remain denied.
+9. Deny `rg` external preprocessors and hostname programs. Restrict `sed`
+   inspection to numeric or end-of-file ranges whose only command is `p`;
+   every other expression requires a structured edit or guarded wrapper.
+10. Treat `commons doctor --fix` as a maintenance mutation over the enrolled
+    workspace's canonical `commons-state` resource. Plain Doctor remains
+    observational.
 
 ## Consequences
 
 - Runtime hooks no longer mistake path-qualified impostors, arbitrary package
-  scripts, or unknown Commons commands for read-only work.
+  scripts, option-enabled subprocesses, Doctor repair, or unknown Commons
+  commands for read-only work.
 - Writes through workspace symlinks, dangling links, and cross-workspace hard
   links fail before lease acquisition.
 - Legitimate package scripts require an explicit guarded resource. This adds a
@@ -71,7 +88,9 @@ Three classifications were unsafe:
 `runtime-resource-mapping.test.ts` exercises path-qualified executable
 impostors, unknown Commons commands, package scripts, delegated wrappers,
 workspace escapes, symbolic links, dangling links, hard links, and canonical
-new descendants.
+new descendants. It also covers Git output/external-program options, ripgrep
+preprocessors, address-prefixed sed writes/executes, strict range printing, and
+the Doctor repair maintenance lease.
 
 `runtime-side-effect-guard.test.ts` now uses a real temporary workspace, so its
 ordered acquisition, renewal, recovery, conflict, rollback, and persistence

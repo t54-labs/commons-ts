@@ -1447,7 +1447,10 @@ dependency is the frozen external oracle used by compatibility CI.
   daemon metadata file, and daemon-log response before parsing or allocation;
   Commons-owned configuration is descriptor-verified and no-follow, while
   explicitly configured private token mounts retain their supported symlink
-  behavior.
+  behavior. The independent review then extended ADR 0032 so only complete
+  option-safe argv forms receive read-only status: Doctor repair is guarded,
+  Git output/external-program options and ripgrep preprocessors are denied,
+  and sed inspection is limited to strict range printing.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

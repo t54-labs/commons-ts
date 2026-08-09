@@ -431,36 +431,54 @@ function bareExecutableName(value: string): string | null {
   return value.toLowerCase();
 }
 
-function sedMayMutate(words: readonly string[]): boolean {
+function sedIsStrictlyReadOnly(words: readonly string[]): boolean {
+  if (words.length === 2 && ["--help", "--version"].includes(words[1] ?? "")) {
+    return true;
+  }
+  const expressions: string[] = [];
+  let expressionOptionSeen = false;
+  let filesOnly = false;
   let positionalExpressionSeen = false;
   for (let index = 1; index < words.length; index += 1) {
     const word = words[index] ?? "";
-    if (
-      word === "-f"
-      || word.startsWith("--file=")
-      || word === "--file"
-      || word.startsWith("--in-place")
-      || /^-[^-]*i/u.test(word)
-    ) {
-      return true;
+    if (filesOnly) continue;
+    if (word === "--") {
+      filesOnly = true;
+      continue;
+    }
+    if (["-n", "--quiet", "--silent", "--separate", "-s", "--unbuffered", "-u"].includes(word)) {
+      continue;
     }
     if (word === "-e" || word === "--expression") {
       const expression = words[index + 1] ?? "";
-      if (/\b(?:e|w)\b/u.test(expression)) return true;
+      if (!expression) return false;
+      expressionOptionSeen = true;
+      expressions.push(expression);
       index += 1;
       continue;
     }
     if (word.startsWith("--expression=")) {
-      if (/\b(?:e|w)\b/u.test(word.slice("--expression=".length))) return true;
+      expressionOptionSeen = true;
+      expressions.push(word.slice("--expression=".length));
       continue;
     }
-    if (word.startsWith("-")) continue;
-    if (!positionalExpressionSeen) {
+    if (word.startsWith("-")) return false;
+    if (!expressionOptionSeen && !positionalExpressionSeen) {
       positionalExpressionSeen = true;
-      if (/\b(?:e|w)\b/u.test(word)) return true;
+      expressions.push(word);
     }
   }
-  return false;
+  return expressions.length > 0
+    && expressions.every((expression) => /^(?:\d+|\$)(?:,(?:\d+|\$))?p$/u.test(expression));
+}
+
+function ripgrepMayExecute(words: readonly string[]): boolean {
+  return words.slice(1).some((word) =>
+    word === "--pre"
+    || word.startsWith("--pre=")
+    || word === "--hostname-bin"
+    || word.startsWith("--hostname-bin="),
+  );
 }
 
 function explicitResource(words: readonly string[]): string | null {
@@ -542,8 +560,28 @@ const selfCoordinatingCommonsCommands = [
   ["browser", "claim"],
 ] as const;
 
-function delegatedCommonsWrapper(words: readonly string[]): RuntimeResourceMapping | null {
+function delegatedCommonsWrapper(
+  words: readonly string[],
+  context: RuntimeResourceMappingContext,
+): RuntimeResourceMapping | null {
   if (words[0] !== "commons") return null;
+  if (
+    startsWithCommand(words, ["doctor"])
+    && words.slice(2).some((word) => word === "--fix" || word.startsWith("--fix="))
+  ) {
+    return {
+      disposition: "guarded",
+      resources: [
+        resource(
+          "commons-state",
+          workspaceTarget(context),
+          "maintenance",
+          "10m",
+          "runtime Commons Doctor repair",
+        ),
+      ],
+    };
+  }
   const command = `${words[1] ?? ""} ${words[2] ?? ""}`.trim();
   const configuration = new Map<
     string,
@@ -646,7 +684,32 @@ function mapGit(
   context: RuntimeResourceMappingContext,
 ): RuntimeResourceMapping {
   const subcommand = gitSubcommand(words);
-  if (!subcommand || readOnlyGitCommands.has(subcommand)) {
+  if (!subcommand) {
+    return {disposition: "read_only", resources: []};
+  }
+  if (readOnlyGitCommands.has(subcommand)) {
+    const unsafeReadOption = words.slice(1).find((word) =>
+      word === "-o"
+      || word === "--output"
+      || word.startsWith("--output=")
+      || word === "--ext-diff"
+      || word === "--textconv"
+      || word === "--open-files-in-pager"
+      || word.startsWith("--open-files-in-pager=")
+      || word === "--paginate"
+      || word === "-p"
+      || word === "-c"
+      || word.startsWith("--config-env=")
+      || word === "--config-env"
+      || word.startsWith("--exec-path="),
+    );
+    if (unsafeReadOption !== undefined) {
+      return deny(
+        "runtime_git_read_untrusted",
+        `The read-oriented Git command includes an option that may write a file or execute another program: ${unsafeReadOption}`,
+        "Remove the option or use an explicit Commons guarded wrapper for the affected resource.",
+      );
+    }
     return {disposition: "read_only", resources: []};
   }
   const target = workspaceTarget(context);
@@ -714,7 +777,7 @@ function mapShell(
         : "Split the command into individual tool calls or use a Commons guarded wrapper.",
     );
   }
-  const delegated = delegatedCommonsWrapper(words);
+  const delegated = delegatedCommonsWrapper(words, context);
   if (delegated) return delegated;
   const executable = bareExecutableName(words[0] ?? "");
   if (executable === null) {
@@ -726,11 +789,18 @@ function mapShell(
   }
   if (executable === "git") return mapGit(words, context);
   if (readOnlyShellCommands.has(executable)) {
-    if (executable === "sed" && sedMayMutate(words)) {
+    if (executable === "sed" && !sedIsStrictlyReadOnly(words)) {
       return deny(
         "runtime_side_effect_unmapped",
-        "The sed command may write a file or execute another command.",
-        "Use a structured Edit or apply_patch tool.",
+        "The sed command is outside the strict numeric-range print allowlist.",
+        "Use sed -n '<start>,<end>p' for inspection or a structured Edit/apply_patch tool for changes.",
+      );
+    }
+    if (executable === "rg" && ripgrepMayExecute(words)) {
+      return deny(
+        "runtime_side_effect_unmapped",
+        "The rg command may execute an external preprocessor or hostname program.",
+        "Remove --pre/--hostname-bin or use an explicit Commons guarded wrapper.",
       );
     }
     return {disposition: "read_only", resources: []};
