@@ -152,7 +152,12 @@ function pathStillMatches(
   let descriptor: number | null = null;
   try {
     try {
-      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(
+        path,
+        constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
+          | (constants.O_NOFOLLOW ?? 0),
+      );
     } catch {
       return false;
     }
@@ -199,7 +204,12 @@ function removeExactLock(
   let descriptor: number | null = null;
   try {
     try {
-      descriptor = openSync(quarantine, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(
+        quarantine,
+        constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
+          | (constants.O_NOFOLLOW ?? 0),
+      );
     } catch {
       restoreQuarantinedLock(quarantine, path);
       return false;
@@ -247,7 +257,12 @@ function reclaimStaleLock(
   let descriptor: number | null = null;
   try {
     try {
-      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(
+        path,
+        constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
+          | (constants.O_NOFOLLOW ?? 0),
+      );
     } catch (error: unknown) {
       return nodeErrorCode(error) === "ENOENT";
     }

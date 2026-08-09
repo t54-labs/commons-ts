@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {
   createPrivateFileAtomically,
@@ -111,4 +112,37 @@ describe("private atomic configuration files", () => {
       }),
     ).toBe("private\n");
   });
+
+  it.runIf(process.platform !== "win32")("rejects a configuration FIFO without blocking", async () => {
+    const path = join(makeTemporaryDirectory(), "config.fifo");
+    execFileSync("mkfifo", [path]);
+    const moduleUrl = new URL("../dist/config/filesystem.js", import.meta.url).href;
+    const source = String.raw`
+      const {parentPort, workerData} = require("node:worker_threads");
+      void import(workerData.moduleUrl).then(({readBoundedTextFile}) => {
+        try {
+          readBoundedTextFile(workerData.path, {maximumBytes: 1024});
+          parentPort.postMessage({ok: true});
+        } catch (error) {
+          parentPort.postMessage({ok: false, code: error && error.code});
+        }
+      });
+    `;
+    const worker = new Worker(source, {eval: true, workerData: {moduleUrl, path}});
+    try {
+      const result = await Promise.race([
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", reject);
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("configuration FIFO read blocked")), 1_000),
+        ),
+      ]);
+      expect(result).toEqual({ok: false, code: "unsafe_config_file"});
+    } finally {
+      await worker.terminate();
+    }
+  });
 });
+import {execFileSync} from "node:child_process";

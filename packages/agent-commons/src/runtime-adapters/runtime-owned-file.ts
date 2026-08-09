@@ -276,7 +276,12 @@ function readOwnedTextFile(
 
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY
+        | (constants.O_NONBLOCK ?? 0)
+        | (constants.O_NOFOLLOW ?? 0),
+    );
     const opened = fstatSync(descriptor);
     if (
       !opened.isFile()

@@ -22,14 +22,18 @@ also occurred only after the complete log had been read.
 1. Bound every CLI body read to 1 MiB. Read at most one byte beyond the limit
    so growth after the initial file metadata check is still detected. Reject
    non-regular input with a command-specific stable error code and perform no
-   coordination write.
+   coordination write. Inspect the target before opening it, add `O_NONBLOCK`,
+   and then bind the opened descriptor back to the inspected inode so a FIFO
+   cannot block before type validation and a replacement cannot inherit trust.
 2. Bound Commons-owned scope and remote configuration to 1 MiB, the human
    identity profile to 64 KiB, and the durable event-cursor configuration to
    16 MiB. The larger cursor budget preserves many independent subscriptions
    while still placing a deterministic ceiling on startup memory.
 3. Open Commons-owned configuration without following symbolic links. Require
    a regular, single-link file owned by the current user and verify that the
-   opened descriptor still identifies the path before reading.
+   opened descriptor still identifies the path before reading. The same
+   pre-open type check and non-blocking descriptor rule applies to
+   configuration, runtime locks, Skill assets, and daemon metadata.
 4. Permit an explicitly configured Relay or Console token file to follow a
    system-managed symbolic link, preserving container and secret-manager
    mounts. Keep its existing private-permission check and cap its contents at
@@ -63,7 +67,8 @@ also occurred only after the complete log had been read.
 ## Evidence
 
 Focused tests cover exact-limit CLI input, sparse oversized files, non-regular
-paths, no-side-effect rejection, large-log tail recovery, line-count capping,
+paths, non-blocking FIFO rejection, no-side-effect rejection, large-log tail
+recovery, line-count capping,
 symbolic logs, oversized daemon metadata, missing configuration, symbolic
 configuration, explicitly followed token files, and each configuration class's
 stable failure behavior. Runtime installer and Skill lifecycle suites exercise

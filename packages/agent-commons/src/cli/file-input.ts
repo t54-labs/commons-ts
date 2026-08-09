@@ -3,6 +3,7 @@ import {
   constants,
   fstatSync,
   openSync,
+  statSync,
 } from "node:fs";
 import {readBoundedTextFileDescriptor} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
@@ -23,9 +24,23 @@ export function readCliFileInput(
   const maximumBytes = options.maximumBytes ?? MAX_CLI_FILE_INPUT_BYTES;
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(path, constants.O_RDONLY);
+    const before = statSync(path);
+    if (!before.isFile()) {
+      throw new CommonsError(`${options.label} is not a regular file: ${path}`, {
+        code: options.unreadableCode,
+        details: {file: path},
+      });
+    }
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NONBLOCK ?? 0),
+    );
     const metadata = fstatSync(descriptor);
-    if (!metadata.isFile()) {
+    if (
+      !metadata.isFile()
+      || metadata.dev !== before.dev
+      || metadata.ino !== before.ino
+    ) {
       throw new CommonsError(`${options.label} is not a regular file: ${path}`, {
         code: options.unreadableCode,
         details: {file: path},

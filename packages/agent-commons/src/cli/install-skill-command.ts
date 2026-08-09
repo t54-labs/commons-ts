@@ -219,7 +219,12 @@ function readPackagedAsset(path: string, label: string): Buffer {
   }
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY
+        | (constants.O_NONBLOCK ?? 0)
+        | (constants.O_NOFOLLOW ?? 0),
+    );
     const opened = fstatSync(descriptor);
     if (
       !opened.isFile()
@@ -258,7 +263,12 @@ function hashInstalledSkill(path: string): string | null {
     const file = join(path, "SKILL.md");
     const metadata = lstatSync(file);
     if (!metadata.isFile() || metadata.size > maximumSkillAssetBytes) return null;
-    descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    descriptor = openSync(
+      file,
+      constants.O_RDONLY
+        | (constants.O_NONBLOCK ?? 0)
+        | (constants.O_NOFOLLOW ?? 0),
+    );
     const opened = fstatSync(descriptor);
     if (
       !opened.isFile()

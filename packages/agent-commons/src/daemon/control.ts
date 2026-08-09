@@ -128,7 +128,12 @@ function samePidFileIdentity(
 function readDaemonPidFileIdentity(path: string): DaemonPidFileIdentity | null {
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY
+        | (constants.O_NONBLOCK ?? 0)
+        | (constants.O_NOFOLLOW ?? 0),
+    );
   } catch (error: unknown) {
     if (nodeErrorCode(error) === "ENOENT") return null;
     return null;
@@ -463,7 +468,9 @@ export function daemonLogs(
   try {
     descriptor = openSync(
       path,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+      constants.O_RDONLY
+        | (constants.O_NONBLOCK ?? 0)
+        | (constants.O_NOFOLLOW ?? 0),
     );
   } catch (error: unknown) {
     if (nodeErrorCode(error) === "ENOENT") return {ok: true, path, lines: []};

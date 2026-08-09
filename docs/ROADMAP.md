@@ -1450,7 +1450,9 @@ dependency is the frozen external oracle used by compatibility CI.
   behavior. The independent review then extended ADR 0032 so only complete
   option-safe argv forms receive read-only status: Doctor repair is guarded,
   Git output/external-program options and ripgrep preprocessors are denied,
-  and sed inspection is limited to strict range printing.
+  and sed inspection is limited to strict range printing. ADR 0039 also
+  requires pre-open type inspection plus non-blocking descriptor validation,
+  closing the FIFO-before-`fstat` denial-of-service path.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

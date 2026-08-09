@@ -1,6 +1,8 @@
+import {execFileSync} from "node:child_process";
 import {mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {CommonsError} from "../src/contracts/index.js";
 import {
@@ -71,6 +73,42 @@ describe("bounded CLI file input", () => {
           details: {file: path},
         }),
       );
+    }
+  });
+
+  it.runIf(process.platform !== "win32")("rejects a FIFO without waiting for a writer", async () => {
+    const path = join(makeTemporaryDirectory(), "input.fifo");
+    execFileSync("mkfifo", [path]);
+    const moduleUrl = new URL("../dist/cli/file-input.js", import.meta.url).href;
+    const source = String.raw`
+      const {parentPort, workerData} = require("node:worker_threads");
+      void import(workerData.moduleUrl).then(({readCliFileInput}) => {
+        try {
+          readCliFileInput(workerData.path, {
+            label: "fixture file",
+            unreadableCode: "fixture_file_unreadable",
+            tooLargeCode: "fixture_file_too_large",
+          });
+          parentPort.postMessage({ok: true});
+        } catch (error) {
+          parentPort.postMessage({ok: false, code: error && error.code});
+        }
+      });
+    `;
+    const worker = new Worker(source, {eval: true, workerData: {moduleUrl, path}});
+    try {
+      const result = await Promise.race([
+        new Promise<Record<string, unknown>>((resolve, reject) => {
+          worker.once("message", resolve);
+          worker.once("error", reject);
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("FIFO read blocked")), 1_000),
+        ),
+      ]);
+      expect(result).toEqual({ok: false, code: "fixture_file_unreadable"});
+    } finally {
+      await worker.terminate();
     }
   });
 });

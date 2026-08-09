@@ -180,7 +180,12 @@ function lockStillMatches(
   let descriptor: number | null = null;
   try {
     try {
-      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(
+        path,
+        constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
+          | (constants.O_NOFOLLOW ?? 0),
+      );
     } catch {
       return false;
     }
@@ -199,7 +204,12 @@ function removeStaleLock(path: string): boolean {
   let descriptor: number | null = null;
   try {
     try {
-      descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+      descriptor = openSync(
+        path,
+        constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
+          | (constants.O_NOFOLLOW ?? 0),
+      );
     } catch (error: unknown) {
       return hasErrorCode(error, "ENOENT");
     }

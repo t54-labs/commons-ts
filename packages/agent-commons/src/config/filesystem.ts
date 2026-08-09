@@ -13,6 +13,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import {basename, dirname, join} from "node:path";
@@ -142,12 +143,30 @@ export function readBoundedTextFile(
       throw unsafe({parent: dirname(path)});
     }
   }
+  let fileBefore: ReturnType<typeof lstatSync>;
+  try {
+    fileBefore = followSymbolicLinks ? statSync(path) : lstatSync(path);
+  } catch (error: unknown) {
+    if (nodeErrorCode(error) === "ENOENT" && options.allowMissing === true) return null;
+    throw new CommonsError(`${label} cannot be read: ${path}`, {
+      code: options.unreadableCode ?? "config_file_unreadable",
+      details: {path},
+      cause: error,
+    });
+  }
+  if (
+    !fileBefore.isFile()
+    || (!followSymbolicLinks && fileBefore.isSymbolicLink())
+  ) {
+    throw unsafe();
+  }
   let descriptor: number | null = null;
   try {
     try {
       descriptor = openSync(
         path,
         constants.O_RDONLY
+          | (constants.O_NONBLOCK ?? 0)
           | (followSymbolicLinks ? 0 : (constants.O_NOFOLLOW ?? 0)),
       );
     } catch (error: unknown) {
@@ -175,16 +194,16 @@ export function readBoundedTextFile(
         parentMatches = false;
       }
     }
-    let pathMatchesDescriptor = true;
-    if (!followSymbolicLinks) {
-      try {
-        const pathMetadata = lstatSync(path);
-        pathMatchesDescriptor = !pathMetadata.isSymbolicLink()
-          && pathMetadata.dev === metadata.dev
-          && pathMetadata.ino === metadata.ino;
-      } catch {
-        pathMatchesDescriptor = false;
-      }
+    let pathMatchesDescriptor = false;
+    try {
+      const pathMetadata = followSymbolicLinks ? statSync(path) : lstatSync(path);
+      pathMatchesDescriptor = (followSymbolicLinks || !pathMetadata.isSymbolicLink())
+        && fileBefore.dev === metadata.dev
+        && fileBefore.ino === metadata.ino
+        && pathMetadata.dev === metadata.dev
+        && pathMetadata.ino === metadata.ino;
+    } catch {
+      pathMatchesDescriptor = false;
     }
     if (
       !metadata.isFile()
