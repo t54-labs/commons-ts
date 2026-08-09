@@ -1402,7 +1402,12 @@ dependency is the frozen external oracle used by compatibility CI.
   shortening defect; both now have direct regressions, and ADR 0030 makes active
   renewal expiry monotonic.
 - **M10.9:** Perform an independent architecture review, security review, and
-  operations review; resolve all release-blocking findings.
+  operations review; resolve all release-blocking findings. In progress. The
+  first architecture blocker is closed by ADR 0031: Relay event cursors are
+  bound to a persistent stream identity and audit-chain hash, validated before
+  reconciliation and again on SSE admission. A real backup/restore divergence
+  test proves safe reset even after replacement history reuses the same numeric
+  event ID, while the Python Relay table and index schema remains unchanged.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

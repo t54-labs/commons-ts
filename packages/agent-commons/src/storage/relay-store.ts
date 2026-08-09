@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {randomInt} from "node:crypto";
+import {randomInt, randomUUID} from "node:crypto";
 import {chmodSync, existsSync, mkdirSync, rmSync} from "node:fs";
 import {dirname} from "node:path";
 import type {CommonsPaths} from "../config/index.js";
@@ -26,6 +26,7 @@ import {
   canonicalJson,
   canonicalResourceId,
   handleHasUserPrefix,
+  hashAuditEvent,
   MAX_AGENT_HANDLE_LENGTH,
   makeCommonsId,
   profileFromName,
@@ -55,6 +56,7 @@ export interface OpenRelayStoreOptions {
   now?: DateFactory;
   nowSeconds?: () => number;
   makeId?: (prefix: CommonsIdPrefix) => string;
+  makeStreamId?: () => string;
   randomIndex?: (maximumExclusive: number) => number;
   requireUserPrefix?: boolean;
   backupMaxAgeSeconds?: number;
@@ -94,6 +96,7 @@ export interface RelayStatus {
   project_id: string;
   agents: number;
   active_leases: number;
+  event_stream: RelayEventStreamDescriptor;
   features: Record<string, boolean>;
   security_model: {
     authentication: "shared_bearer_token";
@@ -101,6 +104,12 @@ export interface RelayStatus {
     project_authorization: "trusted_team_namespace";
     trust_boundary: "single_trusted_team";
   };
+}
+
+export interface RelayEventStreamDescriptor {
+  stream_id: string;
+  latest_event_id: number;
+  latest_event_hash: string | null;
 }
 
 export interface RelayOperationalStatus {
@@ -156,6 +165,13 @@ export interface RelayStore extends RelayConsoleOperations {
   listTasks(projectId: string, options?: RelayTaskListOptions): RelayTaskRecord[];
   getTask(projectId: string, taskId: string): RelayTaskRecord;
   eventsAfter(projectId: string, afterEventId: number, limit?: number): RelayEvent[];
+  eventStreamDescriptor(projectId: string): RelayEventStreamDescriptor;
+  validateEventCursor(
+    projectId: string,
+    eventId: number,
+    streamId: string | null,
+    eventHash: string | null,
+  ): RelayEventStreamDescriptor;
   status(projectId: string): RelayStatus;
   close(): void;
 }
@@ -173,6 +189,60 @@ interface ResourceRow {
 interface LeaseRow {
   lease_id: string;
   expires_at: number;
+}
+
+interface RelayAuditHashRow {
+  event_id: number;
+  project_id: string | null;
+  event_type: string;
+  actor_agent_id: string | null;
+  resource_id: string | null;
+  payload: string;
+  created_at: string;
+}
+
+const EVENT_STREAM_ID_KEY = "event_stream_id";
+const EVENT_HASH_CHAIN_MARKER = "event_hash_chain_v3";
+const EVENT_HASH_KEY_PREFIX = "event_hash_v3:";
+const EVENT_HASH_HEAD_KEY = "event_hash_head_v3";
+const EVENT_HASH_GENESIS = "0".repeat(64);
+
+interface RelayEventHashHead {
+  event_id: number;
+  event_hash: string;
+}
+
+function relayEventHashHead(database: Database.Database): RelayEventHashHead | null {
+  const raw = database
+    .prepare("SELECT value FROM relay_meta WHERE key = ?")
+    .pluck()
+    .get(EVENT_HASH_HEAD_KEY);
+  if (raw === undefined) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(String(raw));
+  } catch (error: unknown) {
+    throw new CommonsError("Relay audit hash head is invalid", {
+      code: "relay_audit_chain_invalid",
+      cause: error,
+    });
+  }
+  if (
+    value === null
+    || typeof value !== "object"
+    || !Number.isSafeInteger((value as {event_id?: unknown}).event_id)
+    || Number((value as {event_id?: unknown}).event_id) < 0
+    || typeof (value as {event_hash?: unknown}).event_hash !== "string"
+    || !/^[0-9a-f]{64}$/u.test(String((value as {event_hash?: unknown}).event_hash))
+  ) {
+    throw new CommonsError("Relay audit hash head is invalid", {
+      code: "relay_audit_chain_invalid",
+    });
+  }
+  return {
+    event_id: Number((value as {event_id: number}).event_id),
+    event_hash: String((value as {event_hash: string}).event_hash),
+  };
 }
 
 function setPrivateFileMode(path: string): void {
@@ -305,6 +375,124 @@ function ensureProjectRecord(
     .run(projectId, humanizeProjectId(projectId), timestamp, timestamp, timestamp);
 }
 
+function relayAuditHashPayload(row: {
+  project_id: string | null;
+  actor_agent_id: string | null;
+  resource_id: string | null;
+  payload: string;
+}): Record<string, unknown> {
+  return {
+    project_id: row.project_id,
+    actor_agent_id: row.actor_agent_id,
+    resource_id: row.resource_id,
+    payload_json: row.payload,
+  };
+}
+
+function ensureEventStreamIdentity(
+  database: Database.Database,
+  migration: MigrationStatementRunner,
+  makeStreamId: () => string,
+): string {
+  const existing = database
+    .prepare("SELECT value FROM relay_meta WHERE key = ?")
+    .pluck()
+    .get(EVENT_STREAM_ID_KEY);
+  if (existing !== undefined) {
+    const streamId = String(existing);
+    if (!/^stream_[0-9a-f]{32}$/u.test(streamId)) {
+      throw new CommonsError("Relay event stream identity is invalid", {
+        code: "invalid_event_stream_identity",
+      });
+    }
+    return streamId;
+  }
+  const streamId = makeStreamId();
+  if (!/^stream_[0-9a-f]{32}$/u.test(streamId)) {
+    throw new CommonsError("Relay event stream identity factory returned an invalid id", {
+      code: "invalid_event_stream_identity",
+    });
+  }
+  migration.run("event-stream.identity", () =>
+    database
+      .prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)")
+      .run(EVENT_STREAM_ID_KEY, streamId),
+  );
+  return streamId;
+}
+
+function advanceAuditEventChain(database: Database.Database): RelayEventHashHead {
+  const head = relayEventHashHead(database) ?? {
+    event_id: 0,
+    event_hash: EVENT_HASH_GENESIS,
+  };
+  if (head.event_id > 0) {
+    const eventExists = database
+      .prepare("SELECT 1 FROM audit_events WHERE event_id = ?")
+      .pluck()
+      .get(head.event_id);
+    const storedHeadHash = database
+      .prepare("SELECT value FROM relay_meta WHERE key = ?")
+      .pluck()
+      .get(`${EVENT_HASH_KEY_PREFIX}${String(head.event_id)}`);
+    if (!eventExists || storedHeadHash !== head.event_hash) {
+      throw new CommonsError("Relay audit hash head does not match the audit log", {
+        code: "relay_audit_chain_invalid",
+        details: {event_id: head.event_id},
+      });
+    }
+  }
+  const rows = database
+    .prepare("SELECT * FROM audit_events WHERE event_id > ? ORDER BY event_id ASC")
+    .all(head.event_id) as RelayAuditHashRow[];
+  const readHash = database
+    .prepare("SELECT value FROM relay_meta WHERE key = ?")
+    .pluck();
+  const writeHash = database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)");
+  let previousHash = head.event_hash;
+  let latestEventId = head.event_id;
+  for (const row of rows) {
+    const expectedHash = hashAuditEvent(
+      previousHash,
+      row.event_type,
+      relayAuditHashPayload(row),
+      row.created_at,
+    );
+    const key = `${EVENT_HASH_KEY_PREFIX}${String(row.event_id)}`;
+    const storedHash = readHash.get(key);
+    if (storedHash === undefined) {
+      writeHash.run(key, expectedHash);
+    } else if (storedHash !== expectedHash) {
+      throw new CommonsError(`Relay audit hash chain is invalid at event ${row.event_id}`, {
+        code: "relay_audit_chain_invalid",
+        details: {event_id: row.event_id},
+        remediation: "Restore a verified Relay backup before restarting the service.",
+      });
+    }
+    previousHash = expectedHash;
+    latestEventId = row.event_id;
+  }
+  const nextHead = {event_id: latestEventId, event_hash: previousHash};
+  database
+    .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+    .run(EVENT_HASH_HEAD_KEY, canonicalJson(nextHead));
+  return nextHead;
+}
+
+function ensureAuditEventChain(
+  database: Database.Database,
+  migration: MigrationStatementRunner,
+): void {
+  migration.run("audit-chain.backfill-and-verify", () => advanceAuditEventChain(database));
+  if (!markerExists(database, EVENT_HASH_CHAIN_MARKER)) {
+    migration.run("audit-chain.marker", () =>
+      database
+        .prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)")
+        .run(EVENT_HASH_CHAIN_MARKER, "applied"),
+    );
+  }
+}
+
 function appendRelayAudit(
   database: Database.Database,
   eventType: string,
@@ -315,12 +503,48 @@ function appendRelayAudit(
   resourceId: string | null = null,
 ): void {
   if (projectId) ensureProjectRecord(database, projectId, createdAt);
-  database
+  const head = advanceAuditEventChain(database);
+  const previousHash = head.event_hash;
+  if (!/^[0-9a-f]{64}$/u.test(previousHash)) {
+    throw new CommonsError("Relay audit hash chain is unavailable", {
+      code: "relay_audit_chain_invalid",
+    });
+  }
+  const payloadJson = canonicalJson(payload);
+  const eventHash = hashAuditEvent(
+    previousHash,
+    eventType,
+    relayAuditHashPayload({
+      project_id: projectId,
+      actor_agent_id: actorAgentId,
+      resource_id: resourceId,
+      payload: payloadJson,
+    }),
+    createdAt,
+  );
+  const result = database
     .prepare(
-      `INSERT INTO audit_events(project_id, event_type, actor_agent_id, resource_id, payload, created_at)
-       VALUES(?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO audit_events(
+         project_id, event_type, actor_agent_id, resource_id, payload, created_at
+       ) VALUES(?, ?, ?, ?, ?, ?)`,
     )
-    .run(projectId, eventType, actorAgentId, resourceId, canonicalJson(payload), createdAt);
+    .run(
+      projectId,
+      eventType,
+      actorAgentId,
+      resourceId,
+      payloadJson,
+      createdAt,
+    );
+  database
+    .prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)")
+    .run(`${EVENT_HASH_KEY_PREFIX}${String(result.lastInsertRowid)}`, eventHash);
+  database
+    .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
+    .run(
+      EVENT_HASH_HEAD_KEY,
+      canonicalJson({event_id: Number(result.lastInsertRowid), event_hash: eventHash}),
+    );
 }
 
 function parseAuditPayload(value: string): Record<string, unknown> {
@@ -627,6 +851,8 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   const now = options.now ?? (() => new Date());
   const nowSeconds = options.nowSeconds ?? (() => now().getTime() / 1_000);
   const makeId = options.makeId ?? ((prefix: CommonsIdPrefix) => makeCommonsId(prefix));
+  const makeStreamId = options.makeStreamId
+    ?? (() => `stream_${randomUUID().replaceAll("-", "").toLowerCase()}`);
   const randomIndex = options.randomIndex ?? randomInt;
   const requireUserPrefix = options.requireUserPrefix ?? true;
   const backupMaxAgeSeconds = options.backupMaxAgeSeconds ?? 86_400;
@@ -640,6 +866,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     });
   }
   const database = new Database(path, {timeout: 30_000});
+  let eventStreamId = "";
   try {
     protectDatabaseFiles(path);
     database.pragma("foreign_keys = ON");
@@ -655,12 +882,14 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       .transaction(() => {
         migration.execScript("base-schema", RELAY_SCHEMA);
         relaySchemaVersion(database);
+        eventStreamId = ensureEventStreamIdentity(database, migration, makeStreamId);
         ensureAgentColumns(database, migration);
         ensureMessageColumns(database, migration);
         ensureMessageAudience(database, now, migration);
         ensureMessageReceipts(database, now, migration);
         ensureProjects(database, now, migration);
         normalizeExistingResources(database, now, nowSeconds, migration);
+        ensureAuditEventChain(database, migration);
         migration.run("schema-version", () =>
           database
             .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
@@ -673,6 +902,12 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     database.close();
     protectDatabaseFiles(path);
     throw error;
+  }
+  if (!eventStreamId) {
+    database.close();
+    throw new CommonsError("Relay event stream identity was not initialized", {
+      code: "invalid_event_stream_identity",
+    });
   }
 
   let closed = false;
@@ -994,6 +1229,94 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   });
   const consoleOperations = createRelayConsoleOperations({database, now, nowSeconds});
 
+  function eventHashForId(eventId: number): string | null {
+    const value = database
+      .prepare("SELECT value FROM relay_meta WHERE key = ?")
+      .pluck()
+      .get(`${EVENT_HASH_KEY_PREFIX}${String(eventId)}`);
+    return value === undefined ? null : String(value);
+  }
+
+  function requiredEventHashForId(eventId: number): string {
+    const eventHash = eventHashForId(eventId);
+    if (!/^[0-9a-f]{64}$/u.test(eventHash ?? "")) {
+      throw new CommonsError(`Relay audit hash is unavailable for event ${eventId}`, {
+        code: "relay_audit_chain_invalid",
+        details: {event_id: eventId},
+      });
+    }
+    return eventHash!;
+  }
+
+  function eventStreamDescriptor(projectId: string): RelayEventStreamDescriptor {
+    const latestEventId = database
+      .prepare(
+        "SELECT event_id FROM audit_events WHERE project_id = ? ORDER BY event_id DESC LIMIT 1",
+      )
+      .pluck()
+      .get(projectId);
+    const eventId = latestEventId === undefined ? 0 : Number(latestEventId);
+    const eventHash = eventId === 0 ? null : requiredEventHashForId(eventId);
+    return {
+      stream_id: eventStreamId,
+      latest_event_id: eventId,
+      latest_event_hash: eventHash,
+    };
+  }
+
+  function eventStreamResetRequired(
+    projectId: string,
+    reason: string,
+  ): never {
+    throw new RelayDenied(
+      "Relay event cursor must be reset before this subscription can resume",
+      {project_id: projectId, reason, ...eventStreamDescriptor(projectId)},
+      "event_stream_reset_required",
+    );
+  }
+
+  function validateEventCursor(
+    projectId: string,
+    eventId: number,
+    streamId: string | null,
+    eventHash: string | null,
+  ): RelayEventStreamDescriptor {
+    if (!Number.isSafeInteger(eventId) || eventId < 0) {
+      throw new RelayError("invalid event cursor", {code: "invalid_event_cursor"});
+    }
+    if (streamId !== null && !/^stream_[0-9a-f]{32}$/u.test(streamId)) {
+      throw new RelayError("invalid event stream identity", {
+        code: "invalid_event_cursor_binding",
+      });
+    }
+    if (eventHash !== null && !/^[0-9a-f]{64}$/u.test(eventHash)) {
+      throw new RelayError("invalid event cursor hash", {
+        code: "invalid_event_cursor_binding",
+      });
+    }
+    if (streamId !== null && streamId !== eventStreamId) {
+      eventStreamResetRequired(projectId, "stream_identity_changed");
+    }
+    if (eventId === 0) {
+      if (eventHash !== null) eventStreamResetRequired(projectId, "zero_cursor_has_hash");
+      return eventStreamDescriptor(projectId);
+    }
+    if (streamId === null || eventHash === null) {
+      eventStreamResetRequired(projectId, "cursor_binding_missing");
+    }
+    const eventExists = database
+      .prepare(
+        "SELECT 1 FROM audit_events WHERE project_id = ? AND event_id = ?",
+      )
+      .pluck()
+      .get(projectId, eventId);
+    if (!eventExists) eventStreamResetRequired(projectId, "cursor_event_missing");
+    if (eventHashForId(eventId) !== eventHash) {
+      eventStreamResetRequired(projectId, "cursor_history_diverged");
+    }
+    return eventStreamDescriptor(projectId);
+  }
+
   function operationalStatus(): RelayOperationalStatus {
     const expected = [...RELAY_MIGRATION_MARKERS];
     try {
@@ -1157,16 +1480,34 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
       const rows = database
         .prepare(
-          `SELECT * FROM audit_events
-           WHERE project_id = ? AND event_id > ?
-           ORDER BY event_id ASC
+          `SELECT audit_events.*, agents.handle AS actor_handle, agents.runtime AS actor_runtime
+           FROM audit_events
+           LEFT JOIN agents
+             ON agents.project_id = audit_events.project_id
+            AND agents.agent_id = audit_events.actor_agent_id
+           WHERE audit_events.project_id = ? AND audit_events.event_id > ?
+           ORDER BY audit_events.event_id ASC
            LIMIT ?`,
         )
         .all(projectId, afterEventId, effectiveLimit) as Array<
-        Omit<RelayEvent, "payload"> & {payload: string}
+        RelayAuditHashRow & {actor_handle: string | null; actor_runtime: string | null}
       >;
-      return rows.map((event) => ({...event, payload: parseAuditPayload(event.payload)}));
+      return rows.map((event): RelayEvent => ({
+        event_id: event.event_id,
+        project_id: event.project_id,
+        event_type: event.event_type,
+        actor_agent_id: event.actor_agent_id,
+        actor_handle: event.actor_handle,
+        actor_runtime: event.actor_runtime,
+        resource_id: event.resource_id,
+        payload: parseAuditPayload(event.payload),
+        stream_id: eventStreamId,
+        event_hash: requiredEventHashForId(event.event_id),
+        created_at: event.created_at,
+      }));
     },
+    eventStreamDescriptor,
+    validateEventCursor,
     status: (projectId) => ({
       ok: true,
       service: "commons-relay",
@@ -1183,6 +1524,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
           .pluck()
           .get(projectId, nowSeconds()),
       ),
+      event_stream: eventStreamDescriptor(projectId),
       features: {
         inbox_envelope: true,
         message_audience: true,
@@ -1193,6 +1535,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         remote_tasks: true,
         durable_events: true,
         sse_events: true,
+        bound_event_cursors: true,
         console: true,
       },
       security_model: {

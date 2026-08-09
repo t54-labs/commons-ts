@@ -557,7 +557,7 @@ describe("migration statement fault injection", () => {
 
   it("rolls back and recovers the legacy Relay database at every statement boundary", async () => {
     const boundaries = await exerciseFaultMatrix(relayScenario);
-    expect(boundaries).toHaveLength(45);
+    expect(boundaries).toHaveLength(48);
   }, 60_000);
 
   it("rolls back and recovers subscription state at every statement boundary", async () => {

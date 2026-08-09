@@ -80,6 +80,42 @@ describe("Relay durable SSE replay", () => {
     );
     expect(messageEventMatch).not.toBeNull();
     const messageEventId = Number(messageEventMatch![1]);
+    const messageEventData = firstBody
+      .split("\n\n")
+      .map((frame) => frame.split("\n").find((line) => line.startsWith("data: "))?.slice(6))
+      .filter((value): value is string => value !== undefined)
+      .map((value) => JSON.parse(value) as Record<string, unknown>)
+      .find((event) => event["event_id"] === messageEventId)!;
+    expect(messageEventData).toMatchObject({
+      stream_id: expect.stringMatching(/^stream_[0-9a-f]{32}$/u),
+      event_hash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    });
+    const checkpoint = await fetch(
+      `${address.url}/v1/events/checkpoint?project_id=fixture&after=${String(messageEventId)}`
+        + `&binding=v1&stream_id=${String(messageEventData["stream_id"])}`
+        + `&event_hash=${String(messageEventData["event_hash"])}`,
+      {headers},
+    );
+    expect(checkpoint.status).toBe(200);
+    expect(await checkpoint.json()).toMatchObject({
+      stream_id: messageEventData["stream_id"],
+      latest_event_id: messageEventId,
+      latest_event_hash: messageEventData["event_hash"],
+    });
+    const divergent = await fetch(
+      `${address.url}/v1/events/checkpoint?project_id=fixture&after=${String(messageEventId)}`
+        + `&binding=v1&stream_id=${String(messageEventData["stream_id"])}`
+        + `&event_hash=${"f".repeat(64)}`,
+      {headers},
+    );
+    expect(divergent.status).toBe(409);
+    expect(await divergent.json()).toMatchObject({
+      error_code: "event_stream_reset_required",
+      details: {
+        reason: "cursor_history_diverged",
+        stream_id: messageEventData["stream_id"],
+      },
+    });
 
     await fetch(`${address.url}/v1/messages/${String(message["message_id"])}/ack`, {
       method: "POST",

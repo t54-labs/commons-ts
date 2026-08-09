@@ -97,6 +97,11 @@ export interface RecordRemoteSubscriptionEventResult {
   event_id: number;
 }
 
+export interface ResetRemoteSubscriptionResult {
+  events_deleted: number;
+  snapshots_deleted: number;
+}
+
 export interface RemoteSubscriptionStore {
   readonly path: string;
   schemaVersion(): number;
@@ -104,6 +109,7 @@ export interface RemoteSubscriptionStore {
   saveSnapshot(snapshot: RemoteSubscriptionSnapshot): void;
   getSnapshot(scope: RemoteSubscriptionScope): RemoteSubscriptionSnapshot | null;
   listEvents(scope: RemoteSubscriptionScope, afterEventId?: number): RemoteSubscriptionEventRecord[];
+  resetStream(scope: RemoteSubscriptionScope): ResetRemoteSubscriptionResult;
   upsertTarget(target: UpsertRemoteSubscriptionTarget): RemoteSubscriptionTarget;
   getAgentBinding(scope: RemoteSubscriptionScope): string | null;
   getTarget(scope: RemoteSubscriptionScope): RemoteSubscriptionTarget | null;
@@ -494,6 +500,28 @@ export function openRemoteSubscriptionStore(
     },
   );
 
+  const resetStreamTransaction = database.transaction(
+    (scope: RemoteSubscriptionScope): ResetRemoteSubscriptionResult => {
+      requireScope(scope);
+      const events = database
+        .prepare(
+          `DELETE FROM subscription_events
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .run(scope.remote, scope.project, scope.subscriber);
+      const snapshots = database
+        .prepare(
+          `DELETE FROM subscription_snapshots
+           WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?`,
+        )
+        .run(scope.remote, scope.project, scope.subscriber);
+      return {
+        events_deleted: events.changes,
+        snapshots_deleted: snapshots.changes,
+      };
+    },
+  );
+
   return {
     path,
     schemaVersion: () => schemaVersion,
@@ -521,6 +549,7 @@ export function openRemoteSubscriptionStore(
         .all(scope.remote, scope.project, scope.subscriber, afterEventId) as EventRow[];
       return rows.map(eventFromRow);
     },
+    resetStream: (scope) => resetStreamTransaction.immediate(scope),
     upsertTarget: (target) => upsertTargetTransaction.immediate(target),
     getAgentBinding: (scope) => {
       requireScope(scope);

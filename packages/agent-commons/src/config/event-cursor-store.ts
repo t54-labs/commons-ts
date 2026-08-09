@@ -26,11 +26,13 @@ interface EventCursorEntry {
   project: string;
   subscriber: string;
   event_id: number;
+  stream_id: string | null;
+  event_hash: string | null;
   updated_at: string;
 }
 
 interface EventCursorConfiguration {
-  version: 1;
+  version: 2;
   cursors: Record<string, EventCursorEntry>;
 }
 
@@ -57,6 +59,18 @@ export interface EventCursorSaveResult {
   updated_at: string;
 }
 
+export interface EventCursorCheckpoint {
+  event_id: number;
+  stream_id: string | null;
+  event_hash: string | null;
+  updated_at: string | null;
+}
+
+export interface EventCursorBinding {
+  stream_id: string | null;
+  event_hash: string | null;
+}
+
 export interface EventCursorStoreOptions {
   paths: CommonsPaths;
   now?: DateFactory;
@@ -65,7 +79,20 @@ export interface EventCursorStoreOptions {
 
 export interface EventCursorStore {
   get(remote: string, project: string, subscriber: string): number;
-  save(remote: string, project: string, subscriber: string, eventId: number): EventCursorSaveResult;
+  getCheckpoint(remote: string, project: string, subscriber: string): EventCursorCheckpoint;
+  save(
+    remote: string,
+    project: string,
+    subscriber: string,
+    eventId: number,
+    binding?: EventCursorBinding,
+  ): EventCursorSaveResult;
+  reset(
+    remote: string,
+    project: string,
+    subscriber: string,
+    streamId: string,
+  ): EventCursorSaveResult;
   acquireSubscriber(remote: string, project: string, subscriber: string): () => void;
   acquireSubscriptionMutation(remote: string, project: string, subscriber: string): () => void;
 }
@@ -284,7 +311,15 @@ function acquireFileLock(
   }
 }
 
-function parseEntry(value: unknown, path: string): EventCursorEntry {
+function validStreamId(value: unknown): value is string {
+  return typeof value === "string" && /^stream_[0-9a-f]{32}$/u.test(value);
+}
+
+function validEventHash(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
+}
+
+function parseEntry(value: unknown, path: string, version: 1 | 2): EventCursorEntry {
   if (
     !isRecord(value) ||
     typeof value["remote"] !== "string" ||
@@ -296,13 +331,41 @@ function parseEntry(value: unknown, path: string): EventCursorEntry {
   ) {
     throw invalidConfiguration(path);
   }
+  const eventId = Number(value["event_id"]);
+  const streamId = version === 1 ? null : value["stream_id"];
+  const eventHash = version === 1 ? null : value["event_hash"];
+  if (
+    (streamId !== null && !validStreamId(streamId))
+    || (eventHash !== null && !validEventHash(eventHash))
+    || (eventHash !== null && streamId === null)
+    || (eventId > 0 && (streamId === null) !== (eventHash === null))
+    || (eventId === 0 && eventHash !== null)
+  ) {
+    throw invalidConfiguration(path);
+  }
   return {
     remote: value["remote"],
     project: value["project"],
     subscriber: value["subscriber"],
-    event_id: Number(value["event_id"]),
+    event_id: eventId,
+    stream_id: streamId,
+    event_hash: eventHash,
     updated_at: value["updated_at"],
   };
+}
+
+function validateBinding(binding: EventCursorBinding, eventId: number): void {
+  if (
+    (binding.stream_id !== null && !validStreamId(binding.stream_id))
+    || (binding.event_hash !== null && !validEventHash(binding.event_hash))
+    || (binding.event_hash !== null && binding.stream_id === null)
+    || (eventId > 0 && (binding.stream_id === null) !== (binding.event_hash === null))
+    || (eventId === 0 && binding.event_hash !== null)
+  ) {
+    throw new CommonsError("event cursor binding is invalid", {
+      code: "invalid_event_cursor_binding",
+    });
+  }
 }
 
 export function createEventCursorStore(options: EventCursorStoreOptions): EventCursorStore {
@@ -311,22 +374,27 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
 
   function load(): EventCursorConfiguration {
     ensureBaseDirectories(options.paths);
-    if (!existsSync(options.paths.eventCursors)) return {version: 1, cursors: {}};
+    if (!existsSync(options.paths.eventCursors)) return {version: 2, cursors: {}};
     let value: unknown;
     try {
       value = JSON.parse(readFileSync(options.paths.eventCursors, "utf8"));
     } catch (error: unknown) {
       throw invalidConfiguration(options.paths.eventCursors, error);
     }
-    if (!isRecord(value) || value["version"] !== 1 || !isRecord(value["cursors"])) {
+    if (
+      !isRecord(value)
+      || (value["version"] !== 1 && value["version"] !== 2)
+      || !isRecord(value["cursors"])
+    ) {
       throw invalidConfiguration(options.paths.eventCursors);
     }
+    const version = value["version"];
     return {
-      version: 1,
+      version: 2,
       cursors: Object.fromEntries(
         Object.entries(value["cursors"]).map(([key, entry]) => [
           key,
-          parseEntry(entry, options.paths.eventCursors),
+          parseEntry(entry, options.paths.eventCursors, version),
         ]),
       ),
     };
@@ -352,9 +420,19 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
   }
 
   function get(remote: string, project: string, subscriber: string): number {
+    return getCheckpoint(remote, project, subscriber).event_id;
+  }
+
+  function getCheckpoint(
+    remote: string,
+    project: string,
+    subscriber: string,
+  ): EventCursorCheckpoint {
     const key = cursorKey(remote, project, subscriber);
     const entry = load().cursors[key];
-    if (!entry) return 0;
+    if (!entry) {
+      return {event_id: 0, stream_id: null, event_hash: null, updated_at: null};
+    }
     if (
       entry.remote !== remote ||
       entry.project !== project ||
@@ -362,7 +440,12 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
     ) {
       throw invalidConfiguration(options.paths.eventCursors);
     }
-    return entry.event_id;
+    return {
+      event_id: entry.event_id,
+      stream_id: entry.stream_id,
+      event_hash: entry.event_hash,
+      updated_at: entry.updated_at,
+    };
   }
 
   function save(
@@ -370,12 +453,14 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
     project: string,
     subscriber: string,
     eventId: number,
+    binding?: EventCursorBinding,
   ): EventCursorSaveResult {
     if (!Number.isSafeInteger(eventId) || eventId < 0) {
       throw new CommonsError("event id must be a non-negative safe integer", {
         code: "invalid_event_cursor",
       });
     }
+    if (binding !== undefined) validateBinding(binding, eventId);
     const key = cursorKey(remote, project, subscriber);
     ensureBaseDirectories(options.paths);
     const releaseLock = acquireFileLock(`${options.paths.eventCursors}.lock`, {
@@ -393,15 +478,48 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
           details: {event_id: eventId, previous_event_id: previousEventId},
         });
       }
-      const updatedAt = eventId === previousEventId && previous
-        ? previous.updated_at
-        : utcTimestamp(now);
-      if (!previous || eventId > previousEventId) {
+      const nextStreamId = binding === undefined
+        ? (eventId === previousEventId ? (previous?.stream_id ?? null) : null)
+        : binding.stream_id;
+      const nextEventHash = binding === undefined
+        ? (eventId === previousEventId ? (previous?.event_hash ?? null) : null)
+        : binding.event_hash;
+      if (
+        previous !== undefined
+        && previous.stream_id !== null
+        && nextStreamId !== null
+        && previous.stream_id !== nextStreamId
+      ) {
+        throw new CommonsError("event cursor belongs to a different Relay event stream", {
+          code: "event_stream_mismatch",
+          remediation: "Reset the subscription before accepting events from another stream.",
+        });
+      }
+      if (
+        previous !== undefined
+        && eventId === previousEventId
+        && previous.event_hash !== null
+        && nextEventHash !== null
+        && previous.event_hash !== nextEventHash
+      ) {
+        throw new CommonsError("event cursor was replayed with a different hash", {
+          code: "event_cursor_conflict",
+          details: {event_id: eventId},
+        });
+      }
+      const changed = !previous
+        || eventId !== previousEventId
+        || nextStreamId !== previous.stream_id
+        || nextEventHash !== previous.event_hash;
+      const updatedAt = changed ? utcTimestamp(now) : previous.updated_at;
+      if (changed) {
         configuration.cursors[key] = {
           remote,
           project,
           subscriber,
           event_id: eventId,
+          stream_id: nextStreamId,
+          event_hash: nextEventHash,
           updated_at: updatedAt,
         };
         saveConfiguration(configuration);
@@ -412,6 +530,48 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
         project,
         subscriber,
         event_id: eventId,
+        previous_event_id: previousEventId,
+        updated_at: updatedAt,
+      };
+    } finally {
+      releaseLock();
+    }
+  }
+
+  function reset(
+    remote: string,
+    project: string,
+    subscriber: string,
+    streamId: string,
+  ): EventCursorSaveResult {
+    validateBinding({stream_id: streamId, event_hash: null}, 0);
+    const key = cursorKey(remote, project, subscriber);
+    ensureBaseDirectories(options.paths);
+    const releaseLock = acquireFileLock(`${options.paths.eventCursors}.lock`, {
+      timeoutMs: CONFIGURATION_LOCK_TIMEOUT_MS,
+      busyCode: "event_cursor_lock_timeout",
+      busyMessage: "timed out waiting for the event cursor store lock",
+    });
+    try {
+      const configuration = load();
+      const previousEventId = configuration.cursors[key]?.event_id ?? 0;
+      const updatedAt = utcTimestamp(now);
+      configuration.cursors[key] = {
+        remote,
+        project,
+        subscriber,
+        event_id: 0,
+        stream_id: streamId,
+        event_hash: null,
+        updated_at: updatedAt,
+      };
+      saveConfiguration(configuration);
+      return {
+        ok: true,
+        remote,
+        project,
+        subscriber,
+        event_id: 0,
         previous_event_id: previousEventId,
         updated_at: updatedAt,
       };
@@ -449,5 +609,12 @@ export function createEventCursorStore(options: EventCursorStoreOptions): EventC
     );
   }
 
-  return {get, save, acquireSubscriber, acquireSubscriptionMutation};
+  return {
+    get,
+    getCheckpoint,
+    save,
+    reset,
+    acquireSubscriber,
+    acquireSubscriptionMutation,
+  };
 }

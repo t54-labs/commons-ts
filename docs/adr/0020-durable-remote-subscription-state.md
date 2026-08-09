@@ -71,10 +71,12 @@ If event persistence fails, the cursor does not advance. If reconciliation
 fails transiently, the durable event and cursor remain and reconciliation is
 retried before a new stream is accepted.
 
-Snapshot event IDs never move backwards. If the cursor file is lost while the
-SQLite journal and snapshot survive, older replayed events are accepted
-idempotently and current Relay state may refresh the snapshot without lowering
-its recorded high-water mark.
+Snapshot event IDs never move backwards within one bound Relay event stream.
+ADR 0031 supersedes the unbound cursor-loss behavior: when a generation-capable
+Relay cannot validate a surviving cursor binding, Commons clears the stale
+journal and snapshot before resetting to event zero. A deliberate rewind that
+retains the validated `stream_id` may still replay older events idempotently
+without lowering the snapshot high-water mark.
 
 ## Consequences
 

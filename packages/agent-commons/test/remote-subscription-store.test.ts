@@ -166,6 +166,35 @@ describe("remote subscription store", () => {
     }
   });
 
+  it("clears a divergent stream journal and snapshot without deleting the Agent target", () => {
+    const {store, scope, event} = fixture();
+    try {
+      store.upsertTarget({...scope, agent_id: "agent_reader"});
+      store.recordEvent({...scope, event, received_at: "2026-08-07T09:30:01Z"});
+      store.saveSnapshot({
+        ...scope,
+        agent_id: "agent_reader",
+        event_id: event.event_id,
+        reason: "event",
+        state: {status: {ok: true}},
+        reconciled_at: "2026-08-07T09:30:02Z",
+      });
+
+      expect(store.resetStream(scope)).toEqual({events_deleted: 1, snapshots_deleted: 1});
+      expect(store.listEvents(scope)).toEqual([]);
+      expect(store.getSnapshot(scope)).toBeNull();
+      expect(store.getTarget(scope)).toEqual(expect.objectContaining({
+        ...scope,
+        agent_id: "agent_reader",
+        enabled: true,
+      }));
+      expect(store.getAgentBinding(scope)).toBe("agent_reader");
+      expect(store.resetStream(scope)).toEqual({events_deleted: 0, snapshots_deleted: 0});
+    } finally {
+      store.close();
+    }
+  });
+
   it("rejects cross-Project and conflicting event replays", () => {
     const {store, scope, event} = fixture();
     try {

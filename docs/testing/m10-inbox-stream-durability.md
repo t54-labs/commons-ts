@@ -50,6 +50,16 @@ from event zero must rebuild the cursor, classify every journal write as an
 idempotent duplicate, and finish at the same high-water mark. An invalid remote
 SSE cursor must return bounded HTTP 400 JSON rather than open a stream.
 
+The restore-divergence scenario takes a verified Relay backup at event 2,
+accepts an original event 3, and persists that bound cursor and snapshot. It
+then restores the backup and publishes a different event 3. The replacement
+Relay has the same database stream identity and numeric high-water mark, so a
+maximum-ID check alone would pass. The checkpoint hash must instead return
+`event_stream_reset_required`. Before any replacement-state reconciliation,
+the subscriber deletes the stale event journal and snapshot, resets its cursor
+to zero, preserves its enabled Agent target, and replays only replacement
+events 1-3.
+
 Both Relay and subscription databases pass SQLite integrity checks at the end.
 
 ## Test boundary

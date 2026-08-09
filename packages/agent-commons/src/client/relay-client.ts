@@ -33,7 +33,11 @@ import {
   relayLeaseTtlSeconds,
 } from "../core/index.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
-import type {RelayEventStreamOptions, RelayEventTransport} from "./event-transport.js";
+import type {
+  RelayEventStreamDescriptor,
+  RelayEventStreamOptions,
+  RelayEventTransport,
+} from "./event-transport.js";
 import {parseRelayEventStream} from "./sse.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -150,6 +154,9 @@ export interface RelayClient extends RelayEventTransport {
   ): Promise<RelayTaskRecord>;
   listTasks(options?: RelayTaskListOptions, project?: string): Promise<RelayTaskRecord[]>;
   getTask(taskId: string, project?: string): Promise<RelayTaskRecord>;
+  validateEventCursor(
+    options?: RelayEventStreamOptions,
+  ): Promise<RelayEventStreamDescriptor | null>;
   streamEvents(options?: RelayEventStreamOptions): AsyncGenerator<RelayEvent>;
   close(): Promise<void>;
 }
@@ -1269,6 +1276,64 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     });
   }
 
+  async function validateEventCursor(
+    streamOptions: RelayEventStreamOptions = {},
+  ): Promise<RelayEventStreamDescriptor | null> {
+    const project = resolveProject(streamOptions.project);
+    const afterEventId = streamOptions.afterEventId ?? 0;
+    if (!Number.isSafeInteger(afterEventId) || afterEventId < 0) {
+      throw new RemoteClientError("event cursor must be a non-negative safe integer", {
+        code: "invalid_event_cursor",
+      });
+    }
+    const binding = streamOptions.cursorBinding ?? {streamId: null, eventHash: null};
+    let response: unknown;
+    try {
+      response = await request<unknown>({
+        method: "GET",
+        path: "/v1/events/checkpoint",
+        project,
+        query: {
+          after: afterEventId,
+          binding: "v1",
+          stream_id: binding.streamId ?? undefined,
+          event_hash: binding.eventHash ?? undefined,
+        },
+      });
+    } catch (error: unknown) {
+      if (
+        error instanceof RemoteClientError
+        && (error.code === "relay_http_404" || Number(error.details["http_status"]) === 404)
+      ) {
+        return null;
+      }
+      throw error;
+    }
+    if (
+      !isRecord(response)
+      || typeof response["stream_id"] !== "string"
+      || !/^stream_[0-9a-f]{32}$/u.test(response["stream_id"])
+      || !Number.isSafeInteger(response["latest_event_id"])
+      || Number(response["latest_event_id"]) < 0
+      || (
+        response["latest_event_hash"] !== null
+        && (
+          typeof response["latest_event_hash"] !== "string"
+          || !/^[0-9a-f]{64}$/u.test(response["latest_event_hash"])
+        )
+      )
+    ) {
+      throw new RemoteClientError("Relay event checkpoint response is invalid", {
+        code: "relay_invalid_response",
+      });
+    }
+    return {
+      streamId: response["stream_id"],
+      latestEventId: Number(response["latest_event_id"]),
+      latestEventHash: response["latest_event_hash"] as string | null,
+    };
+  }
+
   async function* streamEvents(
     streamOptions: RelayEventStreamOptions = {},
   ): AsyncGenerator<RelayEvent> {
@@ -1280,6 +1345,19 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     if (!Number.isSafeInteger(afterEventId) || afterEventId < 0) {
       throw new RemoteClientError("event cursor must be a non-negative safe integer", {
         code: "invalid_event_cursor",
+      });
+    }
+    const cursorBinding = streamOptions.cursorBinding ?? {streamId: null, eventHash: null};
+    if (
+      (cursorBinding.streamId !== null
+        && !/^stream_[0-9a-f]{32}$/u.test(cursorBinding.streamId))
+      || (cursorBinding.eventHash !== null
+        && !/^[0-9a-f]{64}$/u.test(cursorBinding.eventHash))
+      || (cursorBinding.eventHash !== null && cursorBinding.streamId === null)
+      || (afterEventId === 0 && cursorBinding.eventHash !== null)
+    ) {
+      throw new RemoteClientError("event cursor binding is invalid", {
+        code: "invalid_event_cursor_binding",
       });
     }
     const remote = currentRemote();
@@ -1310,6 +1388,13 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
           Authorization: `Bearer ${options.config.tokenFor(remote)}`,
           "Last-Event-ID": String(afterEventId),
           "User-Agent": userAgent,
+          "X-Commons-Event-Binding": "v1",
+          ...(cursorBinding.streamId === null
+            ? {}
+            : {"X-Commons-Event-Stream-ID": cursorBinding.streamId}),
+          ...(cursorBinding.eventHash === null
+            ? {}
+            : {"X-Commons-Event-Hash": cursorBinding.eventHash}),
           "X-Commons-Project": project,
         },
         dispatcher: dispatcherFor(url),
@@ -1430,6 +1515,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     updateTask,
     listTasks,
     getTask,
+    validateEventCursor,
     streamEvents,
     close: async () => {
       if (closed) return;

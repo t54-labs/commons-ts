@@ -248,6 +248,7 @@ export const RELAY_SCHEMA_COLUMNS: Readonly<Record<string, readonly string[]>> =
 export const RELAY_MIGRATION_MARKERS = [
   "message_audience_backfill_v1",
   "message_receipts_backfill_v2",
+  "event_hash_chain_v3",
 ] as const;
 
 export const RELAY_SCHEMA_VERSION_KEY = "typescript_schema_version";

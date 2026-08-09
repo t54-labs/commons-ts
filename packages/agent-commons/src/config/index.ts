@@ -30,6 +30,8 @@ export type {
 } from "./remote-config-store.js";
 export {createEventCursorStore} from "./event-cursor-store.js";
 export type {
+  EventCursorBinding,
+  EventCursorCheckpoint,
   EventCursorSaveResult,
   EventCursorStore,
   EventCursorStoreOptions,

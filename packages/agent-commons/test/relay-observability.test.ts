@@ -71,8 +71,8 @@ describe("Relay operational observability", () => {
         migrations: {
           expected_version: 1,
           current_version: 1,
-          expected: 2,
-          applied: 2,
+          expected: 3,
+          applied: 3,
           pending: [],
           uncertain_legacy_broadcast_receipts: 0,
         },

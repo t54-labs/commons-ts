@@ -369,7 +369,7 @@ describe("Relay HTTP client", () => {
       requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
       if (request.url?.startsWith("/v1/events")) {
         response.writeHead(404, {"Content-Type": "application/json"});
-        response.end(JSON.stringify({error: "not found"}));
+        response.end(JSON.stringify({error: "not found", error_code: "not_found"}));
         return;
       }
       if (request.method === "POST" && request.url === "/v1/console/session") {
@@ -408,8 +408,10 @@ describe("Relay HTTP client", () => {
     });
     clients.push(client);
 
+    await expect(client.validateEventCursor()).resolves.toBeNull();
     await expect(client.streamEvents().next()).resolves.toEqual({done: false, value: event});
     expect(requests).toEqual([
+      "GET /v1/events/checkpoint?after=0&binding=v1&project_id=fixture",
       "GET /v1/events?project_id=fixture&after=0",
       "POST /v1/console/session",
       "GET /v1/console/events?project_id=fixture&after=0",

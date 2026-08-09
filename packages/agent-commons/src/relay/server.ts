@@ -81,6 +81,45 @@ function projectHeader(request: FastifyRequest): string {
   return (Array.isArray(value) ? (value[0] ?? "") : (value ?? "")).trim();
 }
 
+function optionalHeader(request: FastifyRequest, name: string): string | null {
+  const value = request.headers[name];
+  const normalized = (Array.isArray(value) ? value[0] : value)?.trim() ?? "";
+  return normalized || null;
+}
+
+function eventCursorBinding(
+  request: FastifyRequest,
+  query: Record<string, unknown>,
+): {
+  requested: boolean;
+  streamId: string | null;
+  eventHash: string | null;
+} {
+  function reconcileBindingValue(queryKey: string, headerName: string): string | null {
+    const fromQuery = query[queryKey] === undefined ? null : String(query[queryKey]).trim() || null;
+    const fromHeader = optionalHeader(request, headerName);
+    if (fromQuery !== null && fromHeader !== null && fromQuery !== fromHeader) {
+      throw new RelayError("event cursor binding mismatch", {
+        code: "invalid_event_cursor_binding",
+      });
+    }
+    return fromQuery ?? fromHeader;
+  }
+  const version = reconcileBindingValue("binding", "x-commons-event-binding");
+  const streamId = reconcileBindingValue("stream_id", "x-commons-event-stream-id");
+  const eventHash = reconcileBindingValue("event_hash", "x-commons-event-hash");
+  if (version === null && streamId === null && eventHash === null) {
+    return {requested: false, streamId: null, eventHash: null};
+  }
+  if (version !== "v1") {
+    throw new RelayError("unsupported event cursor binding", {
+      code: "invalid_event_cursor_binding",
+      remediation: "Upgrade the Commons client or omit unsupported cursor-binding headers.",
+    });
+  }
+  return {requested: true, streamId, eventHash};
+}
+
 function reconcileProjectContext(primary: unknown, header: string): string {
   const bodyOrQuery = String(primary ?? "").trim();
   if (bodyOrQuery && header && bodyOrQuery !== header) {
@@ -463,10 +502,11 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
   async function streamActivityEvents(
     request: FastifyRequest,
     reply: FastifyReply,
-    loadEvents: (afterEventId: number) => ReturnType<RelayStore["consoleEventsAfter"]>,
+    loadEvents: (afterEventId: number) => Array<{event_id: number}>,
+    initialAfterEventId?: number,
   ): Promise<void> {
     const query = request.query as Record<string, unknown>;
-    let afterEventId = eventCursor(request, query);
+    let afterEventId = initialAfterEventId ?? eventCursor(request, query);
     const controller = new AbortController();
     const response = reply.raw;
     const closeStream = (): void => controller.abort();
@@ -767,14 +807,50 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
   );
 
   app.get(
+    "/v1/events/checkpoint",
+    {schema: {querystring: RelayProjectQuerySchema}},
+    async (request) => {
+      requireAuth(request);
+      const query = request.query as Record<string, unknown>;
+      const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
+      const afterEventId = eventCursor(request, query);
+      const binding = eventCursorBinding(request, query);
+      if (!binding.requested) {
+        throw new RelayError("event cursor binding is required", {
+          code: "invalid_event_cursor_binding",
+        });
+      }
+      return store.validateEventCursor(
+        projectId,
+        afterEventId,
+        binding.streamId,
+        binding.eventHash,
+      );
+    },
+  );
+
+  app.get(
     "/v1/events",
     {schema: {querystring: RelayProjectQuerySchema}},
     async (request, reply) => {
       requireAuth(request);
       const query = request.query as Record<string, unknown>;
       const projectId = reconcileProjectContext(query["project_id"], projectHeader(request));
-      await streamActivityEvents(request, reply, (afterEventId) =>
-        store.consoleEventsAfter(projectId, afterEventId, eventBatchSize),
+      const afterEventId = eventCursor(request, query);
+      const binding = eventCursorBinding(request, query);
+      if (binding.requested) {
+        store.validateEventCursor(
+          projectId,
+          afterEventId,
+          binding.streamId,
+          binding.eventHash,
+        );
+      }
+      await streamActivityEvents(
+        request,
+        reply,
+        (cursor) => store.eventsAfter(projectId, cursor, eventBatchSize),
+        afterEventId,
       );
     },
   );

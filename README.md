@@ -19,8 +19,9 @@ The completed vertical slices currently include:
 
 - Node 24/npm workspace, configuration, identity, scope, SQLite, and local
   Agent foundations;
-- Relay Agent identity, durable messaging, durable SSE subscriptions, and
-  atomic fenced leases;
+- Relay Agent identity, durable messaging, generation-bound SSE subscriptions
+  that detect restored or divergent history before reconciliation, and atomic
+  fenced leases;
 - local task, versioned-plan, direct-message, broadcast, reply, per-Agent ACK,
   frozen audience, cursor-paginated inbox, receipt summary, archive lookup, and
   context publish/request/show lifecycles plus artifact attach/list/show with

@@ -165,6 +165,9 @@ describe("Relay SQLite store migrations", () => {
     expect(
       created.prepare("SELECT key FROM relay_meta ORDER BY key").pluck().all(),
     ).toEqual([
+      "event_hash_chain_v3",
+      "event_hash_head_v3",
+      "event_stream_id",
       "message_audience_backfill_v1",
       "message_receipts_backfill_v2",
       "typescript_schema_version",

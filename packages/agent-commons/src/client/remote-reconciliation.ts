@@ -9,7 +9,7 @@ import type {
   RemoteSubscriptionStore,
 } from "../storage/index.js";
 import type {RelayEvent} from "../contracts/index.js";
-import type {ReconciliationReason} from "./event-subscriber.js";
+import type {EventStreamReset, ReconciliationReason} from "./event-subscriber.js";
 import {runEventSubscriber} from "./event-subscriber.js";
 import type {RelayEventTransport} from "./event-transport.js";
 import type {RelayClient, RemoteInboxResult} from "./relay-client.js";
@@ -38,6 +38,7 @@ export interface RemoteReconciliationService {
   readonly subscriber: string;
   readonly agentId: string;
   applyEvent(event: RelayEvent): void;
+  resetStream(reset: EventStreamReset): void;
   reconcile(reason: ReconciliationReason, eventId: number): Promise<void>;
 }
 
@@ -155,6 +156,9 @@ export function createRemoteReconciliationService(
       });
       options.onEventPersisted?.(event, result);
     },
+    resetStream: () => {
+      options.store.resetStream({remote, project, subscriber});
+    },
     reconcile: async (reason, eventId) => {
       const [status, agents, inbox, tasks, leases] = await Promise.all([
         options.client.status(project),
@@ -204,6 +208,7 @@ export async function runRemoteSubscription(options: RunRemoteSubscriptionOption
     project: service.project,
     signal: options.signal,
     applyEvent: service.applyEvent,
+    onStreamReset: service.resetStream,
     reconcile: service.reconcile,
     ...(options.onConnectionError ? {onConnectionError: options.onConnectionError} : {}),
     ...(options.retryDelaysMs ? {retryDelaysMs: options.retryDelaysMs} : {}),

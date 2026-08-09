@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {mkdtempSync, renameSync, rmSync, writeFileSync} from "node:fs";
+import {copyFileSync, mkdtempSync, renameSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -7,6 +7,7 @@ import {
   createRelayClient,
   createRemoteReconciliationService,
   runEventSubscriber,
+  runRemoteSubscription,
   type RelayClient,
   type RelayEventTransport,
 } from "../src/client/index.js";
@@ -32,6 +33,7 @@ interface DurabilityFixture {
   clientPaths: CommonsPaths;
   projectId: string;
   readerId: string;
+  relayPaths: CommonsPaths;
   senderId: string;
   sent: Array<{body: string; message_id: string}>;
   server: RelayServer;
@@ -130,6 +132,7 @@ async function createFixture(messageCount: number): Promise<DurabilityFixture> {
     clientPaths,
     projectId,
     readerId,
+    relayPaths,
     senderId,
     sent,
     server,
@@ -413,4 +416,154 @@ describe("inbox and stream durability", () => {
       await fixture.close();
     }
   }, 60_000);
+
+  it("resets the journal before reconciliation when a restored Relay reuses numeric event ids", async () => {
+    const fixture = await createFixture(0);
+    const scope = {
+      remote: "default",
+      project: fixture.projectId,
+      subscriber: fixture.readerId,
+    };
+    const subscriptionStore = openRemoteSubscriptionStore({paths: fixture.clientPaths});
+    const cursorStore = createEventCursorStore({paths: fixture.clientPaths});
+    const backupPath = join(fixture.relayPaths.relay, "backups", "before-divergence.db");
+    let replacementStore: RelayStore | null = null;
+    let replacementServer: RelayServer | null = null;
+    let replacementClient: RelayClient | null = null;
+    try {
+      subscriptionStore.upsertTarget({...scope, agent_id: fixture.readerId});
+      await fixture.store.backup(backupPath);
+      const originalMessage = await fixture.client.sendMessage({
+        sender_agent_id: fixture.senderId,
+        recipient: "broadcast",
+        body: "original branch after backup",
+      }, fixture.projectId);
+      const firstController = new AbortController();
+      await runRemoteSubscription({
+        client: fixture.client,
+        cursorStore,
+        store: subscriptionStore,
+        subscriber: fixture.readerId,
+        agentId: fixture.readerId,
+        project: fixture.projectId,
+        signal: AbortSignal.any([firstController.signal, AbortSignal.timeout(10_000)]),
+        retryDelaysMs: [0],
+        healthyStreamMinimumMs: 0,
+        jitter: () => 0,
+        onReconciled: (snapshot) => {
+          if (snapshot.reason === "event" && snapshot.event_id >= 3) firstController.abort();
+        },
+      });
+      const originalCheckpoint = cursorStore.getCheckpoint(
+        "default",
+        fixture.projectId,
+        fixture.readerId,
+      );
+      expect(originalCheckpoint).toMatchObject({
+        event_id: 3,
+        stream_id: expect.stringMatching(/^stream_[0-9a-f]{32}$/u),
+        event_hash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      });
+      expect(subscriptionStore.listEvents(scope).at(-1)?.event.payload).toMatchObject({
+        message_id: originalMessage.message_id,
+      });
+
+      const port = Number(new URL(fixture.address).port);
+      await fixture.client.close();
+      await fixture.server.close();
+      fixture.store.close();
+      for (const candidate of [
+        fixture.relayPaths.relayDatabase,
+        `${fixture.relayPaths.relayDatabase}-wal`,
+        `${fixture.relayPaths.relayDatabase}-shm`,
+      ]) {
+        rmSync(candidate, {force: true});
+      }
+      copyFileSync(backupPath, fixture.relayPaths.relayDatabase);
+      replacementStore = openRelayStore({
+        paths: fixture.relayPaths,
+        now: () => new Date("2026-08-09T05:10:00Z"),
+        requireUserPrefix: false,
+      });
+      replacementServer = createRelayServer({
+        paths: fixture.relayPaths,
+        store: replacementStore,
+        token: "durability-secret",
+        eventBatchSize: 73,
+        eventPollIntervalMs: 1,
+        eventStreamLifetimeMs: 300,
+      });
+      await replacementServer.listen({host: "127.0.0.1", port});
+      const replacementConfig = createRemoteConfigStore({
+        paths: fixture.clientPaths,
+        environment: {COMMONS_RELAY_TOKEN: "durability-secret"},
+      });
+      replacementClient = createRelayClient({
+        config: replacementConfig,
+        environment: {},
+        eventStreamTimeoutMs: 2_000,
+      });
+      const replacementMessage = await replacementClient.sendMessage({
+        sender_agent_id: fixture.senderId,
+        recipient: "broadcast",
+        body: "replacement branch after restore",
+      }, fixture.projectId);
+      expect(maximumEventId(replacementStore.path, fixture.projectId)).toBe(3);
+
+      const reconciliationOrder: Array<{reason: string; event_id: number}> = [];
+      const replayController = new AbortController();
+      await runRemoteSubscription({
+        client: replacementClient,
+        cursorStore,
+        store: subscriptionStore,
+        subscriber: fixture.readerId,
+        agentId: fixture.readerId,
+        project: fixture.projectId,
+        signal: AbortSignal.any([replayController.signal, AbortSignal.timeout(10_000)]),
+        retryDelaysMs: [0],
+        healthyStreamMinimumMs: 0,
+        jitter: () => 0,
+        onReconciled: (snapshot) => {
+          reconciliationOrder.push({reason: snapshot.reason, event_id: snapshot.event_id});
+          if (snapshot.reason === "event" && snapshot.event_id === 3) replayController.abort();
+        },
+      });
+
+      expect(reconciliationOrder[0]).toEqual({reason: "startup", event_id: 0});
+      const replayed = subscriptionStore.listEvents(scope);
+      expect(replayed.map((record) => record.event.event_id)).toEqual([1, 2, 3]);
+      expect(replayed.at(-1)?.event.payload).toMatchObject({
+        message_id: replacementMessage.message_id,
+      });
+      expect(replayed.some(
+        (record) =>
+          (record.event.payload as Record<string, unknown>)["message_id"]
+            === originalMessage.message_id,
+      )).toBe(false);
+      expect(subscriptionStore.getTarget(scope)).toMatchObject({
+        agent_id: fixture.readerId,
+        enabled: true,
+      });
+      const replacementCheckpoint = cursorStore.getCheckpoint(
+        "default",
+        fixture.projectId,
+        fixture.readerId,
+      );
+      expect(replacementCheckpoint).toMatchObject({
+        event_id: 3,
+        stream_id: originalCheckpoint.stream_id,
+        event_hash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      });
+      expect(replacementCheckpoint.event_hash).not.toBe(originalCheckpoint.event_hash);
+      expect(subscriptionStore.getSnapshot(scope)).toMatchObject({event_id: 3, reason: "event"});
+      expect(replacementStore.integrityCheck()).toBe("ok");
+      assertDatabaseIntegrity(subscriptionStore.path);
+    } finally {
+      await replacementClient?.close();
+      await replacementServer?.close();
+      replacementStore?.close();
+      subscriptionStore.close();
+      await fixture.close();
+    }
+  }, 30_000);
 });

@@ -1,5 +1,10 @@
 export {createRelayClient} from "./relay-client.js";
-export type {RelayEventStreamOptions, RelayEventTransport} from "./event-transport.js";
+export type {
+  RelayEventCursorBinding,
+  RelayEventStreamDescriptor,
+  RelayEventStreamOptions,
+  RelayEventTransport,
+} from "./event-transport.js";
 export type {
   CreateRelayClientOptions,
   RelayClient,
@@ -12,6 +17,7 @@ export type {
 } from "./relay-client.js";
 export {runEventSubscriber} from "./event-subscriber.js";
 export type {
+  EventStreamReset,
   ReconciliationReason,
   RunEventSubscriberOptions,
 } from "./event-subscriber.js";

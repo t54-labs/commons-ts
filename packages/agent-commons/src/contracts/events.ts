@@ -2,6 +2,8 @@ import Type from "typebox";
 import Schema from "typebox/schema";
 
 const NullableNonEmptyString = Type.Union([Type.String({minLength: 1}), Type.Null()]);
+const EventStreamId = Type.String({pattern: "^stream_[0-9a-f]{32}$"});
+const EventHash = Type.String({pattern: "^[0-9a-f]{64}$"});
 
 export const RelayEventSchema = Type.Object(
   {
@@ -13,6 +15,8 @@ export const RelayEventSchema = Type.Object(
     actor_runtime: Type.Optional(NullableNonEmptyString),
     resource_id: NullableNonEmptyString,
     payload: Type.Object({}, {additionalProperties: true}),
+    stream_id: Type.Optional(EventStreamId),
+    event_hash: Type.Optional(EventHash),
     created_at: Type.String({
       pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z$",
     }),

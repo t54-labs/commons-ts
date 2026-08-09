@@ -55,6 +55,7 @@ export type {
 export type {
   OpenRemoteSubscriptionStoreOptions,
   RecordRemoteSubscriptionEventResult,
+  ResetRemoteSubscriptionResult,
   RemoteSubscriptionEventRecord,
   RemoteSubscriptionScope,
   RemoteSubscriptionSnapshot,
@@ -156,6 +157,7 @@ export type {
   RelayAgentPayload,
   RelayAgentPresence,
   RelayAgentRecord,
+  RelayEventStreamDescriptor,
   RelayOperationalStatus,
   RelayStatus,
   RelayStore,

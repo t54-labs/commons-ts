@@ -110,6 +110,11 @@ describe("durable reconnecting event subscriber", () => {
     });
     const persisted = cursorStore.get("default", "fixture", "agent_reader");
     expect(persisted).toBeGreaterThan(0);
+    expect(cursorStore.getCheckpoint("default", "fixture", "agent_reader")).toMatchObject({
+      event_id: persisted,
+      stream_id: expect.stringMatching(/^stream_[0-9a-f]{32}$/u),
+      event_hash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    });
     expect(firstEvents.some((event) => event.event_type === "message.sent")).toBe(true);
 
     await client.sendMessage({
@@ -162,6 +167,87 @@ describe("durable reconnecting event subscriber", () => {
     expect(reasons[0]).toBe("startup");
     expect(reasons).toContain("event");
     expect(reasons.at(-1)).toBe("reconnect");
+  });
+
+  it("clears durable subscription state before resetting a divergent cursor", async () => {
+    const paths = createCommonsPaths({
+      COMMONS_HOME: join(makeTemporaryDirectory(), "client-home"),
+    });
+    const cursorStore = createEventCursorStore({paths});
+    const oldStream = `stream_${"1".repeat(32)}`;
+    const replacementStream = `stream_${"2".repeat(32)}`;
+    cursorStore.reset("default", "fixture", "agent_reader", oldStream);
+    cursorStore.save("default", "fixture", "agent_reader", 5, {
+      stream_id: oldStream,
+      event_hash: "a".repeat(64),
+    });
+    const controller = new AbortController();
+    const sequence: string[] = [];
+    let validations = 0;
+    const transport: RelayEventTransport = {
+      remoteName: "default",
+      resolveProject: () => "fixture",
+      validateEventCursor: async () => {
+        validations += 1;
+        if (validations === 1) {
+          throw new RemoteClientError("cursor diverged", {
+            code: "event_stream_reset_required",
+            details: {
+              stream_id: replacementStream,
+              reason: "cursor_history_diverged",
+              latest_event_id: 1,
+              latest_event_hash: "b".repeat(64),
+            },
+          });
+        }
+        return {
+          streamId: replacementStream,
+          latestEventId: 1,
+          latestEventHash: "b".repeat(64),
+        };
+      },
+      streamEvents: async function* () {
+        yield {
+          event_id: 1,
+          project_id: "fixture",
+          event_type: "message.sent",
+          actor_agent_id: "agent_writer",
+          resource_id: "msg_new",
+          payload: {message_id: "msg_new"},
+          stream_id: replacementStream,
+          event_hash: "b".repeat(64),
+          created_at: "2026-08-09T10:10:00Z",
+        };
+      },
+    };
+
+    await runEventSubscriber({
+      transport,
+      cursorStore,
+      subscriber: "agent_reader",
+      signal: controller.signal,
+      retryDelaysMs: [0],
+      healthyStreamMinimumMs: 0,
+      jitter: () => 0,
+      onStreamReset: () => {
+        sequence.push("clear-state");
+        expect(cursorStore.get("default", "fixture", "agent_reader")).toBe(5);
+      },
+      applyEvent: () => {
+        sequence.push("apply-event");
+      },
+      reconcile: (reason, eventId) => {
+        sequence.push(`${reason}:${String(eventId)}`);
+        if (reason === "event") controller.abort();
+      },
+    });
+
+    expect(sequence).toEqual(["clear-state", "startup:0", "apply-event", "event:1"]);
+    expect(cursorStore.getCheckpoint("default", "fixture", "agent_reader")).toMatchObject({
+      event_id: 1,
+      stream_id: replacementStream,
+      event_hash: "b".repeat(64),
+    });
   });
 
   it("does not escalate backoff across healthy stream rollovers", async () => {

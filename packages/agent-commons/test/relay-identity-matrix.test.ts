@@ -234,7 +234,12 @@ function normalizedRemoteEvidence(value: unknown, roots: readonly string[]): unk
     return value.map((item) => normalizedRemoteEvidence(item, roots));
   }
   if (value !== null && typeof value === "object") {
-    const intentionalRelayExtensions = new Set(["durable_events", "sse_events"]);
+    const intentionalRelayExtensions = new Set([
+      "bound_event_cursors",
+      "durable_events",
+      "event_stream",
+      "sse_events",
+    ]);
     const dynamicNumbers = new Set([
       "expires_at",
       "last_seen_seconds",
@@ -346,8 +351,13 @@ async function successfulRemoteCommandContract(
     (status as Record<string, unknown>)["authenticated"] as Record<string, unknown>
   )["features"] as Record<string, unknown>;
   if (relayRuntime.label === "typescript") {
-    expect(relayFeatures).toMatchObject({durable_events: true, sse_events: true});
+    expect(relayFeatures).toMatchObject({
+      bound_event_cursors: true,
+      durable_events: true,
+      sse_events: true,
+    });
   } else {
+    expect(relayFeatures).not.toHaveProperty("bound_event_cursors");
     expect(relayFeatures).not.toHaveProperty("durable_events");
     expect(relayFeatures).not.toHaveProperty("sse_events");
   }

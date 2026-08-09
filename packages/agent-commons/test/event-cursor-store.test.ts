@@ -91,7 +91,65 @@ describe("durable event cursor store", () => {
     expect(store.get("default", "platform", "agent_b")).toBe(7);
     expect(store.get("default", "another", "agent_a")).toBe(0);
     expect(statSync(paths.eventCursors).mode & 0o777).toBe(0o600);
-    expect(readFileSync(paths.eventCursors, "utf8")).toContain('"version": 1');
+    expect(readFileSync(paths.eventCursors, "utf8")).toContain('"version": 2');
+  });
+
+  it("migrates legacy cursors and only permits rollback through an explicit stream reset", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = createEventCursorStore({
+      paths,
+      now: () => new Date("2026-08-09T10:00:00Z"),
+    });
+    store.save("default", "platform", "agent_a", 42);
+    const legacy = JSON.parse(readFileSync(paths.eventCursors, "utf8")) as {
+      version: number;
+      cursors: Record<string, Record<string, unknown>>;
+    };
+    legacy.version = 1;
+    for (const entry of Object.values(legacy.cursors)) {
+      delete entry["stream_id"];
+      delete entry["event_hash"];
+    }
+    writeFileSync(paths.eventCursors, `${JSON.stringify(legacy)}\n`, {mode: 0o600});
+
+    const migrated = createEventCursorStore({
+      paths,
+      now: () => new Date("2026-08-09T10:00:00Z"),
+    });
+    expect(migrated.getCheckpoint("default", "platform", "agent_a")).toMatchObject({
+      event_id: 42,
+      stream_id: null,
+      event_hash: null,
+    });
+    const firstStream = `stream_${"1".repeat(32)}`;
+    const secondStream = `stream_${"2".repeat(32)}`;
+    const firstHash = "a".repeat(64);
+    migrated.reset("default", "platform", "agent_a", firstStream);
+    migrated.save("default", "platform", "agent_a", 1, {
+      stream_id: firstStream,
+      event_hash: firstHash,
+    });
+    expect(() => migrated.save("default", "platform", "agent_a", 1, {
+      stream_id: firstStream,
+      event_hash: "c".repeat(64),
+    })).toThrowError(expect.objectContaining({code: "event_cursor_conflict"}));
+    expect(() => migrated.save("default", "platform", "agent_a", 2, {
+      stream_id: secondStream,
+      event_hash: "b".repeat(64),
+    })).toThrowError(expect.objectContaining({code: "event_stream_mismatch"}));
+
+    expect(migrated.reset("default", "platform", "agent_a", secondStream)).toMatchObject({
+      event_id: 0,
+      previous_event_id: 1,
+    });
+    expect(migrated.getCheckpoint("default", "platform", "agent_a")).toEqual({
+      event_id: 0,
+      stream_id: secondStream,
+      event_hash: null,
+      updated_at: "2026-08-09T10:00:00Z",
+    });
+    expect(readFileSync(paths.eventCursors, "utf8")).toContain('"version": 2');
   });
 
   it("rejects cursor rollback and invalid event ids", () => {

@@ -563,6 +563,7 @@ function rewindCursor(harness: RuntimeHarness): void {
   for (const entry of Object.values(cursors)) {
     const cursor = object(entry, "event cursor");
     cursor["event_id"] = 0;
+    cursor["event_hash"] = null;
     cursor["updated_at"] = new Date().toISOString();
   }
   writeFileSync(path, `${JSON.stringify(configuration, null, 2)}\n`, {mode: 0o600});
