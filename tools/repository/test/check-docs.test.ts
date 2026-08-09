@@ -66,7 +66,7 @@ describe("TypeScript documentation checks", () => {
         "[guide](docs/guide.md)",
         "[section](#section)",
         "[external](https://example.com)",
-        "Use `/Users/example/project` or `/home/user/project`.",
+        "Use `/Users/example`, `/home/user/project`, `/home/node`, or `/home/node/.commons`.",
       ].join("\n"),
       "utf8",
     );

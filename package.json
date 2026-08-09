@@ -29,7 +29,7 @@
     "demo": "npm run build --workspace agent-commons && npm run demo --workspace @agent-commons/multi-agent-demo --",
     "render:poster": "npm run render:poster --workspace @agent-commons/video",
     "test": "npm run test --workspaces --if-present",
-    "test:all": "npm run test:compatibility && npm run test:gate:m8 && npm run test:gate:m9:assets && npm run test:gate:m9:video && npm run test:gate:m9:console && npm run test:gate:m9:repository && npm run check:parity && npm run test:gate:m10:fuzz && npm run test:gate:m10:leases && npm run test:gate:m10:durability && npm run test:gate:m10:migrations && npm run test:gate:m10:security",
+    "test:all": "npm run test:compatibility && npm run test:gate:m8 && npm run test:gate:m9:assets && npm run test:gate:m9:video && npm run test:gate:m9:console && npm run test:gate:m9:repository && npm run check:parity && npm run test:gate:m10:fuzz && npm run test:gate:m10:leases && npm run test:gate:m10:durability && npm run test:gate:m10:migrations && npm run test:gate:m10:security && npm run test:gate:m10:performance",
     "test:compatibility": "npm run test:gate:m7 && npm run test:gate:m9:demo",
     "test:console": "npm run test:gate:m9:console",
     "test:core": "npm test --workspace agent-commons",
@@ -46,6 +46,7 @@
     "test:gate:m10:leases": "npm run test:lease:stress --workspace agent-commons",
     "test:gate:m10:migrations": "npm run test:migration:faults --workspace agent-commons",
     "test:gate:m10:parity": "npm run check:parity && npm run test:core",
+    "test:gate:m10:performance": "npm run test:performance --workspace agent-commons",
     "test:gate:m10:security": "npm run test:security --workspace agent-commons",
     "test:repository": "npm run test:gate:m9:repository",
     "typecheck": "npm run typecheck --workspaces --if-present"

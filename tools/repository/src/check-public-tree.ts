@@ -95,8 +95,8 @@ const contentRules: ReadonlyArray<{rule: PrivacyRule; pattern: RegExp}> = [
 ];
 
 const privatePathPatterns = [
-  /\/Users\/(?!you(?:\/|$)|example(?:\/|$))[A-Za-z0-9._-]+/gu,
-  /\/home\/(?!user(?:\/|$)|example(?:\/|$))[A-Za-z0-9._-]+/gu,
+  /\/Users\/(?!(?:you|example)(?:\/|(?=[^A-Za-z0-9._-]|$)))[A-Za-z0-9._-]+/gu,
+  /\/home\/(?!(?:user|example|node)(?:\/|(?=[^A-Za-z0-9._-]|$)))[A-Za-z0-9._-]+/gu,
   /file:\/\/(?:\/Users|\/home)\//gu,
 ];
 const ipv4Pattern = /(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])/gu;

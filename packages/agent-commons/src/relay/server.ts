@@ -382,6 +382,21 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       throw error;
     }
   }
+  let databaseMutationTail: Promise<void> = Promise.resolve();
+  function databaseMutation<T>(
+    operation: RelayDatabaseOperation,
+    action: () => T,
+  ): Promise<T> {
+    const pending = databaseMutationTail.then(async () => {
+      await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
+      return databaseTransaction(operation, action);
+    });
+    databaseMutationTail = pending.then(
+      () => undefined,
+      () => undefined,
+    );
+    return pending;
+  }
   const app = Fastify({
     logger: false,
     genReqId: () => randomUUID(),
@@ -857,7 +872,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       requireAuth(request);
       const body = {...(request.body as RelayAgentPayload)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("agent_register", () => store.registerAgent(body));
+      return databaseMutation("agent_register", () => store.registerAgent(body));
     },
   );
 
@@ -868,7 +883,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       requireAuth(request);
       const body = {...(request.body as RelayAgentPayload)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      const presence = databaseTransaction("agent_heartbeat", () => store.heartbeatAgent(body));
+      const presence = await databaseMutation("agent_heartbeat", () => store.heartbeatAgent(body));
       observability.agentHeartbeat(presence.status);
       return presence;
     },
@@ -881,7 +896,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       requireAuth(request);
       const body = {...(request.body as Record<string, unknown>)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("message_send", () => store.sendMessage(body));
+      return databaseMutation("message_send", () => store.sendMessage(body));
     },
   );
 
@@ -893,7 +908,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as Record<string, unknown>)};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
       void reply.code(201);
-      return databaseTransaction("task_create", () => store.createTask(body));
+      return databaseMutation("task_create", () => store.createTask(body));
     },
   );
 
@@ -905,7 +920,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as Record<string, unknown>)};
       const params = request.params as {taskId: string};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("task_update", () => store.updateTask(params.taskId, body));
+      return databaseMutation("task_update", () => store.updateTask(params.taskId, body));
     },
   );
 
@@ -916,7 +931,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       requireAuth(request);
       const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("lease_acquire", () => store.acquireLease(body));
+      return databaseMutation("lease_acquire", () => store.acquireLease(body));
     },
   );
 
@@ -928,7 +943,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
       const params = request.params as {leaseId: string};
       body["project_id"] = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("lease_renew", () => store.renewLease(params.leaseId, body));
+      return databaseMutation("lease_renew", () => store.renewLease(params.leaseId, body));
     },
   );
 
@@ -940,7 +955,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as RelayLeasePayload)} as Record<string, unknown>;
       const params = request.params as {leaseId: string};
       const projectId = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("lease_release", () =>
+      return databaseMutation("lease_release", () =>
         store.releaseLease(
           params.leaseId,
           typeof body["holder_agent_id"] === "string" ? body["holder_agent_id"] : null,
@@ -959,7 +974,7 @@ export function createRelayServer(options: CreateRelayServerOptions): RelayServe
       const body = {...(request.body as Record<string, unknown>)};
       const params = request.params as {messageId: string};
       const projectId = reconcileProjectContext(body["project_id"], projectHeader(request));
-      return databaseTransaction("message_ack", () =>
+      return databaseMutation("message_ack", () =>
         store.ackMessage(
           params.messageId,
           body["agent_id"] === null || body["agent_id"] === undefined

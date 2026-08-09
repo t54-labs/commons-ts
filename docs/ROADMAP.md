@@ -1380,7 +1380,15 @@ dependency is the frozen external oracle used by compatibility CI.
   and fail closed instead of deleting or overwriting an unrecognized object.
 - **M10.7:** Benchmark startup, common CLI reads/writes, register, inbox, lease,
   large-project Console queries, SSE fanout, event-loop lag, memory, and
-  container size against explicit budgets and the Python baseline.
+  container size against explicit budgets and the Python baseline. Complete.
+  The local gate runs 21-sample CLI distributions against the frozen Python
+  oracle, a 500-Agent/1,000-broadcast SQLite fixture, direct and HTTP Console
+  reads, 24-way SSE and write bursts, RSS/database accounting, and an exact
+  npm-tarball image built from a digest-pinned Node 24 slim base. All absolute
+  and p50-relative budgets pass. ADR 0029 adds fair whole-transaction HTTP
+  mutation scheduling after the first run exposed a 602-millisecond burst
+  stall; the accepted run reduced event-loop p99/max to 42 milliseconds while
+  preserving lease, message, receipt, and audit atomicity.
 - **M10.8:** Run soak tests with Relay restart, subscriber restart, database
   contention, network partitions, clock changes, and machine sleep/wake.
 - **M10.9:** Perform an independent architecture review, security review, and

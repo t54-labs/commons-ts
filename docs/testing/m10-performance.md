@@ -1,0 +1,112 @@
+# M10 performance budgets
+
+## Purpose
+
+The M10.7 gate measures the shipped TypeScript CLI and Relay against explicit
+absolute budgets and the frozen Python 0.4 baseline. It also builds the exact
+npm tarball into the production non-root container. The gate fails on a
+missing oracle, missing Docker daemon, command error, container mismatch, or
+budget violation.
+
+Run it from the repository root with Node.js 24.14.0, npm 11.19.0, Docker, and
+the verified Python oracle:
+
+```bash
+COMMONS_PYTHON_CLI=/path/to/frozen/oracle/bin/commons \
+  npm run test:gate:m10:performance
+```
+
+The machine-readable report is written atomically to
+`.cache/performance/m10-performance-report.json`. The cache is local and is
+not a release artifact.
+
+## Workload
+
+The runner exercises:
+
+- 21 measured process launches per common CLI command after three warmups for
+  both TypeScript and Python;
+- five real Relay startups for each implementation;
+- one SQLite Project containing 500 Agents, 200 tasks, 100 active leases, and
+  1,000 broadcasts with immutable receipts for all registered Agents;
+- direct and authenticated HTTP Console overview, Project summary, 100-Agent,
+  and 100-broadcast queries against copies of that same database;
+- 24 authenticated SSE subscribers receiving one new durable event;
+- 24 concurrent broadcast writes while Node's event-loop delay histogram is
+  active;
+- process RSS growth and final SQLite size; and
+- an exact `npm pack` tarball installed into the pinned Node 24 slim image,
+  followed by image-size, non-root-user, and `commons version --json` checks.
+
+TypeScript and Python external Relays receive independent byte copies of the
+closed fixture database. This prevents one implementation's startup writes
+from changing the other's input.
+
+## Statistical model
+
+Absolute budgets use p95 for user-visible latency and p99 or maximum for event
+loop and SSE tail behavior. Cross-language ratios use p50 because process
+scheduling noise affects the two runtimes independently; absolute p95 budgets
+still reject TypeScript tail regressions. Twenty-one CLI samples ensure p95 is
+not merely the single maximum observation.
+
+Network transfer for the pinned base image is recorded separately from the
+container build budget. The image content is fixed by manifest digest, while
+registry throughput is infrastructure noise rather than Commons build work.
+
+## Budgets
+
+| Boundary | Budget |
+| --- | ---: |
+| TypeScript CLI startup p95 | 600 ms |
+| TypeScript CLI read p95 | 800 ms |
+| TypeScript CLI write p95 | 1,000 ms |
+| TypeScript/Python CLI p50 ratio | 4.5x |
+| TypeScript Relay startup p95 | 2,500 ms |
+| TypeScript/Python Relay startup p50 ratio | 5x |
+| Console query p95 | 250 ms |
+| TypeScript/Python Console p50 ratio | 4x |
+| 24-subscriber SSE fanout p95 / maximum | 300 / 750 ms |
+| Concurrent message HTTP p95 | 1,000 ms |
+| Event-loop p99 / maximum | 250 / 500 ms |
+| Relay RSS absolute / growth | 1,024 / 640 MiB |
+| SQLite database | 384 MiB |
+| Container image | 384 MiB |
+| Warm exact-tarball container build | 300 seconds |
+
+## Accepted baseline
+
+The 2026-08-09 acceptance run used macOS arm64, Node.js 24.14.0, Docker 28.3.2,
+and the frozen Python 0.4 oracle. Representative results were:
+
+| Measurement | Result |
+| --- | ---: |
+| TypeScript CLI startup p95 | 509 ms |
+| Highest TypeScript CLI read p95 | 351 ms |
+| Highest TypeScript CLI write p95 | 487 ms |
+| Highest TypeScript/Python CLI p50 ratio | 3.53x |
+| TypeScript Relay startup p95 | 428 ms |
+| Highest TypeScript Console HTTP p95 | 7.3 ms |
+| 24-subscriber SSE fanout p95 | 22.5 ms |
+| Concurrent message HTTP p95 | 524 ms |
+| Event-loop p99 / maximum | 42 / 42 ms |
+| Relay RSS absolute / growth | 216 / 114 MiB |
+| SQLite database | 95 MiB |
+| npm tarball / container image | 0.59 / 276 MiB |
+| Warm container build | 4.8 seconds |
+
+These measurements describe one accepted environment; the budgets are the
+portable release criteria. ADR 0029 records the fair HTTP mutation scheduler
+introduced after the first fixture produced a 602-millisecond event-loop
+stall.
+
+## Test boundary
+
+The gate uses loopback networking, temporary Commons homes, temporary SQLite
+databases, and temporary image tags. It removes child Relays, files, and images
+on success or failure. It does not contact a configured team Relay, publish an
+npm package or container, deploy production, or mutate user state.
+
+This gate measures bounded load and artifact size. Long elapsed-time restart,
+database contention, network partition, clock-change, and machine sleep/wake
+behavior belong to M10.8 soak testing.

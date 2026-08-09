@@ -22,8 +22,8 @@ export interface DocumentationFinding {
 }
 
 const privatePathPatterns = [
-  /\/Users\/(?!you(?:\/|$)|example(?:\/|$))[A-Za-z0-9._-]+/gu,
-  /\/home\/(?!user(?:\/|$)|example(?:\/|$))[A-Za-z0-9._-]+/gu,
+  /\/Users\/(?!(?:you|example)(?:\/|(?=[^A-Za-z0-9._-]|$)))[A-Za-z0-9._-]+/gu,
+  /\/home\/(?!(?:user|example|node)(?:\/|(?=[^A-Za-z0-9._-]|$)))[A-Za-z0-9._-]+/gu,
   /file:\/\/(?:\/Users|\/home)\//gu,
 ];
 

@@ -39,6 +39,7 @@ Run the smallest command that proves the affected boundary:
 | Prove 500+ message pagination, archive, SSE replay, and cursor recovery | `npm run test:gate:m10:durability` |
 | Fault every SQLite migration statement and prove rollback, backup, audit, and recovery | `npm run test:gate:m10:migrations` |
 | Exercise malicious inputs and the shared Codex/Claude Code/Cline installer ownership protocol | `npm run test:gate:m10:security` |
+| Benchmark CLI, Relay, Console, SSE, memory, SQLite, and the exact-tarball container against explicit budgets | `npm run test:gate:m10:performance` |
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 The [migration fault-injection matrix](../testing/m10-migration-fault-injection.md)
@@ -52,6 +53,10 @@ runtime dependency. The
 [compatibility gate](../testing/m7-compatibility-gate.md) and
 [frozen-oracle boundary](../testing/python-oracle-boundary.md) define the exact
 contract and verified bootstrap.
+
+The [M10 performance gate](../testing/m10-performance.md) additionally requires
+a running Docker daemon. It records results under `.cache/performance` and
+does not publish or deploy its temporary container image.
 
 Authenticated model-host gates are intentionally separate because they need
 credentials and can create bounded external model usage. They are not hidden

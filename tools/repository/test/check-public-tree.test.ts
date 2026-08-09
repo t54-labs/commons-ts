@@ -259,7 +259,7 @@ describe("TypeScript public-tree and history checks", () => {
     const root = repository();
     writeFileSync(
       join(root, "addresses.md"),
-      "127.0.0.1 0.0.0.0 192.0.2.10 198.51.100.20 203.0.113.30\n",
+      "127.0.0.1 0.0.0.0 192.0.2.10 198.51.100.20 203.0.113.30 /home/node /home/node/.commons\n",
       "utf8",
     );
     expect(scanCurrentTree(root, policy(root)).findings).toEqual([]);
