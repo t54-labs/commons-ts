@@ -72,7 +72,8 @@ export const legacyCommandMigrations = [
 const commandDocument = "docs/development/commands.md";
 const legacyBuildNames = new Set(["gnumakefile", "makefile"]);
 const directLegacyRuntime =
-  /(?:^|&&|\|\||;|\|)\s*(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:g?make|python(?:3(?:\.\d+)?)?)\b/u;
+  /(?:^|&&|\|\||;|\|)\s*(?:(?:env|sudo)\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=[^\s]+\s+)*(?:g?make|pip(?:3(?:\.\d+)?)?|python(?:3(?:\.\d+)?)?)(?:\.exe)?\b/u;
+const legacyExecutableName = /^(?:g?make|pip(?:3(?:\.\d+)?)?|python(?:3(?:\.\d+)?)?)(?:\.exe)?$/u;
 
 function packageScripts(path: string): Record<string, string> | null {
   const value = JSON.parse(readFileSync(path, "utf8")) as unknown;
@@ -101,6 +102,42 @@ function filePrefix(path: string): string {
   }
 }
 
+function shellSurface(path: string): boolean {
+  const name = basename(path).toLowerCase();
+  const extension = extname(path).toLowerCase();
+  return (
+    name.startsWith("dockerfile") ||
+    extension === ".sh" ||
+    (path.startsWith(".github/workflows/") && [".yaml", ".yml"].includes(extension))
+  );
+}
+
+function directShellLegacyRuntime(line: string): boolean {
+  let remainder = line.trim();
+  if (!remainder || remainder.startsWith("#")) return false;
+  remainder = remainder.replace(/^-\s+/u, "");
+  remainder = remainder.replace(/^run:\s*/iu, "");
+  remainder = remainder.replace(/^RUN\s+/u, "");
+  return remainder.split(/&&|\|\||[;|]/u).some((segment) => {
+    let commandLine = segment.trim();
+    for (;;) {
+      const assignment = commandLine.match(
+        /^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/u,
+      );
+      if (assignment) {
+        commandLine = commandLine.slice(assignment[0].length);
+        continue;
+      }
+      const wrapper = commandLine.match(/^(?:env|sudo)\s+/u);
+      if (!wrapper) break;
+      commandLine = commandLine.slice(wrapper[0].length);
+    }
+    const token = commandLine.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/u);
+    const command = token?.[1] ?? token?.[2] ?? token?.[3];
+    return command ? legacyExecutableName.test(basename(command)) : false;
+  });
+}
+
 export function scanEntrypoints(root: string): EntrypointFinding[] {
   const normalizedRoot = resolve(root);
   const findings: EntrypointFinding[] = [];
@@ -118,6 +155,13 @@ export function scanEntrypoints(root: string): EntrypointFinding[] {
       }
     } catch {
       continue;
+    }
+    if (shellSurface(path)) {
+      for (const [index, line] of readFileSync(absolute, "utf8").split("\n").entries()) {
+        if (directShellLegacyRuntime(line)) {
+          findings.push({path: `${path}#L${String(index + 1)}`, rule: "direct-legacy-runtime"});
+        }
+      }
     }
     if (lowerName !== "package.json") continue;
     let scripts: Record<string, string> | null;

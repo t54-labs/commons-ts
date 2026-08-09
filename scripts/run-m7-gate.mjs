@@ -4,10 +4,12 @@ import {spawnSync} from "node:child_process";
 const npmExecPath = process.env.npm_execpath;
 const pythonCli = process.env.COMMONS_PYTHON_CLI;
 const pythonBin = process.env.COMMONS_PYTHON_BIN;
+const pythonSource = process.env.COMMONS_PYTHON_SOURCE;
 
 assert.ok(npmExecPath, "npm_execpath is required");
 assert.ok(pythonCli, "COMMONS_PYTHON_CLI must point to the frozen Python oracle");
 assert.ok(pythonBin, "COMMONS_PYTHON_BIN must point to the frozen Python interpreter");
+assert.ok(pythonSource, "COMMONS_PYTHON_SOURCE must point to the frozen Python source");
 
 function run(label, args, environment, timeoutMs) {
   process.stdout.write(`\n[M7] ${label}\n`);
@@ -27,8 +29,15 @@ function run(label, args, environment, timeoutMs) {
 const sourceEnvironment = {...process.env};
 delete sourceEnvironment.COMMONS_PYTHON_CLI;
 delete sourceEnvironment.COMMONS_PYTHON_BIN;
+delete sourceEnvironment.COMMONS_PYTHON_SOURCE;
 
 run("TypeScript source gate", ["run", "check"], sourceEnvironment, 8 * 60_000);
+run(
+  "Frozen Python CLI manifest",
+  ["run", "test:compat:cli-manifest", "--workspace", "agent-commons"],
+  process.env,
+  2 * 60_000,
+);
 run(
   "Frozen Python compatibility matrix",
   ["run", "test:compat:python", "--workspace", "agent-commons"],

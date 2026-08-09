@@ -49,8 +49,14 @@ describe("TypeScript repository entrypoint contract", () => {
     write(join(root, "tools", "legacy.py"), "print('legacy')\n");
     write(join(root, "bin", "legacy-runner"), "#!/usr/bin/env python3\n", 0o755);
     write(
+      join(root, ".github", "workflows", "ci.yml"),
+      "steps:\n  - run: echo preparing && /usr/bin/python3 -m pytest\n",
+    );
+    write(join(root, "scripts", "setup.sh"), "#!/usr/bin/env bash\npip install fixture\n", 0o755);
+    write(join(root, "Dockerfile.fixture"), "FROM scratch\nRUN make test\n");
+    write(
       join(root, "packages", "fixture", "package.json"),
-      `${JSON.stringify({scripts: {test: "env MODE=test python3 fixture.py", build: "make build"}}, null, 2)}\n`,
+      `${JSON.stringify({scripts: {test: "env MODE=test python3 fixture.py", build: "make build", setup: "pip install fixture"}}, null, 2)}\n`,
     );
 
     expect(scanEntrypoints(root)).toEqual(
@@ -58,7 +64,11 @@ describe("TypeScript repository entrypoint contract", () => {
         {path: "Makefile", rule: "legacy-build-file"},
         {path: "tools/legacy.py", rule: "python-source"},
         {path: "bin/legacy-runner", rule: "python-shebang"},
+        {path: ".github/workflows/ci.yml#L2", rule: "direct-legacy-runtime"},
+        {path: "scripts/setup.sh#L2", rule: "direct-legacy-runtime"},
+        {path: "Dockerfile.fixture#L2", rule: "direct-legacy-runtime"},
         {path: "packages/fixture/package.json#scripts.build", rule: "direct-legacy-runtime"},
+        {path: "packages/fixture/package.json#scripts.setup", rule: "direct-legacy-runtime"},
         {path: "packages/fixture/package.json#scripts.test", rule: "direct-legacy-runtime"},
       ]),
     );

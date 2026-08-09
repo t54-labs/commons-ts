@@ -35,11 +35,13 @@ Run the smallest command that proves the affected boundary:
 | Run every release-relevant gate, including compatibility | `npm run test:all` |
 
 `npm run test:all` requires `COMMONS_PYTHON_CLI` and
-`COMMONS_PYTHON_BIN` to point to the frozen Python 0.4 oracle. Python remains
-an external differential-test process during the declared compatibility
-window; it is not a repository build or production runtime dependency. The
-[compatibility gate](../testing/m7-compatibility-gate.md) defines the exact
-oracle contract.
+`COMMONS_PYTHON_BIN`, plus `COMMONS_PYTHON_SOURCE`, to point to the frozen
+Python 0.4 oracle. Python remains an external differential-test process during
+the declared compatibility window; it is not a repository build or production
+runtime dependency. The
+[compatibility gate](../testing/m7-compatibility-gate.md) and
+[frozen-oracle boundary](../testing/python-oracle-boundary.md) define the exact
+contract and verified bootstrap.
 
 Authenticated model-host gates are intentionally separate because they need
 credentials and can create bounded external model usage. They are not hidden

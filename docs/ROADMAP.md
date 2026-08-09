@@ -16,7 +16,7 @@
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
-| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, and the canonical npm command surface are complete; CI/oracle-boundary cleanup remains |
+| M9 | Complete: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, canonical npm commands, and the isolated frozen-oracle boundary pass |
 | M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1301,10 +1301,16 @@ model-host prompt-injection resistance. The bounded gate is
   Makefiles, Python source/shebangs, direct legacy package-script runtimes,
   command drift, and incomplete legacy-target documentation.
 - **M9.11:** Remove all Python commands from Docker, CI, examples, E2E, asset
-  generation, release automation, and contributor documentation.
+  generation, release automation, and contributor documentation. Complete.
+  CI invokes a TypeScript bootstrap instead of inline Python; the bootstrap
+  verifies the fixed archive, installs outside the repository with an explicit
+  Python 3.11 executable, validates the real 0.4.0 CLI and all installed source
+  bytes, exports bounded paths, and removes partial state. Repository checks
+  reject direct Make/Python/pip execution in npm, workflow, Shell, and Docker
+  entrypoints. Mixed-version tests consume only explicit oracle paths.
 
-**Exit gate:** Console and tooling pass; the only remaining Python dependency
-is the frozen external oracle used by compatibility CI.
+**Exit gate:** Complete. Console and tooling pass; the only remaining Python
+dependency is the frozen external oracle used by compatibility CI.
 
 ### Milestone 10 - Reliability, security, performance, and adversarial parity
 

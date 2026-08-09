@@ -10,6 +10,7 @@
     "check:history": "node --experimental-strip-types src/check-public-tree.ts --history",
     "check:release": "node --experimental-strip-types src/check-release.ts",
     "check:release:candidate": "node --experimental-strip-types src/check-release-candidate.ts",
+    "install:python-oracle": "node --experimental-strip-types src/install-python-oracle.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

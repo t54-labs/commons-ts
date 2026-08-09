@@ -88,11 +88,13 @@ The completed vertical slices currently include:
   compare the current tree and live remote-complete Git history for private
   material, and build and inspect a byte-reproducible exact npm tarball with
   source, provenance, and extracted-image policy checks.
+- one canonical npm developer surface plus a TypeScript bootstrap that confines
+  the frozen Python 0.4 oracle to explicit compatibility CI and verifies its
+  archive, installed version, source count, and package digest.
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
-scenarios, native Codex hook trust, causal Cline terminal cleanup, repository
-CI/oracle boundary cleanup, the remaining hardening gates, and production
-cutover remain open.
+scenarios, native Codex hook trust, causal Cline terminal cleanup, the M10/M11
+hardening and distribution gates, and production cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -118,6 +120,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Runtime capability matrix](docs/testing/runtime-capability-matrix.md)
 - [Release artifact verification](docs/testing/release-artifact-verification.md)
 - [Developer command surface](docs/development/commands.md)
+- [Frozen Python oracle boundary](docs/testing/python-oracle-boundary.md)
 
 ## Non-negotiable outcomes
 

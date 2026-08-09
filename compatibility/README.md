@@ -15,6 +15,12 @@ Rules:
 - Python is used only as an external compatibility oracle during the migration
   support window.
 
+The [frozen-oracle boundary](../docs/testing/python-oracle-boundary.md) defines
+the TypeScript-owned bootstrap, fixed hashes, CI isolation, and retirement
+conditions. Compatibility tests require explicit `COMMONS_PYTHON_CLI`,
+`COMMONS_PYTHON_BIN`, and `COMMONS_PYTHON_SOURCE` paths; they never discover an
+ambient interpreter.
+
 `source-baseline.json` identifies the exact source tree and the complete Python
 surface that must be replaced before the zero-Python gate can close.
 

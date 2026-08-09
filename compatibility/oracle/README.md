@@ -33,3 +33,10 @@ git -C /path/to/commons archive \
 The M7 gate verifies both this archive digest and the installed module
 fingerprint. The archive is not shipped in the npm package and must be deleted
 when Milestone 13 retires the Python compatibility window.
+
+CI and maintainers install this archive only through the verified TypeScript
+bootstrap documented in the
+[frozen Python oracle boundary](../../docs/testing/python-oracle-boundary.md).
+The bootstrap requires an explicit Python 3.11 executable, writes outside the
+repository, validates the installed source digest, and removes partial state on
+failure.

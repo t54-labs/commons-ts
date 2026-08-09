@@ -10,6 +10,7 @@ npm run check:public --workspace @agent-commons/repository-tools
 npm run check:history --workspace @agent-commons/repository-tools
 npm run check:release --workspace @agent-commons/repository-tools
 npm run check:release:candidate --workspace @agent-commons/repository-tools
+npm run install:python-oracle --workspace @agent-commons/repository-tools -- --help
 ```
 
 The documentation check parses CommonMark and embedded HTML resources, then
@@ -24,9 +25,15 @@ values. Intentional synthetic vectors require a rule- and digest-bound entry in
 
 The entrypoint check locks the canonical root npm commands and complete legacy
 Make migration table. It rejects Makefiles, Python source files, Python
-shebangs, and package scripts that directly execute Make or Python. The frozen
-external Python oracle remains reachable only through explicit compatibility
+shebangs, and package scripts, workflows, Shell files, or Dockerfiles that
+directly execute Make, Python, or pip. The frozen external Python oracle remains
+reachable only through the explicit TypeScript bootstrap and compatibility
 gates.
+
+The oracle bootstrap verifies the frozen archive before creating an isolated
+Python 3.11 environment outside the repository. It validates the installed CLI
+version and package bytes in TypeScript, removes partial state on failure, and
+can append only the three verified oracle paths to a GitHub environment file.
 
 The source release check validates publish metadata without building. The
 candidate check creates two clean source roots, builds and packs each under a

@@ -14,28 +14,30 @@ the production Relay.
 - macOS and Linux runners
 
 The public PyPI 0.4.0 wheel is not the oracle because it predates the frozen
-source commit while retaining the same package version. CI first verifies the
-tracked archive SHA-256. The compatibility and package verifiers then compare
-the installed Python module fingerprint before using it as an oracle.
+source commit while retaining the same package version. A TypeScript bootstrap
+verifies the tracked archive SHA-256, installs it outside the repository, and
+compares both extracted and installed module fingerprints before any test can
+use it as an oracle.
 
 ## One-command gate
 
-After setting `COMMONS_PYTHON_CLI` and `COMMONS_PYTHON_BIN` to the isolated
-Python 0.4 environment, run:
+After setting `COMMONS_PYTHON_CLI`, `COMMONS_PYTHON_BIN`, and
+`COMMONS_PYTHON_SOURCE` to the verified isolated Python 0.4 environment, run:
 
 ```bash
 npm run test:gate:m7
 ```
 
-The command runs three independently bounded layers. It deliberately removes
+The command runs four independently bounded layers. It deliberately removes
 the oracle variables from the first layer so the expensive mixed-process tests
 run only once, in their serialized compatibility layer. The source suite uses
 at most two Vitest workers so clean two-core runners do not oversubscribe real
 CLI, Relay, SQLite, and Git child-process tests:
 
 1. the complete TypeScript typecheck and test suite;
-2. the real-process Python/TypeScript client/Relay matrix; and
-3. the exact npm tarball installation, upgrade, Skill, PATH, native SQLite,
+2. the live frozen-Python CLI manifest comparison against all 95 leaf commands;
+3. the real-process Python/TypeScript client/Relay matrix; and
+4. the exact npm tarball installation, upgrade, Skill, PATH, native SQLite,
    built-in E2E, and uninstall lifecycle.
 
 The mixed matrix starts real operating-system processes on loopback TCP ports

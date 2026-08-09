@@ -221,6 +221,18 @@
       ]
     },
     {
+      "source": ".github/workflows/ci.yml",
+      "owners": [".github/workflows/m7-compatibility.yml", "tools/repository/src/install-python-oracle.ts", "tools/repository/src/check-entrypoints.ts"],
+      "milestones": ["M9"],
+      "evidence": ["TypeScript-only repository automation", "explicit frozen-oracle bootstrap", "no direct Python/pip/Make workflow commands"],
+      "status": "implemented",
+      "implementedEvidence": [
+        "ordinary CI installs only Node/npm dependencies and executes npm workspace gates",
+        "the compatibility workflow delegates archive hashing, venv installation, version validation, installed-package hashing, cleanup, and environment export to a tested TypeScript bootstrap",
+        "workflow, Shell, Docker, and npm command surfaces are scanned for direct Make, Python, and pip execution"
+      ]
+    },
+    {
       "source": "tests/test_commons_core.py",
       "owners": ["packages/agent-commons/test"],
       "milestones": ["M3", "M4", "M5", "M6", "M7", "M10"],

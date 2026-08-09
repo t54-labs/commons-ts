@@ -14,7 +14,13 @@ if (!sourceValue) {
   process.exit(2);
 }
 const source = realpathSync(sourceValue);
-const python = process.env.COMMONS_PYTHON_BIN || "python3";
+const python = process.env.COMMONS_PYTHON_BIN;
+if (!python) {
+  process.stderr.write(
+    "COMMONS_PYTHON_BIN must point to the frozen agent-commons 0.4.0 interpreter\n",
+  );
+  process.exit(2);
+}
 const capture = String.raw`
 import argparse
 import json

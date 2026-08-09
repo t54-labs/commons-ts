@@ -39,6 +39,7 @@ checkout or archive of the recorded source commit:
 
 ```bash
 COMMONS_PYTHON_SOURCE=/path/to/agent-commons-0.4.0 \
+COMMONS_PYTHON_BIN=/path/to/commons-python-oracle/bin/python \
   npm run test:compat:cli-manifest --workspace agent-commons
 ```
 
