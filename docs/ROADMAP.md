@@ -1412,6 +1412,10 @@ dependency is the frozen external oracle used by compatibility CI.
   now requires bare allowlisted executables, unknown Commons commands and
   package scripts fail closed, and physical workspace mapping rejects symbolic
   links, dangling links, hard links, unresolved roots, and external ancestors.
+  ADR 0033 makes lease TTL authoritative on every local list, resource, status,
+  Board reconciliation, and runtime-inspection read; elapsed ownership is
+  materialized once with durable audit/outbox evidence instead of remaining
+  visibly active as it did in Python 0.4 local mode.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

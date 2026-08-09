@@ -234,16 +234,18 @@ export function createLocalResourceOperations(
   }
 
   function expireLeases(
-    canonicalResourceId: string,
+    canonicalResourceId: string | undefined,
     clock: LocalResourceClockSnapshot,
   ): LocalExpiryMutation {
-    const leases = database
-      .prepare(
-        `SELECT * FROM leases
-         WHERE canonical_resource_id = ? AND state = 'active' AND expires_at <= ?
-         ORDER BY acquired_at, rowid`,
-      )
-      .all(canonicalResourceId, clock.seconds) as LocalLeaseRecord[];
+    let query = `SELECT * FROM leases
+      WHERE state = 'active' AND expires_at <= ?`;
+    const parameters: Array<string | number> = [clock.seconds];
+    if (canonicalResourceId !== undefined) {
+      query += " AND canonical_resource_id = ?";
+      parameters.push(canonicalResourceId);
+    }
+    query += " ORDER BY acquired_at, rowid";
+    const leases = database.prepare(query).all(...parameters) as LocalLeaseRecord[];
     const audits: LocalAuditEvent[] = [];
     const changedLeases: LocalLeaseRecord[] = [];
     for (const lease of leases) {
@@ -348,7 +350,9 @@ export function createLocalResourceOperations(
   );
 
   const show = database.transaction((resourceId: string): LocalResourceView => {
-    const resource = ensureResource(resourceId, options.clock());
+    const clock = options.clock();
+    const resource = ensureResource(resourceId, clock);
+    expireLeases(resource.canonical_id, clock);
     const leases = database
       .prepare(
         "SELECT * FROM leases WHERE canonical_resource_id = ? ORDER BY acquired_at DESC, rowid DESC",
@@ -360,6 +364,16 @@ export function createLocalResourceOperations(
       .all(resource.canonical_id)
       .map((value) => record<LocalResourceAliasRecord>(value));
     return {...resource, leases, aliases};
+  });
+
+  const list = database.transaction((activeOnly: boolean): LocalLeaseRecord[] => {
+    expireLeases(undefined, options.clock());
+    const filter = activeOnly ? " WHERE state = 'active'" : "";
+    return (
+      database
+        .prepare(`SELECT * FROM leases${filter} ORDER BY acquired_at DESC, rowid DESC`)
+        .all() as LocalLeaseRecord[]
+    ).map((value) => record<LocalLeaseRecord>(value));
   });
 
   const acquire = database.transaction((input: LocalLeaseAcquireInput): LocalLeaseDecision => {
@@ -657,14 +671,7 @@ export function createLocalResourceOperations(
       ).map((value) => record<LocalResourceRecord>(value)),
     showResource: (resourceId) => show.immediate(resourceId),
     acquireLease: (input) => acquire.immediate(input),
-    listLeases: (activeOnly = false) => {
-      const filter = activeOnly ? " WHERE state = 'active'" : "";
-      return (
-        database
-          .prepare(`SELECT * FROM leases${filter} ORDER BY acquired_at DESC, rowid DESC`)
-          .all() as LocalLeaseRecord[]
-      ).map((value) => record<LocalLeaseRecord>(value));
-    },
+    listLeases: (activeOnly = false) => list.immediate(activeOnly),
     leaseConflicts: (resourceId, mode) => conflicts.immediate(resourceId, mode),
     renewLease: (leaseId, input = {}) => renew.immediate(leaseId, input),
     releaseLease: (leaseId, input = {}) => release.immediate(leaseId, input),

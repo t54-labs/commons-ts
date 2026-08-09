@@ -561,26 +561,29 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
       (database.prepare("SELECT * FROM agents WHERE agent_id = ?").get(agentId) as
         | LocalAgentRecord
         | undefined) ?? null,
-    currentStatus: (version) => ({
-      version,
-      agents: database
-        .prepare("SELECT * FROM agents ORDER BY heartbeat_at DESC")
-        .all() as LocalAgentRecord[],
-      tasks: database
-        .prepare("SELECT * FROM tasks ORDER BY updated_at DESC LIMIT 10")
-        .all() as Array<Record<string, unknown>>,
-      active_leases: database
-        .prepare("SELECT * FROM leases WHERE state = 'active' ORDER BY acquired_at DESC")
-        .all() as Array<Record<string, unknown>>,
-      unread_messages: (
-        database
-          .prepare("SELECT * FROM messages WHERE acked_at IS NULL ORDER BY created_at DESC LIMIT 10")
-          .all() as Array<Record<string, unknown>>
-      ).map((message) => ({...message, untrusted: true})),
-      recent_events: database
-        .prepare("SELECT * FROM audit_events ORDER BY event_id DESC LIMIT 10")
-        .all() as Array<Record<string, unknown>>,
-    }),
+    currentStatus: (version) => {
+      resourceOperations.listLeases(false);
+      return {
+        version,
+        agents: database
+          .prepare("SELECT * FROM agents ORDER BY heartbeat_at DESC")
+          .all() as LocalAgentRecord[],
+        tasks: database
+          .prepare("SELECT * FROM tasks ORDER BY updated_at DESC LIMIT 10")
+          .all() as Array<Record<string, unknown>>,
+        active_leases: database
+          .prepare("SELECT * FROM leases WHERE state = 'active' ORDER BY acquired_at DESC")
+          .all() as Array<Record<string, unknown>>,
+        unread_messages: (
+          database
+            .prepare("SELECT * FROM messages WHERE acked_at IS NULL ORDER BY created_at DESC LIMIT 10")
+            .all() as Array<Record<string, unknown>>
+        ).map((message) => ({...message, untrusted: true})),
+        recent_events: database
+          .prepare("SELECT * FROM audit_events ORDER BY event_id DESC LIMIT 10")
+          .all() as Array<Record<string, unknown>>,
+      };
+    },
     close: () => {
       if (closed) return;
       closed = true;

@@ -311,4 +311,50 @@ describe("local resource and lease storage", () => {
     ]);
     store.close();
   });
+
+  it("materializes expiry consistently across list, resource, and status reads", () => {
+    const root = makeTemporaryDirectory();
+    let nowSeconds = 1_786_000_000;
+    let leaseSequence = 0;
+    const store = openLocalStore({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      now: () => new Date(nowSeconds * 1_000),
+      nowSeconds: () => nowSeconds,
+      makeId: (prefix) => `${prefix}_${String(++leaseSequence).padStart(16, "0")}`,
+    });
+    const first = store.acquireLease({
+      resourceId: "server:fixture/list",
+      mode: "exclusive",
+      ttl: "1m",
+      holderAgentId: "agent_a",
+    });
+    const second = store.acquireLease({
+      resourceId: "server:fixture/status",
+      mode: "exclusive",
+      ttl: "1m",
+      holderAgentId: "agent_b",
+    });
+    if (!first.ok) throw first.error;
+    if (!second.ok) throw second.error;
+    nowSeconds += 61;
+
+    expect(store.listLeases(true)).toEqual([]);
+    expect(store.showResource("server:fixture/list").leases).toEqual([
+      expect.objectContaining({lease_id: first.lease.lease_id, state: "expired"}),
+    ]);
+    expect(store.currentStatus("test").active_leases).toEqual([]);
+    expect(store.listLeases()).toEqual([
+      expect.objectContaining({lease_id: second.lease.lease_id, state: "expired"}),
+      expect.objectContaining({lease_id: first.lease.lease_id, state: "expired"}),
+    ]);
+    const verification = new Database(store.path, {readonly: true});
+    expect(
+      verification
+        .prepare("SELECT event_type FROM audit_events WHERE event_type = 'lease.expired' ORDER BY event_id")
+        .pluck()
+        .all(),
+    ).toEqual(["lease.expired", "lease.expired"]);
+    verification.close();
+    store.close();
+  });
 });

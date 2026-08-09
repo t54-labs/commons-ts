@@ -41,7 +41,7 @@ stateful scenario rather than isolated feature fixtures:
 | Context input | Missing or unreadable summary files fail without publishing partial context | `cli-local-context.test.ts` |
 | Resource identity | Invalid IDs and parent traversal are rejected; aliases cannot bypass existing lease history | `resource.test.ts`, `local-resource-lease.test.ts` |
 | Lease conflict | A denied acquisition persists one denial audit and exposes safe coordination actions | `local-resource-lease.test.ts`, `cli-local-resource-lease.test.ts`, `local-golden-path.test.ts` |
-| Lease authorization | Wrong holder, stale fencing epoch, inactive renewal, and missing force-release reason fail closed | `local-resource-lease.test.ts`, `cli-local-resource-lease.test.ts`, `local-process-matrix.test.ts` |
+| Lease authorization | Wrong holder, stale fencing epoch, inactive renewal, authoritative read-time expiry, and missing force-release reason fail closed | `local-resource-lease.test.ts`, `cli-local-resource-lease.test.ts`, `local-process-matrix.test.ts` |
 | Canonical timeline | Alias, canonical, and case variants produce one resource audit timeline | `local-audit.test.ts`, `local-golden-path.test.ts` |
 | Artifact containment | Traversal, symlink source, symlink destination, missing source, collision, and failed persistence are rejected | `cli-local-artifact.test.ts`, `local-artifact.test.ts` |
 | Audit integrity | Payload, predecessor, and event hash tampering are detected and block delivery acknowledgement | `local-audit.test.ts`, `local-outbox-watch.test.ts` |
