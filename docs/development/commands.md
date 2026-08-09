@@ -1,0 +1,89 @@
+# Developer commands
+
+## Canonical surface
+
+The repository uses one npm workspace install and root-level npm commands.
+There is no Makefile, Python source tree, per-workspace install, or hidden
+wrapper required for ordinary development.
+
+Use Node.js `24.14.0` and npm `11.19.0`, then install the exact lockfile:
+
+```bash
+corepack enable
+corepack prepare npm@11.19.0 --activate
+npm ci
+```
+
+Run the smallest command that proves the affected boundary:
+
+| Purpose | Command |
+| --- | --- |
+| Build every workspace | `npm run build` |
+| Type-check every workspace | `npm run typecheck` |
+| Run ordinary source checks | `npm run check` |
+| Test the CLI, Relay, storage, daemon, and runtime package | `npm run test:core` |
+| Run frozen-Python interoperability and exact-package gates | `npm run test:compatibility` |
+| Build the Console | `npm run build:console` |
+| Run the TypeScript Relay and Console browser gate | `npm run test:console` |
+| Check the product video | `npm run check:video` |
+| Render the social poster | `npm run render:poster` |
+| Check documentation links and paths | `npm run check:docs` |
+| Check current and remote-complete public history | `npm run check:public` |
+| Validate source release metadata | `npm run check:release:source` |
+| Build and inspect two reproducible npm candidates | `npm run check:release` |
+| Run the repository hygiene gate | `npm run test:repository` |
+| Run every release-relevant gate, including compatibility | `npm run test:all` |
+
+`npm run test:all` requires `COMMONS_PYTHON_CLI` and
+`COMMONS_PYTHON_BIN` to point to the frozen Python 0.4 oracle. Python remains
+an external differential-test process during the declared compatibility
+window; it is not a repository build or production runtime dependency. The
+[compatibility gate](../testing/m7-compatibility-gate.md) defines the exact
+oracle contract.
+
+Authenticated model-host gates are intentionally separate because they need
+credentials and can create bounded external model usage. They are not hidden
+inside `npm run test:all`.
+
+## Demo
+
+The root demo command builds the TypeScript CLI and forwards the remaining
+arguments to the recording-safe demo workspace:
+
+```bash
+npm run demo -- reset
+npm run demo -- register deployer codex "Demo staging deploy"
+npm run demo -- plan deployer "Acquire the staging deploy slot"
+npm run demo -- show
+```
+
+Run `npm run demo -- <command>` without a command to print the complete command
+list. Demo state stays under the selected demo workspace's `.demo_state`
+directory and never contacts production resources.
+
+## Legacy Make migration
+
+The Python repository's Make targets are retired. These are the complete
+replacements:
+
+| Legacy command | Canonical command |
+| --- | --- |
+| `make install` | `npm ci` |
+| `make test` | `npm run test:core` |
+| `make test-python` | `npm run test:core` |
+| `make docs-check` | `npm run check:docs` |
+| `make public-check` | `npm run check:public` |
+| `make release-source-check` | `npm run check:release:source` |
+| `make web-install` | `npm ci` |
+| `make web-build` | `npm run build:console` |
+| `make web-e2e` | `npm run test:console` |
+| `make video-install` | `npm ci` |
+| `make video-check` | `npm run check:video` |
+| `make marketing-assets` | `npm run render:poster` |
+| `make check` | `npm run check` |
+| `make test-all` | `npm run test:all` |
+| `make demo` | `npm run demo -- <command>` |
+
+`npm run check:entrypoints` validates this mapping, the canonical root script
+values, and the absence of Makefiles, Python source files, Python shebangs, or
+direct Make/Python package-script entry points.

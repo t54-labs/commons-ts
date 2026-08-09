@@ -209,6 +209,18 @@
       ]
     },
     {
+      "source": "Makefile",
+      "owners": ["package.json", "tools/repository/src/check-entrypoints.ts", "docs/development/commands.md"],
+      "milestones": ["M9"],
+      "evidence": ["complete legacy target mapping", "canonical npm command contract", "zero Make/Python repository entrypoint gate"],
+      "status": "implemented",
+      "implementedEvidence": [
+        "root npm commands cover core, compatibility, Console, video, demo, repository, and release workflows",
+        "the documented migration table maps every legacy Make target to one canonical npm command",
+        "the TypeScript repository gate rejects Makefiles, Python source/shebangs, direct legacy package-script runtimes, and command drift"
+      ]
+    },
+    {
       "source": "tests/test_commons_core.py",
       "owners": ["packages/agent-commons/test"],
       "milestones": ["M3", "M4", "M5", "M6", "M7", "M10"],

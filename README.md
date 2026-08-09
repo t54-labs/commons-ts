@@ -91,7 +91,8 @@ The completed vertical slices currently include:
 
 Current-session prompt injection, authenticated Claude Code/Cline host-tool
 scenarios, native Codex hook trust, causal Cline terminal cleanup, repository
-entry-point removal, the remaining hardening gates, and production cutover remain open.
+CI/oracle boundary cleanup, the remaining hardening gates, and production
+cutover remain open.
 The recovery matrix drives the exact native hook protocols; only the separate
 opt-in Codex gate launches an authenticated model host.
 
@@ -116,6 +117,7 @@ opt-in Codex gate launches an authenticated model host.
 - [Cross-runtime recovery matrix](docs/testing/runtime-recovery-matrix.md)
 - [Runtime capability matrix](docs/testing/runtime-capability-matrix.md)
 - [Release artifact verification](docs/testing/release-artifact-verification.md)
+- [Developer command surface](docs/development/commands.md)
 
 ## Non-negotiable outcomes
 

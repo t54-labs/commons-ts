@@ -16,7 +16,7 @@
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
-| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, and repository/release checks are complete; Python entry-point removal remains |
+| M9 | In progress: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, and the canonical npm command surface are complete; CI/oracle-boundary cleanup remains |
 | M10-M13 | Pending: hardening, release candidate, separately authorized staged cutover, and Python retirement remain |
 
 ## 1. Executive decision
@@ -1296,6 +1296,10 @@ model-host prompt-injection resistance. The bounded gate is
   decoded SLSA provenance plus extracted-image filesystem policy checks.
 - **M9.10:** Replace Make/Python entry points with documented npm scripts or a
   small TypeScript task runner while retaining developer command clarity.
+  Complete. Root npm commands now cover core, compatibility, Console, video,
+  demo, repository, and release workflows. A TypeScript contract rejects
+  Makefiles, Python source/shebangs, direct legacy package-script runtimes,
+  command drift, and incomplete legacy-target documentation.
 - **M9.11:** Remove all Python commands from Docker, CI, examples, E2E, asset
   generation, release automation, and contributor documentation.
 
