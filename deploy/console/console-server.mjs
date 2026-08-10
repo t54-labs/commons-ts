@@ -15,6 +15,19 @@ const HOP_BY_HOP_HEADERS = new Set([
   "upgrade",
 ]);
 
+const UNTRUSTED_PROXY_IDENTITY_HEADERS = new Set([
+  "cf-connecting-ip",
+  "client-ip",
+  "fastly-client-ip",
+  "forwarded",
+  "true-client-ip",
+  "via",
+  "x-client-ip",
+  "x-cluster-client-ip",
+  "x-envoy-external-address",
+  "x-real-ip",
+]);
+
 const CONTENT_TYPES = new Map([
   [".css", "text/css; charset=utf-8"],
   [".html", "text/html; charset=utf-8"],
@@ -96,20 +109,55 @@ function connectionHeaderNames(headers) {
   );
 }
 
-function proxyHeaders(request, origin) {
+function trustedClientAddress(request) {
+  const address = request.socket.remoteAddress;
+  if (!address) return null;
+  return address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+}
+
+function consolePublicOrigin(port) {
+  const value = process.env.COMMONS_CONSOLE_PUBLIC_ORIGIN || `http://127.0.0.1:${port}`;
+  const origin = new URL(value);
+  if (
+    (origin.protocol !== "http:" && origin.protocol !== "https:")
+    || origin.username
+    || origin.password
+    || origin.pathname !== "/"
+    || origin.search
+    || origin.hash
+  ) {
+    throw new Error("COMMONS_CONSOLE_PUBLIC_ORIGIN must be an HTTP(S) origin without credentials or a path");
+  }
+  return origin;
+}
+
+function proxyHeaders(request, publicOrigin) {
   const connectionHeaders = connectionHeaderNames(request.headers);
   const headers = {};
   for (const [name, value] of Object.entries(request.headers)) {
     const normalized = name.toLowerCase();
-    if (value === undefined || HOP_BY_HOP_HEADERS.has(normalized) || connectionHeaders.has(normalized)) {
+    if (
+      value === undefined
+      || HOP_BY_HOP_HEADERS.has(normalized)
+      || connectionHeaders.has(normalized)
+      || normalized.startsWith("x-forwarded-")
+      || UNTRUSTED_PROXY_IDENTITY_HEADERS.has(normalized)
+    ) {
       continue;
     }
     headers[name] = value;
   }
-  const host = request.headers.host ?? origin.host;
-  headers.host = host;
-  headers["x-forwarded-host"] = request.headers["x-forwarded-host"] ?? host;
-  headers["x-forwarded-proto"] = request.headers["x-forwarded-proto"] ?? "http";
+  const protocol = publicOrigin.protocol.slice(0, -1);
+  const clientAddress = trustedClientAddress(request);
+  headers.host = publicOrigin.host;
+  headers["x-forwarded-host"] = publicOrigin.host;
+  headers["x-forwarded-port"] = publicOrigin.port || (protocol === "https" ? "443" : "80");
+  headers["x-forwarded-proto"] = protocol;
+  headers.via = "1.1 commons-console";
+  if (clientAddress) {
+    headers["x-forwarded-for"] = clientAddress;
+    headers["x-real-ip"] = clientAddress;
+  }
   return headers;
 }
 
@@ -182,6 +230,7 @@ const host = process.env.COMMONS_CONSOLE_HOST ?? "0.0.0.0";
 const port = integerEnvironment("COMMONS_CONSOLE_PORT", 8080, 0, 65_535);
 const readinessTimeoutMs = integerEnvironment("COMMONS_READY_TIMEOUT_MS", 2_000, 100, 30_000);
 const upstreamOrigin = relayOrigin();
+const publicOrigin = consolePublicOrigin(port);
 const upstreamRequests = new Set();
 let shuttingDown = false;
 
@@ -205,7 +254,7 @@ function proxy(request, response) {
   const transport = target.protocol === "https:" ? httpsRequest : httpRequest;
   const upstream = transport(target, {
     method: request.method,
-    headers: proxyHeaders(request, upstreamOrigin),
+    headers: proxyHeaders(request, publicOrigin),
   });
   upstreamRequests.add(upstream);
   upstream.once("close", () => upstreamRequests.delete(upstream));

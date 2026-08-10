@@ -28,7 +28,11 @@ async function listen(server: Server): Promise<number> {
   return address.port;
 }
 
-async function startConsole(root: string, relayPort: number): Promise<{child: ChildProcess; url: string}> {
+async function startConsole(
+  root: string,
+  relayPort: number,
+  publicOrigin = "https://console.example:9443",
+): Promise<{child: ChildProcess; url: string}> {
   const script = resolve(repositoryRoot, "deploy/console/console-server.mjs");
   const child = spawn(process.execPath, [script], {
     cwd: repositoryRoot,
@@ -36,6 +40,7 @@ async function startConsole(root: string, relayPort: number): Promise<{child: Ch
       ...process.env,
       COMMONS_CONSOLE_HOST: "127.0.0.1",
       COMMONS_CONSOLE_PORT: "0",
+      COMMONS_CONSOLE_PUBLIC_ORIGIN: publicOrigin,
       COMMONS_CONSOLE_ROOT: root,
       COMMONS_READY_TIMEOUT_MS: "500",
       COMMONS_RELAY_ORIGIN: `http://127.0.0.1:${relayPort}`,
@@ -83,7 +88,12 @@ async function stopChild(child: ChildProcess): Promise<number | null> {
 async function rawGet(
   origin: string,
   path: string,
-): Promise<{body: string; statusCode: number | undefined}> {
+  headers: Record<string, string> = {},
+): Promise<{
+  body: string;
+  headers: Record<string, string | string[] | undefined>;
+  statusCode: number | undefined;
+}> {
   const url = new URL(origin);
   return new Promise((resolveRequest, reject) => {
     const request = httpRequest({
@@ -91,6 +101,7 @@ async function rawGet(
       method: "GET",
       path,
       port: url.port,
+      headers,
     });
     request.once("error", reject);
     request.once("response", (response) => {
@@ -99,7 +110,11 @@ async function rawGet(
       response.on("data", (chunk: string) => {
         body += chunk;
       });
-      response.once("end", () => resolveRequest({body, statusCode: response.statusCode}));
+      response.once("end", () => resolveRequest({
+        body,
+        headers: response.headers,
+        statusCode: response.statusCode,
+      }));
     });
     request.end();
   });
@@ -143,9 +158,17 @@ describe("Console container runtime", () => {
           "Set-Cookie": "commons_console=fixture; Path=/; HttpOnly",
         });
         response.end(JSON.stringify({
+          clientIp: request.headers["client-ip"] ?? null,
+          connectingIp: request.headers["cf-connecting-ip"] ?? null,
+          forwarded: request.headers.forwarded ?? null,
+          forwardedClientCert: request.headers["x-forwarded-client-cert"] ?? null,
+          forwardedFor: request.headers["x-forwarded-for"] ?? null,
           host: request.headers.host,
           forwardedHost: request.headers["x-forwarded-host"],
+          forwardedPort: request.headers["x-forwarded-port"],
           forwardedProto: request.headers["x-forwarded-proto"],
+          realIp: request.headers["x-real-ip"] ?? null,
+          via: request.headers.via ?? null,
         }));
         return;
       }
@@ -170,18 +193,34 @@ describe("Console container runtime", () => {
     const asset = await fetch(`${consoleRuntime.url}/app/assets/app-abc123.js`);
     expect(asset.headers.get("cache-control")).toContain("immutable");
 
-    const headers = await fetch(`${consoleRuntime.url}/v1/headers`, {
-      headers: {
-        "X-Forwarded-Host": "commons.example",
-        "X-Forwarded-Proto": "https",
-      },
+    const headers = await rawGet(consoleRuntime.url, "/v1/headers", {
+      "CF-Connecting-IP": "198.51.100.10",
+      "Client-IP": "198.51.100.11",
+      Forwarded: "for=198.51.100.12;host=evil.example;proto=https",
+      Host: "attacker.example:6553",
+      "X-Forwarded-Client-Cert": "By=evil;Hash=evil",
+      "X-Forwarded-For": "198.51.100.13, 198.51.100.14",
+      "X-Forwarded-Host": "evil.example",
+      "X-Forwarded-Port": "443",
+      "X-Forwarded-Prefix": "/spoofed",
+      "X-Forwarded-Proto": "https",
+      "X-Real-IP": "198.51.100.15",
+      Via: "1.0 evil-proxy",
     });
-    expect(await headers.json()).toEqual({
-      host: new URL(consoleRuntime.url).host,
-      forwardedHost: "commons.example",
+    expect(JSON.parse(headers.body)).toEqual({
+      clientIp: null,
+      connectingIp: null,
+      forwarded: null,
+      forwardedClientCert: null,
+      forwardedFor: "127.0.0.1",
+      host: "console.example:9443",
+      forwardedHost: "console.example:9443",
+      forwardedPort: "9443",
       forwardedProto: "https",
+      realIp: "127.0.0.1",
+      via: "1.1 commons-console",
     });
-    expect(headers.headers.get("set-cookie")).toContain("commons_console=fixture");
+    expect(String(headers.headers["set-cookie"])).toContain("commons_console=fixture");
     const events = await fetch(`${consoleRuntime.url}/v1/console/events`);
     expect(events.headers.get("content-type")).toContain("text/event-stream");
     expect(await events.text()).toContain("event: activity");
@@ -217,6 +256,15 @@ describe("Console container runtime", () => {
       service: "commons-console",
     });
     expect(await stopChild(consoleRuntime.child)).toBe(0);
+  });
+
+  it("fails closed for an invalid trusted public origin", async () => {
+    const root = temporaryDirectory();
+    writeFileSync(join(root, "index.html"), "fixture");
+    const relay = createServer((_request, response) => response.writeHead(200).end());
+    const relayPort = await listen(relay);
+    await expect(startConsole(root, relayPort, "https://user:secret@console.example/path"))
+      .rejects.toThrow("COMMONS_CONSOLE_PUBLIC_ORIGIN");
   });
 
   it("defines a non-root image from a prebuilt static bundle", () => {

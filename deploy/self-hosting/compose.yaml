@@ -58,6 +58,7 @@ services:
       COMMONS_CONSOLE_ROOT: /srv/console
       COMMONS_CONSOLE_HOST: 0.0.0.0
       COMMONS_CONSOLE_PORT: 8080
+      COMMONS_CONSOLE_PUBLIC_ORIGIN: ${COMMONS_CONSOLE_PUBLIC_ORIGIN:-}
       COMMONS_RELAY_ORIGIN: http://relay:8766
     depends_on:
       relay:

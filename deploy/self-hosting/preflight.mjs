@@ -12,6 +12,7 @@ const REQUIRED_CONFIGURATION = [
   "COMMONS_RELAY_TOKEN_FILE",
   "COMMONS_CONSOLE_TOKEN_FILE",
   "COMMONS_CONSOLE_PORT",
+  "COMMONS_CONSOLE_PUBLIC_ORIGIN",
   "COMMONS_WORKSPACE_ID",
   "COMMONS_WORKSPACE_NAME",
   "COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS",
@@ -123,6 +124,17 @@ function validateScalarConfiguration(configuration) {
   }
   const workspaceName = configuration.get("COMMONS_WORKSPACE_NAME");
   if (workspaceName.length > 200) fail("COMMONS_WORKSPACE_NAME must not exceed 200 characters");
+  const publicOrigin = new URL(configuration.get("COMMONS_CONSOLE_PUBLIC_ORIGIN"));
+  if (
+    (publicOrigin.protocol !== "http:" && publicOrigin.protocol !== "https:")
+    || publicOrigin.username
+    || publicOrigin.password
+    || publicOrigin.pathname !== "/"
+    || publicOrigin.search
+    || publicOrigin.hash
+  ) {
+    fail("COMMONS_CONSOLE_PUBLIC_ORIGIN must be an HTTP(S) origin without credentials or a path");
+  }
   requireInteger(configuration, "COMMONS_CONSOLE_PORT", 1, 65_535);
   requireInteger(configuration, "COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS", 1, 31_536_000);
 }

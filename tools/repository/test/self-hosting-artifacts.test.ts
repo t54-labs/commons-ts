@@ -168,6 +168,7 @@ describe("self-hosting artifacts", () => {
       `COMMONS_RELAY_TOKEN_FILE=${relayToken}`,
       `COMMONS_CONSOLE_TOKEN_FILE=${consoleToken}`,
       "COMMONS_CONSOLE_PORT=8080",
+      "COMMONS_CONSOLE_PUBLIC_ORIGIN=http://127.0.0.1:8080",
       "COMMONS_WORKSPACE_ID=team-workspace",
       "COMMONS_WORKSPACE_NAME=Team Workspace",
       "COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS=86400",
