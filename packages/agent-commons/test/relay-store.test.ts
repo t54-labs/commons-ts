@@ -11,7 +11,7 @@ import {
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {Worker} from "node:worker_threads";
-import {afterEach, describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
 import {
   backupSqliteDatabase,
@@ -304,6 +304,54 @@ describe("Relay SQLite store migrations", () => {
       ),
     ).toMatchObject({event_id: 2, event_hash: expect.stringMatching(/^[0-9a-f]{64}$/u)});
     database.close();
+  });
+
+  it("indexes legacy ACK audits once instead of reparsing them for every broadcast", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.relayDatabase);
+    setup.exec(fixture("current-relay.sql"));
+    const timestamp = "2026-08-09T20:00:00Z";
+    setup
+      .prepare(
+        `INSERT INTO agents(project_id, agent_id, runtime, registered_at, heartbeat_at)
+         VALUES(?, ?, 'codex', ?, ?)`,
+      )
+      .run("receipts", "reader", timestamp, timestamp);
+    const insertMessage = setup.prepare(
+      `INSERT INTO messages(
+         message_id, project_id, thread_id, sender_agent_id, recipient_agent_id,
+         body, acked_at, created_at
+       ) VALUES(?, 'receipts', 'thread', 'sender', NULL, ?, ?, ?)`,
+    );
+    const insertAudit = setup.prepare(
+      `INSERT INTO audit_events(
+         project_id, event_type, actor_agent_id, resource_id, payload, created_at
+       ) VALUES('receipts', 'message.acked', 'reader', NULL, ?, ?)`,
+    );
+    const payloads = new Set<string>();
+    for (let index = 0; index < 40; index += 1) {
+      const messageId = `msg_${String(index).padStart(3, "0")}`;
+      const payload = JSON.stringify({message_id: messageId});
+      payloads.add(payload);
+      insertMessage.run(messageId, messageId, timestamp, timestamp);
+      insertAudit.run(payload, timestamp);
+    }
+    setup.close();
+
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      openRelayStore({paths, requireUserPrefix: false}).close();
+      expect(
+        parse.mock.calls.filter(([value]) => typeof value === "string" && payloads.has(value)).length,
+      ).toBe(payloads.size);
+    } finally {
+      parse.mockRestore();
+    }
+    const verification = new Database(paths.relayDatabase, {readonly: true});
+    expect(verification.prepare("SELECT COUNT(*) FROM message_receipts").pluck().get()).toBe(40);
+    verification.close();
   });
 
   it("rejects offline mutation of a previously hashed audit event", () => {

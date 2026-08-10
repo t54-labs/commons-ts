@@ -1448,6 +1448,9 @@ dependency is the frozen external oracle used by compatibility CI.
   hashes. Its marker/head prevents partial downgrade, compatible Python tails
   are bound at the next TypeScript open, and current evidence is verified
   before local work resumes.
+  Legacy Relay broadcast receipts now parse ACK audit rows once into a
+  project/message index and scan frozen audience rows once, replacing the
+  previous broadcasts-by-project-audits nested migration path.
   ADR 0036 moves all mutable non-database configuration to private,
   flushed, UUID-temporary atomic publication; it additionally serializes the
   complete global scope-rule and Relay-definition read-modify-write sequences

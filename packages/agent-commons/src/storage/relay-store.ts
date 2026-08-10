@@ -763,48 +763,69 @@ function ensureMessageReceipts(
     FROM messages
     WHERE recipient_agent_id IS NOT NULL AND acked_at IS NOT NULL;
   `);
-  let uncertainBroadcasts = 0;
   const broadcasts = database
     .prepare(
       "SELECT message_id, project_id, acked_at FROM messages WHERE recipient_agent_id IS NULL AND acked_at IS NOT NULL",
     )
     .all() as Array<{message_id: string; project_id: string; acked_at: string}>;
-  const audits = database.prepare(
-    `SELECT actor_agent_id, payload FROM audit_events
-     WHERE project_id = ? AND event_type = 'message.acked' AND actor_agent_id IS NOT NULL`,
+  const broadcastByKey = new Map(
+    broadcasts.map((message) => [`${message.project_id}\0${message.message_id}`, message]),
   );
-  for (const message of broadcasts) {
-    let matchedActor = false;
-    for (const audit of audits.all(message.project_id) as Array<{actor_agent_id: string; payload: string}>) {
-      let payload: unknown;
-      try {
-        payload = JSON.parse(audit.payload);
-      } catch {
-        continue;
-      }
-      if (
-        payload === null ||
-        typeof payload !== "object" ||
-        (payload as {message_id?: unknown}).message_id !== message.message_id
-      ) {
-        continue;
-      }
-      const inAudience = database
-        .prepare("SELECT 1 FROM message_audience WHERE message_id = ? AND agent_id = ?")
-        .pluck()
-        .get(message.message_id, audit.actor_agent_id);
-      if (inAudience) {
-        migration.run("message-receipts.backfill-broadcast", () =>
-          database
-            .prepare(
-              "INSERT OR IGNORE INTO message_receipts(message_id, agent_id, acked_at) VALUES(?, ?, ?)",
-            )
-            .run(message.message_id, audit.actor_agent_id, message.acked_at),
-        );
-        matchedActor = true;
-      }
+  const actorsByMessage = new Map<string, Set<string>>();
+  const audits = database
+    .prepare(
+      `SELECT project_id, actor_agent_id, payload FROM audit_events
+       WHERE event_type = 'message.acked' AND actor_agent_id IS NOT NULL`,
+    )
+    .all() as Array<{project_id: string | null; actor_agent_id: string; payload: string}>;
+  for (const audit of audits) {
+    if (audit.project_id === null) continue;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(audit.payload);
+    } catch {
+      continue;
     }
-    if (!matchedActor) uncertainBroadcasts += 1;
+    const messageId = payload !== null && typeof payload === "object"
+      ? (payload as {message_id?: unknown}).message_id
+      : null;
+    if (typeof messageId !== "string") continue;
+    const key = `${audit.project_id}\0${messageId}`;
+    if (!broadcastByKey.has(key)) continue;
+    const actors = actorsByMessage.get(key) ?? new Set<string>();
+    actors.add(audit.actor_agent_id);
+    actorsByMessage.set(key, actors);
+  }
+  const matchedMessages = new Set<string>();
+  const audience = database
+    .prepare(
+      `SELECT m.project_id, m.message_id, m.acked_at, a.agent_id
+       FROM messages AS m
+       JOIN message_audience AS a ON a.message_id = m.message_id
+       WHERE m.recipient_agent_id IS NULL AND m.acked_at IS NOT NULL`,
+    )
+    .all() as Array<{
+      project_id: string;
+      message_id: string;
+      acked_at: string;
+      agent_id: string;
+    }>;
+  const insertReceipt = database.prepare(
+    "INSERT OR IGNORE INTO message_receipts(message_id, agent_id, acked_at) VALUES(?, ?, ?)",
+  );
+  for (const row of audience) {
+    const key = `${row.project_id}\0${row.message_id}`;
+    if (!actorsByMessage.get(key)?.has(row.agent_id)) continue;
+    migration.run("message-receipts.backfill-broadcast", () => {
+      insertReceipt.run(row.message_id, row.agent_id, row.acked_at);
+    });
+    matchedMessages.add(key);
+  }
+  let uncertainBroadcasts = 0;
+  for (const key of broadcastByKey.keys()) {
+    if (!matchedMessages.has(key)) {
+      uncertainBroadcasts += 1;
+    }
   }
   migration.run("message-receipts.marker", () =>
     database.prepare("INSERT INTO relay_meta(key, value) VALUES(?, ?)").run(marker, utcTimestamp(now)),
