@@ -1,10 +1,16 @@
 import {existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join, resolve} from "node:path";
+import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
 import {runCli, type CliIo} from "../src/cli/index.js";
 
 const temporaryDirectories: string[] = [];
+const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const packageVersion = String(
+  (JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {version: unknown})
+    .version,
+);
 const defaultConfig =
   '[daemon]\nhost = "127.0.0.1"\nport = 8765\n\n[policy]\ndefault_lease_ttl = "30m"\nstale_agent_after = "90s"\n';
 
@@ -110,7 +116,7 @@ describe("local bootstrap, status, watch, and Board CLI", () => {
       recent_events: unknown[];
     }>("status");
     expect(status).toMatchObject({
-      version: "0.5.0-alpha.0",
+      version: packageVersion,
       agents: [expect.objectContaining({agent_id: agent["agent_id"]})],
       tasks: [expect.objectContaining({task_id: agent["task_id"]})],
       active_leases: [],
