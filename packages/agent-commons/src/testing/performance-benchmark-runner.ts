@@ -19,6 +19,15 @@ import {fileURLToPath} from "node:url";
 import {createCommonsPaths} from "../config/index.js";
 import {createRelayServer} from "../relay/index.js";
 import {openRelayStore, type RelayStore} from "../storage/index.js";
+import {
+  assertReleaseCandidateMatchesRepository,
+  captureRepositoryEvidence,
+  sha256File,
+  verifyReleaseCandidate,
+  type ReleaseCandidateEvidence,
+  type RepositoryEvidence,
+  type VerifiedReleaseCandidate,
+} from "./evidence-identity.js";
 
 interface RuntimeCommand {
   label: "typescript" | "python";
@@ -101,7 +110,8 @@ interface ContainerMeasurements {
   artifact: string;
   base_image: string;
   base_image_pull_seconds: number;
-  integrity: string;
+  image_id: string;
+  sha256: string;
   tarball_mib: number;
   image_mib: number;
   build_seconds: number;
@@ -116,9 +126,13 @@ interface BenchmarkMeasurements {
 }
 
 interface PerformanceReport {
-  schema_version: 1;
+  schema_version: 2;
   generated_at: string;
   package_version: string;
+  evidence: {
+    release_candidate?: ReleaseCandidateEvidence;
+    repository?: RepositoryEvidence;
+  };
   environment: {
     node: string;
     platform: NodeJS.Platform;
@@ -803,6 +817,7 @@ function runCommand(
 function benchmarkContainer(
   temporaryRoots: string[],
   imageTags: string[],
+  releaseCandidate: VerifiedReleaseCandidate,
 ): ContainerMeasurements {
   const dockerHome = process.env["HOME"] ?? tmpdir();
   const dockerProbe = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], {
@@ -812,21 +827,13 @@ function benchmarkContainer(
   if (dockerProbe.error || dockerProbe.status !== 0) {
     throw new Error("Docker is required for the M10.7 container benchmark");
   }
-  const npmExecutable = process.env["npm_execpath"];
-  if (!npmExecutable) throw new Error("npm_execpath is required for the exact-tarball benchmark");
   const context = mkdtempSync(join(tmpdir(), "commons-performance-container-"));
   temporaryRoots.push(context);
-  const packOutput = runCommand(
-    process.execPath,
-    [npmExecutable, "pack", "--workspace", "agent-commons", "--pack-destination", context, "--json"],
-    {cwd: repositoryRoot, environmentHome: context},
-  );
-  const packRecords = JSON.parse(packOutput) as Array<{filename?: unknown; integrity?: unknown}>;
-  const packedFilename = String(packRecords[0]?.filename ?? "");
-  if (!packedFilename) throw new Error("npm pack did not report an artifact filename");
-  const packedPath = join(context, packedFilename);
   const canonicalTarball = join(context, "agent-commons.tgz");
-  renameSync(packedPath, canonicalTarball);
+  copyFileSync(releaseCandidate.path, canonicalTarball);
+  if (sha256File(canonicalTarball) !== releaseCandidate.evidence.sha256) {
+    throw new Error("copied release candidate digest differs from the verified artifact");
+  }
   copyFileSync(join(repositoryRoot, "deploy", "container", "Dockerfile"), join(context, "Dockerfile"));
 
   const tag = `agent-commons-performance:${String(process.pid)}-${String(Date.now())}`;
@@ -856,10 +863,11 @@ function benchmarkContainer(
   const buildSeconds = (performance.now() - startedAt) / 1_000;
   const inspect = runCommand(
     "docker",
-    ["image", "inspect", "--format", "{{.Size}}|{{.Config.User}}", tag],
+    ["image", "inspect", "--format", "{{.Id}}|{{.Size}}|{{.Config.User}}", tag],
     {cwd: context, environmentHome: dockerHome, timeoutMilliseconds: 30_000},
   );
-  const [sizeValue, user = ""] = inspect.split("|", 2);
+  const [imageId = "", sizeValue, user = ""] = inspect.split("|", 3);
+  if (!/^sha256:[a-f0-9]{64}$/u.test(imageId)) throw new Error("Docker reported an invalid image ID");
   const imageBytes = Number(sizeValue);
   if (!Number.isFinite(imageBytes) || imageBytes <= 0) throw new Error("Docker reported an invalid image size");
   if (user !== "node") throw new Error(`Container must run as node, received ${JSON.stringify(user)}`);
@@ -873,10 +881,11 @@ function benchmarkContainer(
     throw new Error("Exact-tarball container smoke returned an unexpected package version");
   }
   return {
-    artifact: packedFilename,
+    artifact: releaseCandidate.evidence.name,
     base_image: containerBaseImage,
     base_image_pull_seconds: round(baseImagePullSeconds),
-    integrity: String(packRecords[0]?.integrity ?? ""),
+    image_id: imageId,
+    sha256: releaseCandidate.evidence.sha256,
     tarball_mib: round(statSync(canonicalTarball).size / mebibyte),
     image_mib: round(imageBytes / mebibyte),
     build_seconds: round(buildSeconds),
@@ -1063,9 +1072,10 @@ async function main(): Promise<void> {
   let inProcessServer: ReturnType<typeof createRelayServer> | undefined;
   let fixtureStore: RelayStore | undefined;
   const report: PerformanceReport = {
-    schema_version: 1,
+    schema_version: 2,
     generated_at: new Date().toISOString(),
     package_version: packageVersion(),
+    evidence: {},
     environment: {
       node: process.version,
       platform: process.platform,
@@ -1079,6 +1089,20 @@ async function main(): Promise<void> {
     violations: [],
   };
   try {
+    const repositoryEvidence = captureRepositoryEvidence(repositoryRoot);
+    report.evidence.repository = repositoryEvidence;
+    const releaseCandidatePath = process.env["COMMONS_RELEASE_CANDIDATE_TARBALL"];
+    if (!releaseCandidatePath) {
+      throw new Error(
+        "COMMONS_RELEASE_CANDIDATE_TARBALL must point to a retained release candidate beside SHA256SUMS",
+      );
+    }
+    const releaseCandidate = verifyReleaseCandidate(releaseCandidatePath);
+    assertReleaseCandidateMatchesRepository(releaseCandidate.evidence, repositoryEvidence);
+    if (releaseCandidate.evidence.package !== `agent-commons@${packageVersion()}`) {
+      throw new Error("release candidate package identity differs from the benchmarked source");
+    }
+    report.evidence.release_candidate = releaseCandidate.evidence;
     const typescript = runtimeCommand("typescript");
     const python = runtimeCommand("python");
     report.measurements.cli = {
@@ -1160,7 +1184,11 @@ async function main(): Promise<void> {
       },
       database_mib: round(statSync(databasePath).size / mebibyte),
     };
-    report.measurements.container = benchmarkContainer(temporaryRoots, imageTags);
+    report.measurements.container = benchmarkContainer(
+      temporaryRoots,
+      imageTags,
+      releaseCandidate,
+    );
     report.environment.docker_server = runCommand(
       "docker",
       ["version", "--format", "{{.Server.Version}}/{{.Server.Os}}/{{.Server.Arch}}"],

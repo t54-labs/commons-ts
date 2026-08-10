@@ -1,4 +1,5 @@
 import {spawnSync} from "node:child_process";
+import {createHash} from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -18,7 +19,10 @@ import {
   verifyProvenanceStatement,
   type ExtractedFilesystemPolicy,
 } from "../src/check-release.ts";
-import {createIsolatedBuildEnvironment} from "../src/check-release-candidate.ts";
+import {
+  captureCandidateSourceIdentity,
+  createIsolatedBuildEnvironment,
+} from "../src/check-release-candidate.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -150,6 +154,30 @@ describe("TypeScript release artifact checks", () => {
         else process.env[name] = value;
       }
     }
+  });
+
+  it("binds retained candidates to one clean committed source identity", () => {
+    const root = temporaryRoot("commons-release-identity-");
+    const lockfile = "{\"lockfileVersion\":3}\n";
+    write(join(root, "package-lock.json"), lockfile);
+    write(join(root, "source.txt"), "source\n");
+    const runGit = (...args: string[]): void => {
+      const result = spawnSync("git", args, {cwd: root, encoding: "utf8"});
+      if (result.status !== 0) throw new Error(result.stderr);
+    };
+    runGit("init", "--quiet");
+    runGit("config", "user.email", "fixture@example.invalid");
+    runGit("config", "user.name", "Fixture User");
+    runGit("add", ".");
+    runGit("commit", "--quiet", "-m", "candidate source");
+
+    expect(captureCandidateSourceIdentity(root)).toEqual({
+      commit: expect.stringMatching(/^[a-f0-9]{40,64}$/u),
+      lockfile_sha256: createHash("sha256").update(lockfile).digest("hex"),
+      tree: expect.stringMatching(/^[a-f0-9]{40,64}$/u),
+    });
+    write(join(root, "source.txt"), "dirty\n");
+    expect(() => captureCandidateSourceIdentity(root)).toThrow("clean and committed");
   });
 
   it("accepts canonical package URLs and rejects missing metadata or drifting legal files", () => {

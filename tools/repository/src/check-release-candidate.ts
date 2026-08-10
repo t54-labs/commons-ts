@@ -19,6 +19,7 @@ import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {
   defaultRepositoryRoot,
+  git,
   gitWorktreeFiles,
   repositoryPath,
 } from "./repository.ts";
@@ -33,6 +34,29 @@ interface PackManifest {
   filename: string;
   name: string;
   version: string;
+}
+
+export interface CandidateSourceIdentity {
+  commit: string;
+  lockfile_sha256: string;
+  tree: string;
+}
+
+export function captureCandidateSourceIdentity(root: string): CandidateSourceIdentity {
+  const status = git(root, ["status", "--porcelain=v1", "--untracked-files=all"])
+    .toString("utf8")
+    .trim();
+  if (status) throw new Error("release candidate source worktree must be clean and committed");
+  const commit = git(root, ["rev-parse", "HEAD"]).toString("utf8").trim();
+  const tree = git(root, ["rev-parse", "HEAD^{tree}"]).toString("utf8").trim();
+  if (!/^[a-f0-9]{40,64}$/u.test(commit) || !/^[a-f0-9]{40,64}$/u.test(tree)) {
+    throw new Error("release candidate source has invalid Git identity");
+  }
+  const lockfile = repositoryPath(root, "package-lock.json");
+  if (!existsSync(lockfile) || !lstatSync(lockfile).isFile() || lstatSync(lockfile).isSymbolicLink()) {
+    throw new Error("release candidate source requires a regular package-lock.json");
+  }
+  return {commit, lockfile_sha256: sha256File(lockfile), tree};
 }
 
 export function createIsolatedBuildEnvironment(home: string): NodeJS.ProcessEnv {
@@ -151,6 +175,7 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    const sourceIdentity = captureCandidateSourceIdentity(root);
 
     const buildRoots = [join(temporaryRoot, "build-a"), join(temporaryRoot, "build-b")];
     const packDirectories = [join(temporaryRoot, "pack-a"), join(temporaryRoot, "pack-b")];
@@ -206,7 +231,11 @@ async function main(): Promise<void> {
     let outputPath: string | undefined;
     if (outputDirectory) {
       outputPath = join(outputDirectory, basename(exactTarball));
-      if (existsSync(outputPath) || existsSync(join(outputDirectory, "SHA256SUMS"))) {
+      if (
+        existsSync(outputPath) ||
+        existsSync(join(outputDirectory, "SHA256SUMS")) ||
+        existsSync(join(outputDirectory, "RELEASE-CANDIDATE.json"))
+      ) {
         throw new Error("release output directory already contains candidate files");
       }
       copyFileSync(exactTarball, outputPath, constants.COPYFILE_EXCL);
@@ -218,12 +247,27 @@ async function main(): Promise<void> {
         `${exactInspection.sha256}  ${basename(outputPath)}\n`,
         {encoding: "utf8", flag: "wx", mode: 0o644},
       );
+      writeFileSync(
+        join(outputDirectory, "RELEASE-CANDIDATE.json"),
+        `${JSON.stringify({
+          schema_version: 1,
+          package: `${source.name}@${source.version}`,
+          source: sourceIdentity,
+          tarball: {
+            bytes: statSync(outputPath).size,
+            name: basename(outputPath),
+            sha256: exactInspection.sha256,
+          },
+        }, null, 2)}\n`,
+        {encoding: "utf8", flag: "wx", mode: 0o644},
+      );
     }
     const result = {
       entry_count: exactInspection.entry_count,
       package: `${source.name}@${source.version}`,
       reproducible: true,
       sha256: exactInspection.sha256,
+      source: sourceIdentity,
       source_map_count: exactInspection.source_map_count,
       tarball: outputPath ? resolve(outputPath) : basename(exactTarball),
       unpacked_bytes: exactInspection.unpacked_bytes,

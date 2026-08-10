@@ -39,8 +39,12 @@ npm run check:release:candidate \
   --output-dir ../commons-release-candidate --json
 ```
 
-The output directory receives the tarball and `SHA256SUMS`. A later publish
-workflow must publish that tarball path, never rebuild it.
+The source worktree must be clean and committed. The output directory receives
+the tarball, `SHA256SUMS`, and `RELEASE-CANDIDATE.json`. The identity manifest
+binds the tarball name, byte size, and SHA-256 to the package identity, source
+commit, source tree, and `package-lock.json` SHA-256. Performance, container,
+clean-room, and later publish stages must consume that retained tarball and
+verify both manifests; they must never rebuild it.
 
 ## Provenance boundary
 

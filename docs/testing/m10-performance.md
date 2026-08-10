@@ -2,9 +2,10 @@
 
 ## Purpose
 
-The M10.7 gate measures the shipped TypeScript CLI and Relay against explicit
-absolute budgets and the frozen Python 0.4 baseline. It also builds the exact
-npm tarball into the production non-root container. The gate fails on a
+The M10.7 gate measures the TypeScript CLI and Relay against explicit absolute
+budgets and the frozen Python 0.4 baseline. It also installs the retained,
+verified npm release candidate into the non-root container. The gate fails on
+a dirty worktree, source/candidate identity mismatch, checksum mismatch,
 missing oracle, missing Docker daemon, command error, container mismatch, or
 budget violation.
 
@@ -12,13 +13,20 @@ Run it from the repository root with Node.js 24.14.0, npm 11.19.0, Docker, and
 the verified Python oracle:
 
 ```bash
+RC_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-rc.XXXXXX")"
+npm run check:release:candidate \
+  --workspace @agent-commons/repository-tools -- \
+  --output-dir "$RC_DIRECTORY" --json
 COMMONS_PYTHON_CLI=/path/to/frozen/oracle/bin/commons \
+COMMONS_RELEASE_CANDIDATE_TARBALL="$RC_DIRECTORY/agent-commons-0.5.0-alpha.0.tgz" \
   npm run test:gate:m10:performance
 ```
 
 The machine-readable report is written atomically to
-`.cache/performance/m10-performance-report.json`. The cache is local and is
-not a release artifact.
+`.cache/performance/m10-performance-report.json`. Schema version 2 records the
+clean Git commit and tree, lockfile SHA-256, retained candidate identity and
+SHA-256, pinned base image, and resulting Docker image ID. The cache is local
+and is not itself a release artifact.
 
 ## Workload
 
@@ -35,8 +43,10 @@ The runner exercises:
 - 24 concurrent broadcast writes while Node's event-loop delay histogram is
   active;
 - process RSS growth and final SQLite size; and
-- an exact `npm pack` tarball installed into the pinned Node 24 slim image,
-  followed by image-size, non-root-user, and `commons version --json` checks.
+- the retained release-candidate tarball, verified against `SHA256SUMS` and
+  `RELEASE-CANDIDATE.json`, installed into the pinned Node 24 slim image,
+  followed by image-size, image-ID, non-root-user, and
+  `commons version --json` checks.
 
 TypeScript and Python external Relays receive independent byte copies of the
 closed fixture database. This prevents one implementation's startup writes
@@ -74,10 +84,12 @@ registry throughput is infrastructure noise rather than Commons build work.
 | Container image | 384 MiB |
 | Warm exact-tarball container build | 300 seconds |
 
-## Accepted baseline
+## Historical diagnostic baseline
 
-The 2026-08-09 acceptance run used macOS arm64, Node.js 24.14.0, Docker 28.3.2,
-and the frozen Python 0.4 oracle. Representative results were:
+The 2026-08-09 diagnostic run used macOS arm64, Node.js 24.14.0, Docker 28.3.2,
+and the frozen Python 0.4 oracle. It predates schema version 2 source and
+candidate binding, so it is useful for budget calibration but is not accepted
+release-candidate evidence. Representative results were:
 
 | Measurement | Result |
 | --- | ---: |

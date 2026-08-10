@@ -3,8 +3,8 @@
 ## Purpose
 
 The M10.8 gate proves that durable remote coordination recovers across process,
-transport, database, and clock faults. It uses the production CLI, Relay HTTP
-and SSE routes, SQLite stores, cursor store, reconciliation loop, lease
+transport, database, and clock faults. It uses the built TypeScript CLI, Relay
+HTTP and SSE routes, SQLite stores, cursor store, reconciliation loop, lease
 transactions, and child-process lifecycle. It does not replace the focused
 durability, lease-linearizability, migration, security, or performance gates.
 
@@ -15,10 +15,13 @@ Run it from the repository root on a POSIX host with Node.js 24.14.0 and npm
 npm run test:gate:m10:soak
 ```
 
-The machine-readable report is written atomically to
-`.cache/soak/m10-soak-report.json`. The cache is local and is not a release
-artifact. A failed run preserves its isolated temporary root for diagnosis; a
-successful run removes all child processes and temporary state.
+The worktree must be clean and committed. The machine-readable report is
+written atomically to `.cache/soak/m10-soak-report.json`. Schema version 2 binds
+the run to its Git commit and tree, lockfile SHA-256, and the SHA-256 and byte
+size of the CLI, subscriber worker, and contention worker that actually ran.
+The cache is local and is not a release artifact. A failed run preserves its
+isolated temporary root for diagnosis; a successful run removes all child
+processes and temporary state.
 
 ## Topology
 
@@ -72,12 +75,13 @@ The gate requires:
 - Relay SQLite size at or below 128 MiB; and
 - subscription SQLite size at or below 64 MiB.
 
-Repeated accepted 2026-08-09 macOS arm64 runs completed 12 cycles in 8.4 to
+Repeated 2026-08-09 macOS arm64 diagnostic runs completed 12 cycles in 8.4 to
 10.1 seconds. Each delivered all 110 expected messages, converged cursor and
 snapshot at event 188, recorded zero duplicate events, and passed both integrity
 checks. Maximum subscriber RSS ranged from 146.8 to 167.6 MiB. The Relay
 database was 0.266 MiB; the subscription database ranged from 0.254 to 0.297
-MiB.
+MiB. These runs predate schema version 2 artifact binding and calibrate the
+budgets; the release candidate requires a fresh bound run.
 
 ## Test boundary
 

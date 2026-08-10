@@ -25,6 +25,12 @@ import {fileURLToPath} from "node:url";
 import {createCommonsPaths, createEventCursorStore} from "../config/index.js";
 import {RelayDenied} from "../contracts/index.js";
 import {openRelayStore} from "../storage/index.js";
+import {
+  captureFileEvidence,
+  captureRepositoryEvidence,
+  type FileEvidence,
+  type RepositoryEvidence,
+} from "./evidence-identity.js";
 import {describeSoakProcessExit} from "./soak-process-diagnostics.js";
 
 interface RunningProcess {
@@ -72,10 +78,18 @@ interface ClockReport {
 }
 
 interface SoakReport {
-  schema_version: 1;
+  schema_version: 2;
   generated_at: string;
   status: "running" | "passed" | "error";
   package_version: string;
+  evidence: {
+    repository?: RepositoryEvidence;
+    runtime_artifacts?: {
+      cli: FileEvidence;
+      contention_worker: FileEvidence;
+      subscriber_worker: FileEvidence;
+    };
+  };
   environment: {
     node: string;
     platform: NodeJS.Platform;
@@ -774,10 +788,11 @@ async function main(): Promise<void> {
   const proxy = new PartitionProxy(relayPort, proxyPort);
   const proxyUrl = `http://127.0.0.1:${String(proxyPort)}`;
   const report: SoakReport = {
-    schema_version: 1,
+    schema_version: 2,
     generated_at: new Date().toISOString(),
     status: "running",
     package_version: packageVersion(),
+    evidence: {},
     environment: {node: process.version, platform: process.platform, architecture: process.arch},
     budgets,
     root,
@@ -820,6 +835,12 @@ async function main(): Promise<void> {
   };
 
   try {
+    report.evidence.repository = captureRepositoryEvidence(repositoryRoot);
+    report.evidence.runtime_artifacts = {
+      cli: captureFileEvidence(cliEntrypoint, repositoryRoot),
+      contention_worker: captureFileEvidence(contentionEntrypoint, repositoryRoot),
+      subscriber_worker: captureFileEvidence(subscriberEntrypoint, repositoryRoot),
+    };
     relay = await startRelay(relayHome, relayDatabase, relayPort, token);
     relayRuns.push(relay);
     await proxy.listen();

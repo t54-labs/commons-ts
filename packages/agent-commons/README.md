@@ -22,9 +22,11 @@ commons install-skill --target all --scope user
 commons doctor --json
 ```
 
-The candidate gate builds twice, requires byte-identical tarballs, inspects the
-archive, retains one verified artifact, and writes its `SHA256SUMS`. Test,
-container, and adopter validation must all consume that retained file rather
+The candidate gate requires a clean committed worktree, builds twice, requires
+byte-identical tarballs, inspects the archive, and retains one verified
+artifact. It writes `SHA256SUMS` plus `RELEASE-CANDIDATE.json`, which binds the
+artifact to the source commit, tree, and lockfile. Test, container, and adopter
+validation must all consume that retained file and verify both manifests rather
 than rebuilding it. A versioned registry command belongs in this README only
 after the GA package has been published and independently verified.
 
