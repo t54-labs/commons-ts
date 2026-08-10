@@ -34,13 +34,18 @@ function absolutePath(value, label) {
   return resolve(value);
 }
 
-async function loadStorageApi() {
+async function loadPackageApis() {
   const packageRoot = absolutePath(
     process.env.COMMONS_PACKAGE_ROOT ?? "/usr/local/lib/node_modules/agent-commons",
     "COMMONS_PACKAGE_ROOT",
   );
-  const moduleUrl = pathToFileURL(resolve(packageRoot, "dist/storage/index.js"));
-  return import(moduleUrl.href);
+  const configUrl = pathToFileURL(resolve(packageRoot, "dist/config/index.js"));
+  const storageUrl = pathToFileURL(resolve(packageRoot, "dist/storage/index.js"));
+  const [config, storage] = await Promise.all([
+    import(configUrl.href),
+    import(storageUrl.href),
+  ]);
+  return {config, storage};
 }
 
 async function main() {
@@ -63,10 +68,26 @@ async function main() {
   mkdirSync(dirname(database), {recursive: true, mode: 0o700});
   mkdirSync(dirname(manifest), {recursive: true, mode: 0o700});
 
-  const storage = await loadStorageApi();
-  const result = parsed.operation === "backup"
-    ? await storage.backupSqliteDatabase(database, manifest)
-    : await storage.restoreSqliteBackup(manifest, database);
+  const {config, storage} = await loadPackageApis();
+  let result;
+  if (parsed.operation === "backup") {
+    const paths = config.createCommonsPaths({
+      COMMONS_HOME: home,
+      COMMONS_RELAY_DB: database,
+    });
+    const relayStore = storage.openRelayStore({paths, databasePath: database});
+    try {
+      const backup = await relayStore.backup(manifest);
+      result = {
+        ...backup,
+        backup_status: relayStore.operationalStatus().backup,
+      };
+    } finally {
+      relayStore.close();
+    }
+  } else {
+    result = await storage.restoreSqliteBackup(manifest, database);
+  }
   process.stdout.write(`${JSON.stringify({ok: true, operation: parsed.operation, ...result})}\n`);
 }
 

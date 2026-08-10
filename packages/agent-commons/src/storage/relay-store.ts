@@ -43,7 +43,7 @@ import {createRelayTaskOperations} from "./relay-tasks.js";
 import {createMigrationStatementRunner} from "./migration-runner.js";
 import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
 import {replaceSqliteBackupAtomically} from "./sqlite-backup.js";
-import type {SqliteBackupFaultInjector} from "./sqlite-backup.js";
+import type {SqliteBackupFaultInjector, SqliteBackupResult} from "./sqlite-backup.js";
 import {
   RELAY_MIGRATION_MARKERS,
   RELAY_SCHEMA,
@@ -145,7 +145,7 @@ export interface RelayStore extends RelayConsoleOperations {
   busyTimeoutMilliseconds(): number;
   integrityCheck(): string;
   operationalStatus(): RelayOperationalStatus;
-  backup(destination: string): Promise<void>;
+  backup(destination: string): Promise<SqliteBackupResult>;
   registerAgent(payload: RelayAgentPayload): RelayAgentRecord;
   heartbeatAgent(payload: RelayAgentPayload): RelayAgentPresence;
   listAgents(projectId: string): RelayAgentPresence[];
@@ -1526,7 +1526,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     operationalStatus,
     backup: async (destination) => {
       const verifiedAt = utcTimestamp(now);
-      await replaceSqliteBackupAtomically({
+      const result = await replaceSqliteBackupAtomically({
         source: path,
         destination,
         copyTo: (temporary) => database.backup(temporary),
@@ -1542,6 +1542,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       database
         .prepare("INSERT OR REPLACE INTO relay_meta(key, value) VALUES(?, ?)")
         .run("last_verified_backup_at", verifiedAt);
+      return result;
     },
     registerAgent: (payload) => registerAgent.immediate(payload),
     heartbeatAgent: (payload) => heartbeatAgent.immediate(payload),

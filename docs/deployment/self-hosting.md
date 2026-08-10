@@ -191,10 +191,13 @@ docker compose \
   --profile tools run --rm backup
 ```
 
-The JSON result identifies the manifest, immutable generation, SHA-256, size,
-and integrity result. Retain that evidence and copy both the manifest and its
-generation directory off the host. Never use a raw file copy of the live
-`relay.db` as a backup.
+The command uses the same RelayStore backup path as the running service. The
+JSON result identifies the manifest, immutable generation, SHA-256, size,
+integrity result, and `backup_status`. A successful backup records the same
+`last_success_at` timestamp in the source Relay database and the verified
+generation, so operational status reports the backup as current. Retain that
+evidence and copy both the manifest and its generation directory off the host.
+Never use a raw file copy of the live `relay.db` as a backup.
 
 ## Restore
 

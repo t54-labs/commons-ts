@@ -37,18 +37,37 @@ function run(
 
 function fakeStoragePackage(root: string): string {
   const packageRoot = join(root, "agent-commons");
+  const configDirectory = join(packageRoot, "dist", "config");
   const storageDirectory = join(packageRoot, "dist", "storage");
+  mkdirSync(configDirectory, {recursive: true});
   mkdirSync(storageDirectory, {recursive: true});
   writeFileSync(join(packageRoot, "package.json"), '{"type":"module"}\n');
+  writeFileSync(
+    join(configDirectory, "index.js"),
+    [
+      "export function createCommonsPaths(environment) {",
+      "  return {home: environment.COMMONS_HOME, relayDatabase: environment.COMMONS_RELAY_DB};",
+      "}",
+    ].join("\n"),
+  );
   writeFileSync(
     join(storageDirectory, "index.js"),
     [
       'import {mkdirSync, writeFileSync} from "node:fs";',
       'import {dirname} from "node:path";',
-      "export async function backupSqliteDatabase(source, destination) {",
-      "  mkdirSync(`${destination}.generations`, {recursive: true});",
-      "  writeFileSync(destination, JSON.stringify({format: 'agent-commons-sqlite-backup', version: 1}));",
-      "  return {source, destination, generation: `${destination}.generations/generation-fixture.sqlite3`, database_sha256: 'a'.repeat(64), size_bytes: 1, integrity_check: 'ok'};",
+      "const verifiedAt = '2026-08-10T00:00:00Z';",
+      "export function openRelayStore({databasePath}) {",
+      "  return {",
+      "    async backup(destination) {",
+      "      mkdirSync(`${destination}.generations`, {recursive: true});",
+      "      writeFileSync(destination, JSON.stringify({format: 'agent-commons-sqlite-backup', version: 1}));",
+      "      return {source: databasePath, destination, generation: `${destination}.generations/generation-fixture.sqlite3`, database_sha256: 'a'.repeat(64), size_bytes: 1, integrity_check: 'ok'};",
+      "    },",
+      "    operationalStatus() {",
+      "      return {backup: {state: 'current', last_success_at: verifiedAt, age_seconds: 0, max_age_seconds: 86400}};",
+      "    },",
+      "    close() {},",
+      "  };",
       "}",
       "export async function restoreSqliteBackup(source, destination) {",
       "  mkdirSync(dirname(destination), {recursive: true});",
@@ -141,6 +160,10 @@ describe("Relay container runtime artifacts", () => {
       source: database,
       destination: manifest,
       integrity_check: "ok",
+      backup_status: {
+        state: "current",
+        last_success_at: "2026-08-10T00:00:00Z",
+      },
     });
     expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
       format: "agent-commons-sqlite-backup",
