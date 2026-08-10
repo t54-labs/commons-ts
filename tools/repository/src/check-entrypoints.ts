@@ -45,7 +45,7 @@ export const canonicalRootScripts = {
   "render:poster": "npm run render:poster --workspace @agent-commons/video",
   test: "npm run test --workspaces --if-present",
   "test:all": "npm run test:compatibility && npm run test:gate:m8 && npm run test:gate:m9:assets && npm run test:gate:m9:video && npm run test:gate:m9:console && npm run test:gate:m9:repository && npm run check:parity && npm run test:gate:m10:fuzz && npm run test:gate:m10:leases && npm run test:gate:m10:durability && npm run test:gate:m10:migrations && npm run test:gate:m10:security && npm run test:gate:m10:performance && npm run test:gate:m10:soak",
-  "test:compatibility": "npm run test:gate:m7 && npm run test:gate:m9:demo",
+  "test:compatibility": "npm run check:compatibility-report && npm run test:gate:m7 && npm run test:gate:m9:demo",
   "test:console": "npm run test:gate:m9:console",
   "test:core": "npm test --workspace agent-commons",
   "test:gate:m10:durability": "npm run test:durability --workspace agent-commons",
