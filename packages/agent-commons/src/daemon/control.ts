@@ -721,24 +721,27 @@ export async function startDaemonBackground(
     current.pid !== null && current.pid_alive
       ? resolveDaemonProcessOwnership(options.paths, current.pid)
       : null;
-  if (
+  const markerVersionMismatch =
     currentOwnership?.source === "marker"
     && currentOwnership.marker !== null
-    && !daemonMarkerMatchesPackage(currentOwnership.marker, packageVersion)
-  ) {
+    && !daemonMarkerMatchesPackage(currentOwnership.marker, packageVersion);
+  const unversionedTypeScriptDaemon =
+    currentOwnership?.source === "legacy"
+    && currentOwnership.runtime === "typescript";
+  if (markerVersionMismatch || unversionedTypeScriptDaemon) {
     const stopped = await stopDaemon({paths: options.paths, environment});
     if (stopped["ok"] !== true || stopped["stopped"] !== true) {
       return {
         ok: false,
         pid: current.pid,
         stopped,
-        error: "outdated commonsd could not be replaced safely",
+        error: "unversioned or outdated commonsd could not be replaced safely",
       };
     }
     replacedDaemon = {
       pid: current.pid,
       from_package_version:
-        currentOwnership.marker.version === 2
+        currentOwnership?.marker?.version === 2
           ? currentOwnership.marker.package_version
           : null,
       to_package_version: packageVersion,

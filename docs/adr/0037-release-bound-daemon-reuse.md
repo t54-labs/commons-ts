@@ -36,9 +36,11 @@ same protocol shape.
    proved, fail closed and do not spawn a competing daemon.
 6. Return bounded replacement evidence containing the old PID, nullable prior
    package version, and target package version.
-7. Keep markerless Python and earlier markerless TypeScript compatibility on
-   the legacy capability path. Package mismatch never grants authority to stop
-   an unowned process.
+7. Keep markerless Python compatibility on the legacy capability path. A
+   markerless TypeScript daemon can be independently recognized and stopped,
+   but its loaded package version is unprovable, so never reuse it. Replace it
+   once with the current release and a version 2 marker. Package uncertainty
+   never grants authority to stop an unowned process.
 8. Publish PID and marker files through the shared private flushed atomic-file
    protocol.
 9. Before reusing or signaling a marker-owned TypeScript process, additionally
@@ -54,7 +56,8 @@ same protocol shape.
 - Upgrading the npm package cannot silently leave a previous release running
   behind a healthy endpoint.
 - The first start after upgrading a version 1 TypeScript daemon performs one
-  safe restart; subsequent starts reuse the version 2 marker.
+  safe restart; a markerless TypeScript daemon follows the same replacement
+  path. Subsequent starts reuse the version 2 marker.
 - Python production and markerless Python interoperability remain unchanged.
 - A forged marker and PID file cannot make `daemon stop` signal a harmless
   process that neither runs the Commons entrypoint nor answers the private
@@ -71,7 +74,8 @@ and proves the old exact process exits, a different PID becomes healthy, the
 replacement reports both release identities, and the new marker carries the
 current package version. Existing real-process tests retain healthy reuse,
 unresponsive exact-process termination, markerless Python compatibility,
-malformed PID cleanup, unrelated-process refusal, and graceful signal exit.
+markerless TypeScript replacement, malformed PID cleanup, unrelated-process
+refusal, and graceful signal exit.
 
 The same suite forges a syntactically valid version 2 marker from the observable
 PID/start token of a harmless live Node process. Stop refuses ownership and the

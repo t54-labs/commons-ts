@@ -1471,7 +1471,9 @@ dependency is the frozen external oracle used by compatibility CI.
   boundary. ADR 0037 now treats PID markers only as reuse evidence: reuse and
   stop additionally require the canonical daemon entrypoint or an authenticated
   PID-bound identity challenge, so a forged marker cannot authorize signals to
-  a harmless process. ADR 0039 also applies no-follow descriptor binding to the
+  a harmless process. Markerless TypeScript daemons remain safely stoppable but
+  are replaced instead of reused because their loaded npm version is unprovable.
+  ADR 0039 also applies no-follow descriptor binding to the
   daemon log append path before the descriptor is inherited by a child.
   ADR 0041 serializes the complete local database open, WAL negotiation,
   migration, extension reconciliation, and schema verification sequence; a

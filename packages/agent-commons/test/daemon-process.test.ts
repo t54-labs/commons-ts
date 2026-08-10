@@ -517,6 +517,39 @@ describe("commonsd real process lifecycle", () => {
     });
   }, 20_000);
 
+  it("replaces a healthy markerless TypeScript daemon instead of reusing unknown code", async () => {
+    const home = makeTemporaryDirectory();
+    const port = await reservePort();
+    const url = `http://127.0.0.1:${String(port)}`;
+    const started = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+    const previousPid = Number(started["pid"]);
+    await waitForHealth(url, true);
+    const markerPath = join(home, "commonsd.pid.identity");
+    rmSync(markerPath);
+
+    const replacement = invokeJson<Record<string, unknown>>(home, port, "daemon", "start");
+    expect(replacement).toMatchObject({
+      ok: true,
+      pid: expect.any(Number),
+      replaced_daemon: {
+        pid: previousPid,
+        from_package_version: null,
+        to_package_version: packageVersion,
+      },
+    });
+    expect(Number(replacement["pid"])).not.toBe(previousPid);
+    expect(JSON.parse(readFileSync(markerPath, "utf8"))).toMatchObject({
+      version: 2,
+      pid: replacement["pid"],
+      package_version: packageVersion,
+    });
+    expect(invokeJson(home, port, "daemon", "stop")).toMatchObject({
+      ok: true,
+      stopped: true,
+      pid: replacement["pid"],
+    });
+  }, 20_000);
+
   it.skipIf(process.platform === "win32")(
     "stops an unresponsive daemon by its exact process marker",
     async () => {
