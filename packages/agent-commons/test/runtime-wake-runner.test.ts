@@ -164,6 +164,97 @@ describe("runtime wake runner", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "does not invoke a successful wake again after crashing before final settlement",
+    async () => {
+      const home = temporaryDirectory();
+      const workspace = temporaryDirectory();
+      const invocations = join(workspace, "invocations.log");
+      const model = writeScript(workspace, "successful-model.mjs", `
+        const {appendFileSync} = await import("node:fs");
+        appendFileSync(${JSON.stringify(invocations)}, "invoked\\n", "utf8");
+        console.log(JSON.stringify({type: "turn.completed"}));
+      `);
+      const harness = writeScript(workspace, "crash-after-execution.mjs", `
+        const [{createCommonsPaths}, {deliverPendingRuntimeWake}, {openRuntimeWakeStore}] =
+          await Promise.all([
+            import(${JSON.stringify(new URL("../dist/config/index.js", import.meta.url).href)}),
+            import(${JSON.stringify(new URL("../dist/runtime-adapters/index.js", import.meta.url).href)}),
+            import(${JSON.stringify(new URL("../dist/storage/index.js", import.meta.url).href)}),
+          ]);
+        const scope = {remote: "default", project: "commons-team", subscriber: "subscriber_1"};
+        const store = openRuntimeWakeStore({
+          paths: createCommonsPaths({COMMONS_HOME: ${JSON.stringify(home)}}),
+        });
+        store.upsertTarget({
+          ...scope,
+          agent_id: "agent_1",
+          runtime: "codex",
+          mode: "new_run",
+          executable: process.execPath,
+          workspace: ${JSON.stringify(workspace)},
+          timeout_seconds: 30,
+        });
+        store.reconcileUnreadMessages({
+          ...scope,
+          agent_id: "agent_1",
+          event_id: 1,
+          message_ids: ["msg_1"],
+          window_complete: true,
+        });
+        await deliverPendingRuntimeWake({
+          store: {
+            ...store,
+            completeExecutedClaim: () => process.exit(86),
+          },
+          scope,
+          invocationFactory: (input) => ({
+            runtime: input.runtime,
+            capability: input.mode,
+            executable: process.execPath,
+            argv: [${JSON.stringify(model)}],
+            stdin: "Commons coordination update\\n",
+            cwd: input.workspace,
+            timeout_ms: 5000,
+            prompt_contains_message_body: false,
+            current_session_wake: false,
+            automatic_model_run_requires_opt_in: true,
+            requires_session_lock: false,
+          }),
+        });
+        process.exit(2);
+      `);
+
+      const crashed = spawnSync(process.execPath, [harness], {
+        cwd: workspace,
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      expect(crashed.status, crashed.stderr).toBe(86);
+      expect(readFileSync(invocations, "utf8")).toBe("invoked\n");
+
+      const store = openRuntimeWakeStore({
+        paths: createCommonsPaths({COMMONS_HOME: home}),
+      });
+      try {
+        expect(await deliverPendingRuntimeWake({
+          store,
+          scope,
+          invocationFactory: fakeInvocation(model),
+        })).toMatchObject({outcome: "idle", notification_count: 0});
+        expect(readFileSync(invocations, "utf8")).toBe("invoked\n");
+        expect(store.listNotifications(scope)[0]).toMatchObject({
+          state: "delivered",
+          attempt_count: 1,
+          executed_at: expect.any(String),
+        });
+      } finally {
+        store.close();
+      }
+    },
+    30_000,
+  );
+
   it("leaves next-turn notifications durable without starting a model", async () => {
     const home = temporaryDirectory();
     const workspace = temporaryDirectory();
@@ -389,6 +480,17 @@ describe("runtime wake runner", () => {
       expect(store.listNotifications(scope)[0]).toMatchObject({
         state: "claimed",
         claim_child_pid: workerPid,
+        executed_at: expect.any(String),
+      });
+      if (workerPid === null) throw new Error("runtime wake worker pid was not recorded");
+      if (process.platform === "win32") process.kill(workerPid, "SIGKILL");
+      else process.kill(-workerPid, "SIGKILL");
+      await waitForProcessExit(workerPid);
+      workerPid = null;
+      expect(store.claimPending(scope)).toBeNull();
+      expect(store.listNotifications(scope)[0]).toMatchObject({
+        state: "delivered",
+        executed_at: expect.any(String),
       });
     } finally {
       if (workerPid !== null) {

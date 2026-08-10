@@ -607,6 +607,7 @@ export async function deliverPendingRuntimeWake(
   let workerClosed = false;
   let maintenance: Maintenance | null = null;
   let maintenanceError: unknown;
+  let executionRecorded = false;
   let cleanupErrorCode: string | null = null;
   let deliveryResult: RuntimeWakeDeliveryResult;
   const abort = (): void => worker?.cancel();
@@ -682,12 +683,11 @@ export async function deliverPendingRuntimeWake(
     );
     worker.start(invocation);
     workerResult = await worker.result;
-    await waitForWorkerClose(worker, terminationGraceMs, hardStopTimeoutMs);
-    workerClosed = true;
-    await maintenance.stop();
-    maintenance = null;
-    if (maintenanceError !== undefined) throw maintenanceError;
-    if (options.signal?.aborted) {
+    const executionSucceeded = workerResult.reason === "completed"
+      && workerResult.exit_code === 0
+      && workerResult.output_valid;
+    if (!executionSucceeded && maintenanceError !== undefined) throw maintenanceError;
+    if (!executionSucceeded && options.signal?.aborted) {
       throw new CommonsError("runtime wake delivery was cancelled", {
         code: "runtime_wake_cancelled",
       });
@@ -708,7 +708,16 @@ export async function deliverPendingRuntimeWake(
         code: "runtime_wake_invalid_output",
       });
     }
-    options.store.completeClaim(options.scope, claim.claim_id, claim.target_generation);
+    // Persist verified success before wrapper and session cleanup so recovery cannot replay it.
+    options.store.recordClaimExecuted(options.scope, claim.claim_id, claim.target_generation);
+    executionRecorded = true;
+    await waitForWorkerClose(worker, terminationGraceMs, hardStopTimeoutMs);
+    workerClosed = true;
+    await maintenance.stop();
+    maintenance = null;
+    if (maintenanceError !== undefined) cleanupErrorCode = errorCode(maintenanceError);
+    if (options.signal?.aborted) cleanupErrorCode ??= "runtime_wake_cancelled";
+    options.store.completeExecutedClaim(options.scope, claim.claim_id, claim.target_generation);
     deliveryResult = resultForClaim("delivered", claim, null, workerResult);
   } catch (error: unknown) {
     if (maintenance !== null) await maintenance.stop();
@@ -736,6 +745,21 @@ export async function deliverPendingRuntimeWake(
         workerResult,
         terminationCode,
       );
+    } else if (executionRecorded) {
+      const code = errorCode(error);
+      cleanupErrorCode ??= code;
+      try {
+        options.store.completeExecutedClaim(options.scope, claim.claim_id, claim.target_generation);
+        deliveryResult = resultForClaim("delivered", claim, null, workerResult, code);
+      } catch (claimError: unknown) {
+        deliveryResult = resultForClaim(
+          "claim_lost",
+          claim,
+          errorCode(claimError),
+          workerResult,
+          code,
+        );
+      }
     } else {
       const code = errorCode(error);
       try {

@@ -150,14 +150,14 @@ describe("runtime wake store", () => {
         workerData: {barrier, configUrl, home, storageUrl, workerCount},
       }))),
     );
-    expect(results).toEqual(Array.from({length: workerCount}, () => 2));
+    expect(results).toEqual(Array.from({length: workerCount}, () => 3));
 
     const paths = createCommonsPaths({COMMONS_HOME: home});
     const database = new Database(paths.runtimeWakeDatabase, {readonly: true});
     try {
       expect(database.prepare(
         "SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'",
-      ).pluck().all()).toEqual(["2"]);
+      ).pluck().all()).toEqual(["3"]);
     } finally {
       database.close();
     }
@@ -173,11 +173,11 @@ describe("runtime wake store", () => {
         throw new Error("current runtime wake schema must not migrate");
       },
     });
-    expect(reopened.schemaVersion()).toBe(2);
+    expect(reopened.schemaVersion()).toBe(3);
     reopened.close();
   });
 
-  it("migrates the additive wake tombstone schema from version 1", () => {
+  it("migrates additive tombstones and execution receipts from version 1", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     const initial = openRuntimeWakeStore({paths});
     initial.close();
@@ -186,18 +186,19 @@ describe("runtime wake store", () => {
       legacy.prepare(
         "UPDATE runtime_wake_meta SET value = '1' WHERE key = 'schema_version'",
       ).run();
+      legacy.exec("ALTER TABLE runtime_wake_notifications DROP COLUMN executed_at;");
       legacy.exec("DROP TABLE runtime_wake_tombstones; DROP TABLE runtime_wake_activations;");
     } finally {
       legacy.close();
     }
     const migrated = openRuntimeWakeStore({paths});
     try {
-      expect(migrated.schemaVersion()).toBe(2);
+      expect(migrated.schemaVersion()).toBe(3);
       const database = new Database(paths.runtimeWakeDatabase, {readonly: true});
       try {
         expect(database.prepare(
           "SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'",
-        ).pluck().get()).toBe("2");
+        ).pluck().get()).toBe("3");
         expect(database.prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runtime_wake_tombstones'",
         ).pluck().get()).toBe("runtime_wake_tombstones");
@@ -208,6 +209,45 @@ describe("runtime wake store", () => {
           "PRAGMA table_info(runtime_wake_tombstones)",
         ).all()).toEqual(expect.arrayContaining([
           expect.objectContaining({name: "agent_id", notnull: 1}),
+        ]));
+        expect(database.prepare(
+          "PRAGMA table_info(runtime_wake_notifications)",
+        ).all()).toEqual(expect.arrayContaining([
+          expect.objectContaining({name: "executed_at", notnull: 0}),
+        ]));
+      } finally {
+        database.close();
+      }
+    } finally {
+      migrated.close();
+    }
+  });
+
+  it("migrates the additive execution receipt from version 2", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    openRuntimeWakeStore({paths}).close();
+    const legacy = new Database(paths.runtimeWakeDatabase);
+    try {
+      legacy.prepare(
+        "UPDATE runtime_wake_meta SET value = '2' WHERE key = 'schema_version'",
+      ).run();
+      legacy.exec("ALTER TABLE runtime_wake_notifications DROP COLUMN executed_at;");
+    } finally {
+      legacy.close();
+    }
+
+    const migrated = openRuntimeWakeStore({paths});
+    try {
+      expect(migrated.schemaVersion()).toBe(3);
+      const database = new Database(paths.runtimeWakeDatabase, {readonly: true});
+      try {
+        expect(database.prepare(
+          "SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'",
+        ).pluck().get()).toBe("3");
+        expect(database.prepare(
+          "PRAGMA table_info(runtime_wake_notifications)",
+        ).all()).toEqual(expect.arrayContaining([
+          expect.objectContaining({name: "executed_at", notnull: 0}),
         ]));
       } finally {
         database.close();
@@ -437,6 +477,94 @@ describe("runtime wake store", () => {
     } finally {
       store.close();
       competingStore.close();
+    }
+  });
+
+  it("settles a recorded execution after its owner exits without reclaiming it", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    let current = new Date("2026-08-08T06:00:00Z");
+    const processTokens = new Map<number, string>([
+      [1001, "owner_1001"],
+      [1002, "owner_1002"],
+      [2001, "child_2001"],
+    ]);
+    const first = openRuntimeWakeStore({
+      paths,
+      now: () => current,
+      processId: 1001,
+      ownerProcessToken: "owner_1001",
+      processIdentityToken: (pid) => processTokens.get(pid) ?? null,
+      processExists: (pid) => processTokens.has(pid),
+      makeClaimId: () => "executed_claim",
+    });
+    const recovering = openRuntimeWakeStore({
+      paths,
+      now: () => current,
+      processId: 1002,
+      ownerProcessToken: "owner_1002",
+      processIdentityToken: (pid) => processTokens.get(pid) ?? null,
+      processExists: (pid) => processTokens.has(pid),
+      makeClaimId: () => "must_not_be_claimed",
+    });
+    try {
+      first.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+      });
+      first.reconcileUnreadMessages({
+        ...scope,
+        agent_id: "agent_1",
+        event_id: 1,
+        message_ids: ["msg_1"],
+        window_complete: true,
+      });
+      expect(first.claimPending({...scope, claim_ttl_seconds: 10})).toMatchObject({
+        claim_id: "executed_claim",
+      });
+      first.attachClaimProcess({
+        ...scope,
+        claim_id: "executed_claim",
+        target_generation: 1,
+        child_pid: 2001,
+      });
+      expect(first.recordClaimExecuted(scope, "executed_claim", 1)).toBe(1);
+      expect(first.listNotifications(scope)[0]).toMatchObject({
+        state: "claimed",
+        executed_at: "2026-08-08T06:00:00Z",
+      });
+      expect(() => first.failClaim({
+        ...scope,
+        claim_id: "executed_claim",
+        target_generation: 1,
+        error_code: "simulated_cleanup_failure",
+        retry_after_seconds: 0,
+      })).toThrowError(expect.objectContaining({code: "runtime_wake_claim_lost"}));
+      expect(first.upsertTarget({
+        ...scope,
+        agent_id: "agent_1",
+        runtime: "codex",
+        workspace: "/workspace/project",
+        enabled: false,
+      })).toMatchObject({enabled: false, generation: 2});
+
+      processTokens.delete(1001);
+      current = new Date("2026-08-08T06:00:11Z");
+      expect(recovering.claimPending(scope)).toBeNull();
+      expect(recovering.listNotifications(scope)[0]?.state).toBe("claimed");
+
+      processTokens.delete(2001);
+      expect(recovering.claimPending(scope)).toBeNull();
+      expect(recovering.listNotifications(scope)[0]).toMatchObject({
+        state: "delivered",
+        attempt_count: 1,
+        executed_at: "2026-08-08T06:00:00Z",
+        delivered_at: "2026-08-08T06:00:11Z",
+      });
+    } finally {
+      first.close();
+      recovering.close();
     }
   });
 

@@ -495,6 +495,7 @@ const runtimeWakeScenario: MigrationScenario = {
     const database = new Database(paths.runtimeWakeDatabase);
     try {
       database.prepare("UPDATE runtime_wake_meta SET value = '1' WHERE key = 'schema_version'").run();
+      database.exec("ALTER TABLE runtime_wake_notifications DROP COLUMN executed_at;");
       database.exec("DROP TABLE runtime_wake_tombstones; DROP TABLE runtime_wake_activations;");
       database.exec("CREATE TABLE migration_sentinel(key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       database.prepare("INSERT INTO migration_sentinel(key, value) VALUES('before', 'preserved')").run();
@@ -510,7 +511,7 @@ const runtimeWakeScenario: MigrationScenario = {
   verify: (paths) => {
     const store = openRuntimeWakeStore({paths, ownerProcessToken: "migration-fixture"});
     try {
-      expect(store.schemaVersion()).toBe(2);
+      expect(store.schemaVersion()).toBe(3);
       expect(store.getTarget({
         remote: "default",
         project: "commons-team",
@@ -571,6 +572,6 @@ describe("migration statement fault injection", () => {
 
   it("rolls back and recovers runtime-wake v1 state at every statement boundary", async () => {
     const boundaries = await exerciseFaultMatrix(runtimeWakeScenario);
-    expect(boundaries).toHaveLength(10);
+    expect(boundaries).toHaveLength(11);
   }, 30_000);
 });

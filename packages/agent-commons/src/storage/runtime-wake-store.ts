@@ -21,7 +21,7 @@ import {
 } from "./migration-runner.js";
 import type {MigrationFaultInjector} from "./migration-runner.js";
 
-export const RUNTIME_WAKE_SCHEMA_VERSION = 2;
+export const RUNTIME_WAKE_SCHEMA_VERSION = 3;
 
 const RUNTIME_WAKE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS runtime_wake_meta (
@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS runtime_wake_notifications (
   last_error_code TEXT,
   observed_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  executed_at TEXT,
   delivered_at TEXT,
   PRIMARY KEY(remote_name, project_id, subscriber_id, agent_id, message_id)
 );
@@ -142,7 +143,15 @@ function currentRuntimeWakeSchemaVersion(database: Database.Database): number | 
     .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
     .pluck()
     .get();
-  return value === undefined ? null : Number(value);
+  if (value === undefined) return null;
+  const version = Number(value);
+  if (version === RUNTIME_WAKE_SCHEMA_VERSION) {
+    const columns = database
+      .prepare("PRAGMA table_info(runtime_wake_notifications)")
+      .all() as Array<{name: string}>;
+    if (!columns.some((column) => column.name === "executed_at")) return null;
+  }
+  return version;
 }
 
 const sqliteRetrySignal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -235,6 +244,7 @@ export interface RuntimeWakeNotification extends RuntimeWakeScope {
   last_error_code: string | null;
   observed_at: string;
   updated_at: string;
+  executed_at: string | null;
   delivered_at: string | null;
 }
 
@@ -316,6 +326,16 @@ export interface RuntimeWakeStore {
     target_generation: number;
     child_pid: number;
   }): RuntimeWakeClaim;
+  recordClaimExecuted(
+    scope: RuntimeWakeScope,
+    claimId: string,
+    targetGeneration: number,
+  ): number;
+  completeExecutedClaim(
+    scope: RuntimeWakeScope,
+    claimId: string,
+    targetGeneration: number,
+  ): number;
   completeClaim(scope: RuntimeWakeScope, claimId: string, targetGeneration: number): number;
   completeClaims(claims: readonly RuntimeWakeClaim[]): number;
   failClaim(input: FailRuntimeWakeClaimInput): {pending: number; failed: number};
@@ -400,6 +420,7 @@ interface NotificationRow {
   last_error_code: string | null;
   observed_at: string;
   updated_at: string;
+  executed_at: string | null;
   delivered_at: string | null;
 }
 
@@ -654,6 +675,7 @@ function notificationFromRow(row: NotificationRow): RuntimeWakeNotification {
     last_error_code: row.last_error_code,
     observed_at: row.observed_at,
     updated_at: row.updated_at,
+    executed_at: row.executed_at,
     delivered_at: row.delivered_at,
   };
 }
@@ -748,17 +770,28 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
           .pluck()
           .get();
         const actualVersion = Number(version);
-        if (actualVersion === 1) {
+        if (![1, 2, RUNTIME_WAKE_SCHEMA_VERSION].includes(actualVersion)) {
+          throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
+            code: "unsupported_schema_version",
+            details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
+          });
+        }
+        const notificationColumns = database
+          .prepare("PRAGMA table_info(runtime_wake_notifications)")
+          .all() as Array<{name: string}>;
+        if (!notificationColumns.some((column) => column.name === "executed_at")) {
+          migration.run("execution-receipt.add", () =>
+            database
+              .prepare("ALTER TABLE runtime_wake_notifications ADD COLUMN executed_at TEXT")
+              .run(),
+          );
+        }
+        if (actualVersion < RUNTIME_WAKE_SCHEMA_VERSION) {
           migration.run("schema-version.update", () =>
             database
               .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
               .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
           );
-        } else if (actualVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
-          throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
-            code: "unsupported_schema_version",
-            details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
-          });
         }
       }).immediate();
       protectDatabaseFiles();
@@ -885,10 +918,10 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
          first_event_id, last_event_id, state, attempt_count, claim_id, claim_expires_at,
          claim_target_generation, claim_owner_pid, claim_owner_token, claim_child_pid,
          claim_child_token, cancel_requested, not_before_at, last_error_code,
-         observed_at, updated_at, delivered_at
+         observed_at, updated_at, executed_at, delivered_at
        ) VALUES(
          ?, ?, ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0,
-         ?, NULL, ?, ?, NULL
+         ?, NULL, ?, ?, NULL, NULL
        )`,
     );
     const updatePending = database.prepare(
@@ -903,7 +936,7 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
            claim_id = NULL, claim_expires_at = NULL, claim_target_generation = NULL,
            claim_owner_pid = NULL, claim_owner_token = NULL, claim_child_pid = NULL,
            claim_child_token = NULL, cancel_requested = 0, not_before_at = ?, last_error_code = NULL,
-           observed_at = ?, updated_at = ?, delivered_at = NULL
+           observed_at = ?, updated_at = ?, executed_at = NULL, delivered_at = NULL
        WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
          AND agent_id = ? AND message_id = ? AND last_event_id <= ?`,
     );
@@ -1031,9 +1064,20 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
            claim_id = NULL, claim_expires_at = NULL, claim_target_generation = NULL,
            claim_owner_pid = NULL, claim_owner_token = NULL, claim_child_pid = NULL,
            claim_child_token = NULL, cancel_requested = 0, not_before_at = ?,
-           last_error_code = 'runtime_wake_claim_expired', updated_at = ?
+           last_error_code = 'runtime_wake_claim_expired', updated_at = ?, executed_at = NULL
        WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
          AND message_id = ? AND state = 'claimed' AND claim_id = ?`,
+    );
+    const settleExecuted = database.prepare(
+      `UPDATE runtime_wake_notifications
+       SET state = 'delivered', claim_id = NULL, claim_expires_at = NULL,
+           claim_target_generation = NULL, claim_owner_pid = NULL, claim_owner_token = NULL,
+           claim_child_pid = NULL, claim_child_token = NULL, cancel_requested = 0,
+           last_error_code = NULL, updated_at = ?, delivered_at = ?
+       WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
+         AND message_id = ? AND state = 'claimed' AND claim_id = ?
+         AND claim_target_generation = ? AND claim_owner_pid = ? AND claim_owner_token = ?
+         AND executed_at IS NOT NULL`,
     );
     for (const row of claimedRows) {
       const childIdentity = row.claim_child_pid !== null && row.claim_child_token !== null
@@ -1041,6 +1085,10 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
         : null;
       const childIdentityIncomplete =
         (row.claim_child_pid === null) !== (row.claim_child_token === null);
+      const claimIdentityIncomplete = row.claim_id === null
+        || row.claim_target_generation === null
+        || row.claim_owner_pid === null
+        || row.claim_owner_token === null;
       const childLive = childIdentity !== null
         ? input.observed_process_liveness.get(
           processIdentityKey(childIdentity.pid, childIdentity.token),
@@ -1056,6 +1104,23 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
         : null;
       const expired = (row.claim_expires_at ?? Number.POSITIVE_INFINITY) <= seconds;
       if (childIdentityIncomplete || (childIdentity !== null && childLive !== false)) continue;
+      if (row.executed_at !== null) {
+        if (claimIdentityIncomplete) continue;
+        settleExecuted.run(
+          timestamp,
+          timestamp,
+          input.remote,
+          input.project,
+          input.subscriber,
+          row.agent_id,
+          row.message_id,
+          row.claim_id,
+          row.claim_target_generation,
+          row.claim_owner_pid,
+          row.claim_owner_token,
+        );
+        continue;
+      }
       if (!expired && ownerLive !== false) continue;
       reclaim.run(
         !targetRow || targetRow.enabled !== 1
@@ -1120,7 +1185,7 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
        SET state = 'claimed', attempt_count = attempt_count + 1, claim_id = ?,
            claim_expires_at = ?, claim_target_generation = ?, claim_owner_pid = ?,
            claim_owner_token = ?, claim_child_pid = NULL, claim_child_token = NULL,
-           cancel_requested = 0, updated_at = ?
+           cancel_requested = 0, updated_at = ?, executed_at = NULL
        WHERE remote_name = ? AND project_id = ? AND subscriber_id = ? AND agent_id = ?
          AND message_id = ? AND state = 'pending'`,
     );
@@ -1290,7 +1355,7 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
         `SELECT * FROM runtime_wake_notifications
          WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
            AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
-           AND claim_owner_pid = ? AND claim_owner_token = ?`,
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND executed_at IS NULL`,
       )
       .all(
         input.remote,
@@ -1311,10 +1376,11 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
        SET state = ?, claim_id = NULL, claim_expires_at = NULL, not_before_at = ?,
            claim_target_generation = NULL, claim_owner_pid = NULL, claim_owner_token = NULL,
            claim_child_pid = NULL, claim_child_token = NULL,
-           cancel_requested = 0, last_error_code = ?, updated_at = ?
+           cancel_requested = 0, last_error_code = ?, updated_at = ?, executed_at = NULL
        WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
          AND agent_id = ? AND message_id = ? AND state = 'claimed' AND claim_id = ?
-         AND claim_target_generation = ? AND claim_owner_pid = ? AND claim_owner_token = ?`,
+         AND claim_target_generation = ? AND claim_owner_pid = ? AND claim_owner_token = ?
+         AND executed_at IS NULL`,
     );
     let pending = 0;
     let failed = 0;
@@ -1858,6 +1924,118 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
     return claimResult(input, owned.claimId, owned.targetGeneration);
   });
 
+  function requireClaimOwnership(input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+  }): {claimId: string; targetGeneration: number; rows: NotificationRow[]} {
+    requireScope(input);
+    const claimId = cleanText(input.claim_id, "claim_id");
+    const targetGeneration = positiveInteger(input.target_generation, "target_generation");
+    const rows = database
+      .prepare(
+        `SELECT * FROM runtime_wake_notifications
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ?
+         ORDER BY first_event_id ASC, message_id ASC`,
+      )
+      .all(
+        input.remote,
+        input.project,
+        input.subscriber,
+        claimId,
+        targetGeneration,
+        processId,
+        ownerProcessToken,
+      ) as NotificationRow[];
+    if (rows.length === 0) {
+      throw new CommonsError("runtime wake notification claim is no longer owned", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return {claimId, targetGeneration, rows};
+  }
+
+  const recordClaimExecutedTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+  }): number => {
+    const owned = requireClaimOwnership(input);
+    if (owned.rows.some((row) => row.claim_child_pid === null || row.claim_child_token === null)) {
+      throw new CommonsError("runtime wake execution cannot be recorded before child attachment", {
+        code: "runtime_wake_process_identity_unavailable",
+      });
+    }
+    const timestamp = utcTimestamp(now);
+    const result = database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET executed_at = COALESCE(executed_at, ?), last_error_code = NULL, updated_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ?
+           AND claim_child_pid IS NOT NULL AND claim_child_token IS NOT NULL`,
+      )
+      .run(
+        timestamp,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        owned.claimId,
+        owned.targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+    if (result.changes !== owned.rows.length) {
+      throw new CommonsError("runtime wake execution receipt was not recorded atomically", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return result.changes;
+  });
+
+  const completeExecutedClaimTransaction = database.transaction((input: RuntimeWakeScope & {
+    claim_id: string;
+    target_generation: number;
+  }): number => {
+    const owned = requireClaimOwnership(input);
+    if (owned.rows.some((row) => row.executed_at === null)) {
+      throw new CommonsError("runtime wake execution receipt is missing", {
+        code: "runtime_wake_execution_unrecorded",
+      });
+    }
+    const timestamp = utcTimestamp(now);
+    const result = database
+      .prepare(
+        `UPDATE runtime_wake_notifications
+         SET state = 'delivered', claim_id = NULL, claim_expires_at = NULL,
+             claim_target_generation = NULL, claim_owner_pid = NULL,
+             claim_owner_token = NULL, claim_child_pid = NULL, claim_child_token = NULL,
+             cancel_requested = 0, last_error_code = NULL, updated_at = ?, delivered_at = ?
+         WHERE remote_name = ? AND project_id = ? AND subscriber_id = ?
+           AND state = 'claimed' AND claim_id = ? AND claim_target_generation = ?
+           AND claim_owner_pid = ? AND claim_owner_token = ? AND executed_at IS NOT NULL`,
+      )
+      .run(
+        timestamp,
+        timestamp,
+        input.remote,
+        input.project,
+        input.subscriber,
+        owned.claimId,
+        owned.targetGeneration,
+        processId,
+        ownerProcessToken,
+      );
+    if (result.changes !== owned.rows.length) {
+      throw new CommonsError("runtime wake execution receipt was not settled atomically", {
+        code: "runtime_wake_claim_lost",
+      });
+    }
+    return result.changes;
+  });
+
   function completeOwnedClaim(input: RuntimeWakeScope & {
     claim_id: string;
     target_generation: number;
@@ -2036,6 +2214,18 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
         child_token: childToken,
       });
     },
+    recordClaimExecuted: (scope, rawClaimId, rawTargetGeneration) =>
+      recordClaimExecutedTransaction.immediate({
+        ...scope,
+        claim_id: rawClaimId,
+        target_generation: rawTargetGeneration,
+      }),
+    completeExecutedClaim: (scope, rawClaimId, rawTargetGeneration) =>
+      completeExecutedClaimTransaction.immediate({
+        ...scope,
+        claim_id: rawClaimId,
+        target_generation: rawTargetGeneration,
+      }),
     completeClaim: (scope, rawClaimId, rawTargetGeneration) =>
       completeClaimTransaction.immediate({
         ...scope,

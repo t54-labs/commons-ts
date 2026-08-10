@@ -14,8 +14,10 @@ configuration, unread-message identifiers, reconciliation high-water marks,
 subscription-removal tombstones, activation intents, delivery claims, and
 session-resume locks. It
 never copies a Relay message body, payload, transcript, prompt, credential, or
-runtime output. Schema version 2 is an additive migration from the initial
-version 1 state file.
+runtime output. Schema version 3 adds an execution receipt to the additive
+version 2 tombstone and activation schema; both older versions migrate in
+place. This database is TypeScript-private state and does not alter the Python
+CLI, Relay HTTP, or Relay SQLite protocols.
 
 ## Target generations
 
@@ -122,6 +124,27 @@ When a target changes during execution, the old owner cannot report success
 against the new generation. After its child exits, it can abandon the old
 claim. The notification becomes pending for an enabled successor target, or is
 cleared when the target is disabled or removed.
+
+Automatic model runs have one additional durable boundary. After the inert
+worker reports a valid successful terminal result, the runner writes
+`executed_at` on every notification in the claim before it waits for wrapper
+exit, stops maintenance, releases a session lock, or performs final delivery
+settlement. A recorded claim remains in `claimed` state while its exact child
+identity is alive. After a crash, recovery never converts that claim back to
+pending or failed: once the child is known dead, the next claim scan settles it
+as delivered without starting another model process. Final settlement is also
+independent of a later target-generation change because execution has already
+happened. A failure before the receipt is written retains the existing bounded
+retry behavior.
+
+The external model process and SQLite cannot participate in one atomic
+transaction. The receipt therefore closes the previous success-observed to
+cleanup-complete replay window; it cannot prove a success that occurred but
+was never reported to, or durably recorded by, the parent process. Runtime
+integrations should still honor the claim ID as an idempotency key when their
+host exposes such a facility. Commons does not claim cross-process
+exactly-once execution where the host runtime provides no transactional or
+idempotent invocation API.
 
 ## Native next-turn delivery
 
@@ -274,14 +297,16 @@ bodies, credentials, prompts, transcripts, or runtime output.
 `runtime-wake-store.test.ts` uses real SQLite connections and covers:
 
 - private storage and target capability validation;
-- version 1 migration plus concurrent version 2 first-open initialization;
+- version 1 and version 2 migration plus concurrent version 3 first-open
+  initialization;
 - complete versus incomplete inbox windows;
 - stale reconciliation rejection and Agent rebind denial;
 - Agent-bound removal tombstones, pre-reconciliation rebind denial, late
   reconciliation suppression, and explicit restore;
 - crash-resumable activation intents that collect unread IDs while blocking
   delivery claims;
-- coalesced claims, renewal, retry, terminal failure, and crash reclamation;
+- coalesced claims, renewal, retry, terminal failure, crash reclamation, and
+  execution-receipt settlement without replay;
 - target generation changes, disable, and removal;
 - live owner and child suppression across independent database connections;
 - session fencing, spawn-window ownership, stale-owner rejection, and PID
@@ -291,7 +316,9 @@ bodies, credentials, prompts, transcripts, or runtime output.
 `runtime-wake-runner.test.ts` additionally proves inert attach-before-start,
 coalesced success, next-turn deferral, fenced resume cleanup, structured-output
 validation, environment isolation, output-limit termination, target-disable
-cancellation, and kill-failure lock retention against real child processes.
+cancellation, kill-failure lock retention, and a predecessor-red real-process
+crash after the execution receipt but before final settlement. The restart
+test proves the model invocation count remains one.
 
 `runtime-wake-supervisor.test.ts` proves default next-turn deferral, activation
 gating, committed-registry activation recovery, stale-activation readiness
