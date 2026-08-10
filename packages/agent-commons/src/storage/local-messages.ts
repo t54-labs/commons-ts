@@ -210,12 +210,13 @@ const LOCAL_MESSAGE_RECONCILIATION_SQL = `
 export function reconcileLocalMessageExtensions(
   database: Database.Database,
   migration?: MigrationStatementRunner,
+  options: {force?: boolean} = {},
 ): void {
   const completed = database
     .prepare("SELECT value FROM schema_meta WHERE key = ?")
     .pluck()
     .get(LOCAL_MESSAGE_RECONCILIATION_MARKER);
-  if (completed === "complete") return;
+  if (completed === "complete" && options.force !== true) return;
   if (migration) {
     migration.execScript("message-extension-reconciliation", LOCAL_MESSAGE_RECONCILIATION_SQL);
   } else {

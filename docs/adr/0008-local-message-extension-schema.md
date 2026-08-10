@@ -66,7 +66,9 @@ therefore leave an open interval in which message delivery evidence is absent.
    `messages x agents` audience set during open, send, inbox, archive, or ACK.
    The persistent insert and ACK triggers maintain extension rows for later
    Python and TypeScript writes, including writes made while no TypeScript
-   process is running.
+   process is running. Startup checks both trigger names before recreating the
+   extension schema; if either was absent, it forces one recovery backfill even
+   when the marker exists, then returns to the marker fast path.
 10. Preserve the legacy array returned by local inbox commands when no new
     pagination options are present. Paginated envelopes use frozen audience and
     per-Agent receipt state. Archive and receipt-summary access is additive.
@@ -116,6 +118,9 @@ The migration gate must prove all of the following against real SQLite files:
    attempt another insert into the historical Cartesian audience, while later
    Python Agent, broadcast, and ACK writes still populate extension state
    through the persistent triggers.
+9. A trigger-gap recovery case that drops both compatibility triggers, writes
+   and acknowledges a Python broadcast, then proves the next TypeScript open
+   recreates the triggers and repairs policy, audience, and receipt state once.
 
 ## Alternatives considered
 

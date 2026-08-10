@@ -300,6 +300,15 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
         guarded.verify();
         const existingVersion = readSchemaVersion(database);
         const existingExtensionVersion = readExtensionSchemaVersion(database);
+        const messageExtensionTriggerCount = Number(
+          database
+            .prepare(
+              `SELECT COUNT(*) FROM sqlite_master
+               WHERE type = 'trigger' AND name IN (?, ?)`,
+            )
+            .pluck()
+            .get("commons_ts_message_insert", "commons_ts_message_ack"),
+        );
         if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
           throw new CommonsError(
             `Commons database schema ${existingVersion} is newer than supported schema ${LOCAL_SCHEMA_VERSION}`,
@@ -352,7 +361,9 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
             );
             applyExtensionMigrations(database, existingExtensionVersion, migrationRunner);
             verifySchema(database);
-            reconcileLocalMessageExtensions(database, migrationRunner);
+            reconcileLocalMessageExtensions(database, migrationRunner, {
+              force: messageExtensionTriggerCount !== 2,
+            });
           })
           .immediate();
         guarded.verify();

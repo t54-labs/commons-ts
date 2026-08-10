@@ -537,6 +537,72 @@ describe("local SQLite store", () => {
     ).toEqual([]);
   });
 
+  it("repairs messages written while the compatibility triggers were absent", () => {
+    const home = makeTemporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    openLocalStore({paths}).close();
+
+    const python = new Database(paths.localDatabase);
+    python.exec("DROP TRIGGER commons_ts_message_insert; DROP TRIGGER commons_ts_message_ack;");
+    const insertAgent = python.prepare(
+      `INSERT INTO agents(agent_id, runtime, status, registered_at, heartbeat_at)
+       VALUES(?, 'codex', 'online', ?, ?)`,
+    );
+    insertAgent.run("sender", "2026-08-05T00:00:00Z", "2026-08-05T00:00:00Z");
+    insertAgent.run("reader", "2026-08-05T00:00:00Z", "2026-08-05T00:00:00Z");
+    python
+      .prepare("INSERT INTO message_threads(thread_id, subject, created_at) VALUES(?, ?, ?)")
+      .run("thread_trigger_gap", "trigger gap", "2026-08-05T00:01:00Z");
+    python
+      .prepare(
+        `INSERT INTO messages(
+           message_id, thread_id, sender_agent_id, recipient_agent_id, body, acked_at, created_at
+         ) VALUES(?, ?, ?, NULL, ?, ?, ?)`,
+      )
+      .run(
+        "msg_trigger_gap",
+        "thread_trigger_gap",
+        "sender",
+        "written without triggers",
+        "2026-08-05T00:02:00Z",
+        "2026-08-05T00:01:00Z",
+      );
+    expect(
+      python.prepare("SELECT COUNT(*) FROM message_policies").pluck().get(),
+    ).toBe(0);
+    python.close();
+
+    const boundaries: string[] = [];
+    const repaired = openLocalStore({
+      paths,
+      migrationFaultInjector: (boundary) => boundaries.push(boundary.label),
+    });
+    expect(repaired.fetchInbox("reader", {limit: 10}).messages).toEqual([
+      expect.objectContaining({
+        message_id: "msg_trigger_gap",
+        acknowledged_by_agent: true,
+      }),
+    ]);
+    repaired.close();
+    expect(
+      boundaries.some((label) => label.startsWith("message-extension-reconciliation")),
+    ).toBe(true);
+
+    const verification = new Database(paths.localDatabase, {readonly: true});
+    expect(
+      verification
+        .prepare(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'trigger' AND name IN (?, ?) ORDER BY name`,
+        )
+        .pluck()
+        .all("commons_ts_message_ack", "commons_ts_message_insert"),
+    ).toEqual(["commons_ts_message_ack", "commons_ts_message_insert"]);
+    expect(verification.prepare("SELECT COUNT(*) FROM message_audience").pluck().get()).toBe(1);
+    expect(verification.prepare("SELECT COUNT(*) FROM message_receipts").pluck().get()).toBe(1);
+    verification.close();
+  });
+
   it("backs up to a separately reopenable database", async () => {
     const home = makeTemporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});
