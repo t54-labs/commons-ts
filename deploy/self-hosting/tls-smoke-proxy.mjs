@@ -8,6 +8,18 @@ const listenPort = Number(process.env.COMMONS_TLS_PROXY_PORT);
 const upstreamPort = Number(process.env.COMMONS_CONSOLE_PORT);
 const certificatePath = process.env.COMMONS_TLS_CERT_FILE;
 const keyPath = process.env.COMMONS_TLS_KEY_FILE;
+const untrustedProxyIdentityHeaders = new Set([
+  "cf-connecting-ip",
+  "client-ip",
+  "fastly-client-ip",
+  "forwarded",
+  "true-client-ip",
+  "via",
+  "x-client-ip",
+  "x-cluster-client-ip",
+  "x-envoy-external-address",
+  "x-real-ip",
+]);
 
 if (
   !Number.isInteger(listenPort)
@@ -27,15 +39,30 @@ const server = createServer({
   key: readFileSync(keyPath),
 }, (incoming, outgoing) => {
   const headers = {...incoming.headers};
-  delete headers.connection;
-  delete headers["proxy-connection"];
-  delete headers["x-forwarded-for"];
-  delete headers["x-forwarded-host"];
-  delete headers["x-forwarded-proto"];
+  const connectionHeaders = new Set(
+    String(incoming.headers.connection ?? "")
+      .split(",")
+      .map((header) => header.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  for (const name of Object.keys(headers)) {
+    const normalized = name.toLowerCase();
+    if (
+      normalized === "connection"
+      || normalized === "proxy-connection"
+      || normalized.startsWith("x-forwarded-")
+      || connectionHeaders.has(normalized)
+      || untrustedProxyIdentityHeaders.has(normalized)
+    ) {
+      delete headers[name];
+    }
+  }
   headers.host = `${host}:${String(upstreamPort)}`;
   headers["x-forwarded-for"] = host;
   headers["x-forwarded-host"] = incoming.headers.host ?? `${host}:${String(listenPort)}`;
+  headers["x-forwarded-port"] = String(listenPort);
   headers["x-forwarded-proto"] = "https";
+  headers.via = "1.1 commons-tls-smoke";
   const upstream = httpRequest({
     headers,
     host,

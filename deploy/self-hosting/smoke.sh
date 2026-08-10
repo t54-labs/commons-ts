@@ -49,6 +49,16 @@ server.listen(0, "127.0.0.1", () => {
 });
 NODE
 )"
+export COMMONS_TLS_PROXY_PORT="$(node - <<'NODE'
+const net = require("node:net");
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {
+  process.stdout.write(String(server.address().port));
+  server.close();
+});
+NODE
+)"
+export COMMONS_CONSOLE_PUBLIC_ORIGIN="https://127.0.0.1:${COMMONS_TLS_PROXY_PORT}"
 
 compose() {
   docker compose -f "$COMPOSE_FILE" "$@"
@@ -81,15 +91,6 @@ node -e "Promise.all([
   if (!health.ok || !ready.ok || !app.ok || !(await app.text()).includes('<div id=\"root\"></div>')) process.exit(1);
 }).catch(() => process.exit(1))"
 
-export COMMONS_TLS_PROXY_PORT="$(node - <<'NODE'
-const net = require("node:net");
-const server = net.createServer();
-server.listen(0, "127.0.0.1", () => {
-  process.stdout.write(String(server.address().port));
-  server.close();
-});
-NODE
-)"
 export COMMONS_TLS_CERT_FILE="$TEMPORARY/tls-cert.pem"
 export COMMONS_TLS_KEY_FILE="$TEMPORARY/tls-key.pem"
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 1 \
@@ -124,16 +125,104 @@ const request = () => new Promise((resolve, reject) => {
 });
 NODE
 
-CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" node - <<'NODE'
+CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" TLS_PROXY_PORT="$COMMONS_TLS_PROXY_PORT" node - <<'NODE'
 const {readFileSync} = require("node:fs");
+const https = require("node:https");
 const token = readFileSync(process.env.CONSOLE_TOKEN_FILE, "utf8").trim();
-fetch(`http://127.0.0.1:${process.env.CONSOLE_PORT}/v1/console/session`, {
-  method: "POST",
-  headers: {"Content-Type": "application/json"},
-  body: JSON.stringify({token}),
-}).then((response) => {
-  if (!response.ok || !response.headers.get("set-cookie")) process.exit(1);
-}).catch(() => process.exit(1));
+const port = Number(process.env.TLS_PROXY_PORT);
+
+function request({body, headers = {}, method, path}) {
+  return new Promise((resolve, reject) => {
+    const outgoing = https.request({
+      headers,
+      host: "127.0.0.1",
+      method,
+      path,
+      port,
+      rejectUnauthorized: false,
+    }, (response) => {
+      let responseBody = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => {
+        responseBody += chunk;
+      });
+      response.once("end", () => resolve({
+        body: responseBody,
+        headers: response.headers,
+        statusCode: response.statusCode,
+      }));
+    });
+    outgoing.setTimeout(10_000, () => outgoing.destroy(new Error(`${path} timed out`)));
+    outgoing.once("error", reject);
+    if (body) outgoing.write(body);
+    outgoing.end();
+  });
+}
+
+function cookieAttributes(setCookie) {
+  const [cookie, ...parts] = setCookie.split(";").map((part) => part.trim());
+  return {
+    attributes: new Map(parts.map((part) => {
+      const separator = part.indexOf("=");
+      return separator < 0
+        ? [part.toLowerCase(), ""]
+        : [part.slice(0, separator).toLowerCase(), part.slice(separator + 1)];
+    })),
+    cookie,
+  };
+}
+
+(async () => {
+  const body = JSON.stringify({token});
+  const login = await request({
+    body,
+    headers: {
+      "Content-Length": String(Buffer.byteLength(body)),
+      "Content-Type": "application/json",
+    },
+    method: "POST",
+    path: "/v1/console/session",
+  });
+  if (login.statusCode !== 200) {
+    throw new Error(`TLS Console login failed with ${login.statusCode}`);
+  }
+  const setCookies = login.headers["set-cookie"];
+  if (!Array.isArray(setCookies) || setCookies.length !== 1) {
+    throw new Error("TLS Console login did not return exactly one session cookie");
+  }
+  const {attributes, cookie} = cookieAttributes(setCookies[0]);
+  if (!cookie.startsWith("commons_console_session=") || cookie.endsWith("=")) {
+    throw new Error("TLS Console login returned an invalid session cookie");
+  }
+  if (
+    attributes.get("path") !== "/"
+    || !attributes.has("httponly")
+    || !attributes.has("secure")
+    || attributes.get("samesite")?.toLowerCase() !== "strict"
+  ) {
+    throw new Error("TLS Console session cookie is missing required safety attributes");
+  }
+  const maxAge = Number(attributes.get("max-age"));
+  if (!Number.isSafeInteger(maxAge) || maxAge <= 0) {
+    throw new Error("TLS Console session cookie has an invalid lifetime");
+  }
+
+  const overview = await request({
+    headers: {Cookie: cookie},
+    method: "GET",
+    path: "/v1/console/overview",
+  });
+  if (overview.statusCode !== 200) {
+    throw new Error(`authenticated TLS Console request failed with ${overview.statusCode}`);
+  }
+  const payload = JSON.parse(overview.body);
+  if (payload.workspace?.id !== process.env.COMMONS_WORKSPACE_ID) {
+    throw new Error("authenticated TLS Console request returned the wrong workspace");
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
 NODE
 
 RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'

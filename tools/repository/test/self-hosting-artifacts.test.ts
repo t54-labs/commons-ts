@@ -1016,6 +1016,67 @@ describe("self-hosting artifacts", () => {
     expect(guide).not.toContain("--candidate-dir \"$RC_DIRECTORY\" \\\n  --console-dist apps/console/dist");
   });
 
+  it("backs the TLS proxy claim with a secure authenticated Console session", () => {
+    const smoke = readFileSync(
+      resolve(repositoryRoot, "deploy/self-hosting/smoke.sh"),
+      "utf8",
+    );
+    const proxy = readFileSync(
+      resolve(repositoryRoot, "deploy/self-hosting/tls-smoke-proxy.mjs"),
+      "utf8",
+    );
+    const compose = readFileSync(
+      resolve(repositoryRoot, "deploy/self-hosting/compose.yaml"),
+      "utf8",
+    );
+    const publicOrigin = smoke.indexOf(
+      'export COMMONS_CONSOLE_PUBLIC_ORIGIN="https://127.0.0.1:${COMMONS_TLS_PROXY_PORT}"',
+    );
+    const composeStart = smoke.indexOf("compose up --detach relay console");
+    const login = smoke.indexOf('path: "/v1/console/session"');
+    const authenticatedOverview = smoke.indexOf('path: "/v1/console/overview"');
+    const evidenceClaim = smoke.indexOf("tls_proxy: true");
+
+    expect(publicOrigin).toBeGreaterThan(-1);
+    expect(composeStart).toBeGreaterThan(publicOrigin);
+    expect(compose).toContain(
+      "COMMONS_CONSOLE_PUBLIC_ORIGIN: ${COMMONS_CONSOLE_PUBLIC_ORIGIN:-}",
+    );
+    expect(login).toBeGreaterThan(composeStart);
+    expect(authenticatedOverview).toBeGreaterThan(login);
+    expect(evidenceClaim).toBeGreaterThan(authenticatedOverview);
+
+    const tlsSessionStart = smoke.indexOf(
+      'CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" TLS_PROXY_PORT=',
+    );
+    const tlsSessionEnd = smoke.indexOf(
+      '\nRELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE"',
+      tlsSessionStart,
+    );
+    expect(tlsSessionStart).toBeGreaterThan(-1);
+    expect(tlsSessionEnd).toBeGreaterThan(tlsSessionStart);
+    const tlsSessionProof = smoke.slice(tlsSessionStart, tlsSessionEnd);
+    expect(tlsSessionProof).toContain('const https = require("node:https")');
+    expect(tlsSessionProof).toContain("rejectUnauthorized: false");
+    expect(tlsSessionProof).not.toContain("http://");
+    expect(tlsSessionProof).toContain('attributes.get("path") !== "/"');
+    expect(tlsSessionProof).toContain('attributes.has("httponly")');
+    expect(tlsSessionProof).toContain('attributes.has("secure")');
+    expect(tlsSessionProof).toContain(
+      'attributes.get("samesite")?.toLowerCase() !== "strict"',
+    );
+    expect(tlsSessionProof).toContain("headers: {Cookie: cookie}");
+    expect(tlsSessionProof).toContain(
+      'payload.workspace?.id !== process.env.COMMONS_WORKSPACE_ID',
+    );
+
+    const sanitizeForwardedHeaders = proxy.indexOf('normalized.startsWith("x-forwarded-")');
+    const assertHttpsForwarding = proxy.indexOf('headers["x-forwarded-proto"] = "https"');
+    expect(sanitizeForwardedHeaders).toBeGreaterThan(-1);
+    expect(assertHttpsForwarding).toBeGreaterThan(sanitizeForwardedHeaders);
+    expect(proxy).toContain('headers["x-forwarded-port"] = String(listenPort)');
+  });
+
   it("proves restore with state written on both sides of the backup boundary", () => {
     const smoke = readFileSync(
       resolve(repositoryRoot, "deploy/self-hosting/smoke.sh"),
