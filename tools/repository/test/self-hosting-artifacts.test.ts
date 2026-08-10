@@ -301,4 +301,16 @@ describe("self-hosting artifacts", () => {
       expect(readFileSync(resolve(repositoryRoot, path), "utf8")).not.toMatch(/npm\s+pack/u);
     }
   });
+
+  it("proves restore with state written on both sides of the backup boundary", () => {
+    const smoke = readFileSync(
+      resolve(repositoryRoot, "deploy/self-hosting/smoke.sh"),
+      "utf8",
+    );
+    expect(smoke).toContain("before-backup-marker");
+    expect(smoke).toContain("after-backup-marker");
+    expect(smoke).toContain("pre-backup message was not restored");
+    expect(smoke).toContain("post-backup message survived restore");
+    expect(smoke).toContain('afterBody.error_code !== "message_not_found"');
+  });
 });

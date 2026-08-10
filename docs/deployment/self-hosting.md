@@ -286,9 +286,11 @@ the adopter's rollback window closes.
 
 The smoke runner builds both images from a prepared context, starts an isolated
 Compose project, verifies non-root identities, confirms that Relay has no host
-port, authenticates a Console session, performs backup, graceful stop, restore,
-restart recovery, and a final zero-exit stop. It deletes only its temporary
-project and volume:
+port, authenticates a Console session, writes one durable message before the
+backup and another after it, performs graceful stop and restore, then proves
+that the first message returned while the second did not. It also checks restart
+readiness and a final zero-exit stop. It deletes only its temporary project and
+volume:
 
 ```bash
 deploy/self-hosting/smoke.sh "$CONTEXT_DIRECTORY"

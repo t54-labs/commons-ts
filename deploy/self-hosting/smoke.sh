@@ -81,12 +81,97 @@ fetch(`http://127.0.0.1:${process.env.CONSOLE_PORT}/v1/console/session`, {
 }).catch(() => process.exit(1));
 NODE
 
+RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
+const {readFileSync, writeFileSync} = require("node:fs");
+const token = readFileSync(process.env.RELAY_TOKEN_FILE, "utf8").trim();
+const origin = `http://127.0.0.1:${process.env.CONSOLE_PORT}`;
+const headers = {
+  Authorization: `Bearer ${token}`,
+  "Content-Type": "application/json",
+  "X-Commons-Project": "m114-smoke",
+};
+async function post(path, body) {
+  const response = await fetch(`${origin}${path}`, {method: "POST", headers, body: JSON.stringify(body)});
+  if (!response.ok) throw new Error(`${path} failed with ${response.status}`);
+  return response.json();
+}
+(async () => {
+  const agent = await post("/v1/agents/register", {
+    runtime: "codex",
+    user_name: "Smoke",
+    handle: "smoke-self-hosting",
+  });
+  const before = await post("/v1/messages", {
+    sender_agent_id: agent.agent_id,
+    recipient: "broadcast",
+    message_type: "status",
+    body: "before-backup-marker",
+  });
+  writeFileSync(process.env.STATE_FILE, JSON.stringify({agent_id: agent.agent_id, before: before.message_id}));
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE
+
 compose --profile tools run --rm backup >/dev/null
+RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
+const {readFileSync, writeFileSync} = require("node:fs");
+const token = readFileSync(process.env.RELAY_TOKEN_FILE, "utf8").trim();
+const state = JSON.parse(readFileSync(process.env.STATE_FILE, "utf8"));
+fetch(`http://127.0.0.1:${process.env.CONSOLE_PORT}/v1/messages`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+    "X-Commons-Project": "m114-smoke",
+  },
+  body: JSON.stringify({
+    sender_agent_id: state.agent_id,
+    recipient: "broadcast",
+    message_type: "status",
+    body: "after-backup-marker",
+  }),
+}).then(async (response) => {
+  if (!response.ok) throw new Error(`post-backup write failed with ${response.status}`);
+  const message = await response.json();
+  writeFileSync(process.env.STATE_FILE, JSON.stringify({...state, after: message.message_id}));
+}).catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE
 compose stop --timeout 15 console relay
 [[ "$(compose ps --all --format json relay | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).ExitCode))})')" == "0" ]]
 compose --profile tools run --rm restore >/dev/null
 compose up --detach relay console
 wait_ready
+RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
+const {readFileSync} = require("node:fs");
+const token = readFileSync(process.env.RELAY_TOKEN_FILE, "utf8").trim();
+const state = JSON.parse(readFileSync(process.env.STATE_FILE, "utf8"));
+const origin = `http://127.0.0.1:${process.env.CONSOLE_PORT}`;
+const headers = {Authorization: `Bearer ${token}`, "X-Commons-Project": "m114-smoke"};
+const archive = (messageId) => fetch(
+  `${origin}/v1/messages/${messageId}?project_id=m114-smoke&agent_id=${state.agent_id}`,
+  {headers},
+);
+(async () => {
+  const before = await archive(state.before);
+  const beforeBody = await before.json();
+  if (!before.ok || beforeBody.body !== "before-backup-marker") {
+    throw new Error("pre-backup message was not restored");
+  }
+  const after = await archive(state.after);
+  const afterBody = await after.json();
+  if (after.ok || afterBody.error_code !== "message_not_found") {
+    throw new Error("post-backup message survived restore");
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE
 compose stop --timeout 15 console relay
 [[ "$(compose ps --all --format json console | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).ExitCode))})')" == "0" ]]
 
