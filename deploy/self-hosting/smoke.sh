@@ -168,9 +168,16 @@ async function post(path, body) {
 });
 NODE
 
-compose kill --signal SIGKILL relay >/dev/null
+RELAY_CONTAINER_ID="$(compose ps -q relay)"
+compose exec -T relay sh -euc '
+  children="$(cat /proc/1/task/1/children)"
+  set -- $children
+  [ "$#" -eq 1 ]
+  kill -KILL "$1"
+' >/dev/null 2>&1 || true
 wait_ready
 [[ "$(compose ps --format json relay | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).Health))})')" == "healthy" ]]
+[[ "$(docker inspect --format '{{.RestartCount}}' "$RELAY_CONTAINER_ID")" -ge 1 ]]
 
 RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
 const {readFileSync, writeFileSync} = require("node:fs");

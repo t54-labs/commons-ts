@@ -1028,7 +1028,8 @@ describe("self-hosting artifacts", () => {
     expect(smoke).toContain("post-backup message survived restore");
     expect(smoke).toContain('afterBody.error_code !== "message_not_found"');
     expect(smoke).toContain("openssl req -x509");
-    expect(smoke).toContain("compose kill --signal SIGKILL relay");
+    expect(smoke).toContain("/proc/1/task/1/children");
+    expect(smoke).toContain("{{.RestartCount}}");
     expect(smoke).toContain("after-crash-recovery-marker");
     expect(smoke).toContain("post-crash message was not restored");
     expect(smoke).toContain('COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"');
