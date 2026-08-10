@@ -10,14 +10,16 @@
 **Target package:** `agent-commons` on npm, subject to name and publishing approval  
 **Current Python release line:** `0.4.x`
 
-### Current execution state (2026-08-09)
+### Current execution state (2026-08-10)
 
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
 | M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
 | M9 | Complete: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, canonical npm commands, and the isolated frozen-oracle boundary pass |
-| M10-M12 | In progress: final hardening, compatibility report, exact-artifact release candidate, and independent adopter/GA validation remain |
+| M10 | Complete: adversarial hardening, concurrency, migration, durability, security, performance, soak, and compatibility evidence pass locally |
+| M11 | In progress: distribution, self-hosting, documentation, and exact-artifact release-candidate finalization remain |
+| M12 | Pending: clean-room independent adopter acceptance and approval-gated GA release remain |
 
 ## 1. Executive decision
 
@@ -103,6 +105,20 @@ team that chose the TypeScript product. **Compatible-state import** means an
 optional adopter-controlled copy of supported Commons state into that team's
 own TypeScript deployment. None of these terms means migrating T54 production,
 cutting over `commons.t54.ai`, or deprecating the Python/PyPI product line.
+
+### 2.5 Parallel product lines
+
+| Product line | Intended operator | Distribution | Runtime role | This Roadmap may change it |
+| --- | --- | --- | --- | --- |
+| Commons Python | T54 and existing Python adopters | PyPI and the existing Python deployment process | Authoritative T54 production implementation | No |
+| Commons TypeScript | TypeScript-native teams and open-source adopters | npm package and self-hosted containers | Independent, complete Commons implementation | Yes |
+| Frozen Python 0.4 oracle | `commons-ts` maintainers | Digest-pinned test fixture | Black-box compatibility evidence only | Only through a compatibility ADR |
+
+The two product implementations can coexist indefinitely. A TypeScript release
+does not trigger a Python deployment, a PyPI release, a T54 maintenance window,
+or a change to `commons.t54.ai`. Conversely, Python production changes do not
+block an independently verified TypeScript release unless they deliberately
+change a compatibility contract claimed by this repository.
 
 ## 3. Requirements
 
@@ -1555,6 +1571,11 @@ installable; documentation matches observed behavior.
 operate, and recover Commons without access to T54 infrastructure or a Python
 runtime.
 
+This milestone contains no T54 shadow deployment, dual-write period, traffic or
+DNS cutover, production data import, Python rollback, PyPI deprecation, or Python
+retirement task. Those activities are outside this repository even when the
+TypeScript implementation reaches general availability.
+
 - **M12.1:** Create a clean-room adopter environment with fresh homes, fresh
   Relay credentials, sanitized Project names, no T54 state, and no source
   checkout dependency.
@@ -1570,9 +1591,9 @@ runtime.
   daemon restart, and sleep/wake recovery.
 - **M12.5:** Prove local-only and disabled scopes on separate clean projects so
   adoption never implies joining a Relay or exposing private work context.
-- **M12.6:** Rehearse an in-place TypeScript upgrade and rollback between exact
-  release artifacts, including verified SQLite backup/restore and Skill/runtime
-  adapter refresh.
+- **M12.6:** Rehearse an in-place TypeScript-to-TypeScript upgrade and rollback
+  between exact release artifacts, including verified SQLite backup/restore and
+  Skill/runtime adapter refresh.
 - **M12.7:** Retain the frozen Python matrix as a conformance oracle for the
   declared compatibility line. It is test infrastructure only and is not a
   runtime dependency or retirement plan.
@@ -1763,8 +1784,9 @@ The rewrite is complete only when all statements below are true:
    dependency; the frozen Python oracle remains isolated test infrastructure.
 2. Every inventory row and compatibility-ledger row is implemented, explicitly
    dispositioned through an approved ADR, or documented as a post-GA non-goal.
-3. Existing compatible local and Relay databases migrate without data loss,
-   and TypeScript upgrade/restore rollback is tested.
+3. Adopter-controlled copies of declared compatible local and Relay databases
+   can be imported without data loss, and TypeScript-to-TypeScript
+   upgrade/restore rollback is tested.
 4. CLI JSON, errors, exit codes, process behavior, and filesystem effects pass
    differential tests.
 5. Declared Python/TypeScript client and Relay combinations pass the versioned
