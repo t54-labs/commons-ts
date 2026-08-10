@@ -283,6 +283,8 @@ describe("self-hosting artifacts", () => {
     expect(compose.match(/user: "1000:1000"/gu)).toHaveLength(4);
     expect(compose.match(/stop_grace_period: 30s/gu)).toHaveLength(2);
     expect(compose.match(/network_mode: none/gu)).toHaveLength(2);
+    expect(compose).toContain("commons_private:\n    internal: true");
+    expect(compose).toContain("commons_edge:");
     expect(compose).toContain("command: [backup]");
     expect(compose).toContain("command: [restore]");
   });

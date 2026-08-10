@@ -66,6 +66,7 @@ services:
       - 127.0.0.1:${COMMONS_CONSOLE_PORT:-8080}:8080
     networks:
       - commons_private
+      - commons_edge
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=32m
     healthcheck:
@@ -123,6 +124,7 @@ volumes:
 networks:
   commons_private:
     internal: true
+  commons_edge:
 
 secrets:
   commons_relay_token:
