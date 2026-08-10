@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COMPOSE_FILE="$ROOT/deploy/self-hosting/compose.yaml"
+
+if [[ $# -ne 1 || ! -d "$1" ]]; then
+  printf '%s\n' "usage: deploy/self-hosting/smoke.sh PREPARED_BUILD_CONTEXT" >&2
+  exit 64
+fi
+
+export COMMONS_BUILD_CONTEXT="$(cd "$1" && pwd)"
+export COMMONS_RELAY_IMAGE="${COMMONS_RELAY_IMAGE:-agent-commons-relay:m114-smoke}"
+export COMMONS_CONSOLE_IMAGE="${COMMONS_CONSOLE_IMAGE:-agent-commons-console:m114-smoke}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-commons-m114-smoke-$$}"
+export COMMONS_WORKSPACE_ID="m114-smoke"
+export COMMONS_WORKSPACE_NAME="M11.4 Smoke"
+
+TEMPORARY="$(mktemp -d "${TMPDIR:-/tmp}/commons-m114-smoke.XXXXXX")"
+cleanup() {
+  docker compose -f "$COMPOSE_FILE" --profile tools down --volumes --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$TEMPORARY"
+}
+trap cleanup EXIT INT TERM
+
+node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex")+"\n")' > "$TEMPORARY/relay-token"
+node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex")+"\n")' > "$TEMPORARY/console-token"
+chmod 0600 "$TEMPORARY/relay-token" "$TEMPORARY/console-token"
+export COMMONS_RELAY_TOKEN_FILE="$TEMPORARY/relay-token"
+export COMMONS_CONSOLE_TOKEN_FILE="$TEMPORARY/console-token"
+export COMMONS_CONSOLE_PORT="$(node - <<'NODE'
+const net = require("node:net");
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {
+  process.stdout.write(String(server.address().port));
+  server.close();
+});
+NODE
+)"
+
+compose() {
+  docker compose -f "$COMPOSE_FILE" "$@"
+}
+
+wait_ready() {
+  local deadline=$((SECONDS + 60))
+  until node -e "fetch('http://127.0.0.1:${COMMONS_CONSOLE_PORT}/readyz').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; do
+    if (( SECONDS >= deadline )); then
+      compose ps
+      compose logs --no-color --tail=100 relay console
+      return 1
+    fi
+    sleep 1
+  done
+}
+
+compose build relay console
+compose up --detach relay console
+wait_ready
+
+[[ "$(compose exec -T relay node -p 'process.getuid()')" == "1000" ]]
+[[ "$(compose exec -T console node -p 'process.getuid()')" == "1000" ]]
+[[ -z "$(compose port relay 8766 2>/dev/null || true)" ]]
+node -e "Promise.all([
+  fetch('http://127.0.0.1:${COMMONS_CONSOLE_PORT}/healthz'),
+  fetch('http://127.0.0.1:${COMMONS_CONSOLE_PORT}/readyz'),
+  fetch('http://127.0.0.1:${COMMONS_CONSOLE_PORT}/app/')
+]).then(async ([health, ready, app]) => {
+  if (!health.ok || !ready.ok || !app.ok || !(await app.text()).includes('<div id=\"root\"></div>')) process.exit(1);
+}).catch(() => process.exit(1))"
+
+CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" node - <<'NODE'
+const {readFileSync} = require("node:fs");
+const token = readFileSync(process.env.CONSOLE_TOKEN_FILE, "utf8").trim();
+fetch(`http://127.0.0.1:${process.env.CONSOLE_PORT}/v1/console/session`, {
+  method: "POST",
+  headers: {"Content-Type": "application/json"},
+  body: JSON.stringify({token}),
+}).then((response) => {
+  if (!response.ok || !response.headers.get("set-cookie")) process.exit(1);
+}).catch(() => process.exit(1));
+NODE
+
+compose --profile tools run --rm backup >/dev/null
+compose stop --timeout 15 console relay
+[[ "$(compose ps --all --format json relay | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).ExitCode))})')" == "0" ]]
+compose --profile tools run --rm restore >/dev/null
+compose up --detach relay console
+wait_ready
+compose stop --timeout 15 console relay
+[[ "$(compose ps --all --format json console | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).ExitCode))})')" == "0" ]]
+
+printf '%s\n' "M11.4 self-hosting smoke passed."
