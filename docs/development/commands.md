@@ -4,13 +4,32 @@
 
 The repository uses one npm workspace install and root-level npm commands.
 There is no Makefile, Python source tree, per-workspace install, or hidden
-wrapper required for ordinary development.
+wrapper required for ordinary development. Python is not a Commons runtime
+dependency, but contributors need a system Python 3 executable and native
+compiler toolchain in case `better-sqlite3` must build from source instead of
+using a prebuilt binary.
+
+Install these native prerequisites before `npm ci`:
+
+- macOS: install the Xcode Command Line Tools with `xcode-select --install`,
+  then install Python 3 from Homebrew or python.org;
+- Debian or Ubuntu: run
+  `sudo apt-get install --yes python3 build-essential`; and
+- other supported Unix environments: provide Python 3, `make`, and a C/C++
+  compiler accepted by `node-gyp`.
+
+The root `allowScripts` policy permits the pinned `better-sqlite3` install
+script. A missing prebuilt binary must fail visibly unless the native toolchain
+above is available; do not bypass the allowlist or reuse another platform's
+`node_modules` directory.
 
 Use Node.js `24.14.0` and npm `11.19.0`, then install the exact lockfile:
 
 ```bash
-corepack enable
-corepack prepare npm@11.19.0 --activate
+corepack enable npm
+corepack install --global npm@11.19.0
+test "$(node --version)" = "v24.14.0"
+test "$(npm --version)" = "11.19.0"
 npm ci
 ```
 

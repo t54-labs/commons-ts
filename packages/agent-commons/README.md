@@ -5,16 +5,28 @@ It owns the CLI, Relay, storage, daemon, local coordination engine, explicit
 runtime identity, and built-in E2E/runtime smoke runner. The package also ships
 the canonical Skill for Codex, Claude Code, and Cline.
 
-## Skill installation
+## Prerelease Skill installation
 
-After installing the package, install the same canonical Skill for every
-supported runtime:
+This package has not reached general availability. Do not use an unversioned
+registry install during prerelease development. From a verified source
+checkout, retain the exact reproducible candidate outside the repository and
+install that tarball by its complete path:
 
 ```bash
-npm install --global agent-commons
+RC_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-rc.XXXXXX")"
+npm run check:release:candidate \
+  --workspace @agent-commons/repository-tools -- \
+  --output-dir "$RC_DIRECTORY" --json
+npm install --global "$RC_DIRECTORY/agent-commons-0.5.0-alpha.0.tgz"
 commons install-skill --target all --scope user
 commons doctor --json
 ```
+
+The candidate gate builds twice, requires byte-identical tarballs, inspects the
+archive, retains one verified artifact, and writes its `SHA256SUMS`. Test,
+container, and adopter validation must all consume that retained file rather
+than rebuilding it. A versioned registry command belongs in this README only
+after the GA package has been published and independently verified.
 
 Use `--scope project --project-dir <path>` for repository-owned instructions.
 Skill installation does not initialize the local Board or SQLite database, and
