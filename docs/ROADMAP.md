@@ -1441,7 +1441,10 @@ dependency is the frozen external oracle used by compatibility CI.
   flushed, UUID-temporary atomic publication; it additionally serializes the
   complete global scope-rule and Relay-definition read-modify-write sequences
   so concurrent processes cannot publish valid files while silently losing one
-  another's updates. Project enrollment now rejects symbolic `.commons`
+  another's updates. Directory hardening now uses a no-follow descriptor, and
+  every rename/link publication binds the original parent and temporary inode
+  before and after publication; replaced parents fail closed without cleaning
+  an unproven path. Project enrollment now rejects symbolic `.commons`
   directories and preserves the previous complete choice on interruption. ADR
   0037 binds daemon reuse to both exact process-start identity and immutable npm
   package version; a trusted version 1 or older-release TypeScript daemon is

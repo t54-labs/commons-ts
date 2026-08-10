@@ -1,8 +1,11 @@
 import {
   chmodSync,
+  existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -70,6 +73,57 @@ describe("private atomic configuration files", () => {
     expect(readFileSync(path, "utf8")).toBe("first\n");
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed when a write destination parent is replaced before publication",
+    () => {
+      const root = makeTemporaryDirectory();
+      const directory = join(root, "configuration");
+      const movedDirectory = join(root, "configuration-original");
+      const path = join(directory, "state.json");
+      writePrivateFileAtomically(path, "previous\n");
+
+      expect(() =>
+        writePrivateFileAtomically(path, "replacement\n", {
+          faultInjector: (boundary) => {
+            if (boundary !== "before-publish") return;
+            renameSync(directory, movedDirectory);
+            mkdirSync(directory, {mode: 0o700});
+            writeFileSync(join(directory, "sentinel"), "replacement-directory\n", {mode: 0o600});
+          },
+        }),
+      ).toThrowError(expect.objectContaining({code: "unsafe_config_directory"}));
+
+      expect(readFileSync(join(movedDirectory, "state.json"), "utf8")).toBe("previous\n");
+      expect(readFileSync(join(directory, "sentinel"), "utf8")).toBe(
+        "replacement-directory\n",
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "fails closed when a create-if-absent parent is replaced before publication",
+    () => {
+      const root = makeTemporaryDirectory();
+      const directory = join(root, "home");
+      const movedDirectory = join(root, "home-original");
+      const path = join(directory, "config.toml");
+
+      expect(() =>
+        createPrivateFileAtomically(path, "default\n", {
+          faultInjector: (boundary) => {
+            if (boundary !== "before-publish") return;
+            renameSync(directory, movedDirectory);
+            mkdirSync(directory, {mode: 0o700});
+            writeFileSync(join(directory, "sentinel"), "replacement-directory\n", {mode: 0o600});
+          },
+        }),
+      ).toThrowError(expect.objectContaining({code: "unsafe_config_directory"}));
+
+      expect(readdirSync(directory)).toEqual(["sentinel"]);
+      expect(existsSync(join(movedDirectory, "config.toml"))).toBe(false);
+    },
+  );
 
   it("bounds reads and reports missing files without creating state", () => {
     const root = makeTemporaryDirectory();

@@ -48,6 +48,16 @@ configuration outside the workspace.
    does not need a merge lock.
 8. Keep write-fault injection in process-only options. It has no CLI,
    environment, config, HTTP, or Relay control surface.
+9. Open and harden configuration directories through a no-follow descriptor;
+   apply `0700` with `fchmod` and bind the descriptor to the published path.
+   Capture that parent device/inode together with the temporary file inode.
+10. Immediately before `rename` or `link`, verify the original private parent
+    and temporary single-link file. After publication, verify the destination
+    still names that inode and has the expected link count, then synchronize
+    the same parent descriptor identity.
+11. Cleanup only when Commons can still prove both the parent and temporary
+    inode. If either identity changed, preserve evidence and fail closed rather
+    than removing a path in a replacement directory.
 
 ## Consequences
 
@@ -56,7 +66,8 @@ configuration outside the workspace.
 - Concurrent `scope rule add` and `remote add` operations preserve every
   successful mutation.
 - Failed publication preserves the previous file and leaves no temporary
-  artifact.
+  artifact when the parent remains owned. A replaced parent preserves the
+  unpublishable temporary evidence in the original directory.
 - The persistent `state/configuration-mutex.db` is internal coordination state;
   it contains no token, remote definition, scope rule, or user content.
 - Existing project `.commons` directories become private on the next enrollment.
@@ -67,7 +78,10 @@ configuration outside the workspace.
 
 `config-filesystem.test.ts` injects every pre-publication failure, verifies
 previous-file preservation and temporary cleanup, proves private permissions,
-and proves create-if-absent never overwrites an existing default.
+and proves create-if-absent never overwrites an existing default. It also
+replaces the destination parent immediately before both rename and
+create-if-absent link publication; both operations fail closed while the old
+configuration and replacement directory remain untouched.
 
 `scope.test.ts` and `remote-config.test.ts` release 12 real Worker processes at
 one barrier and require all 12 independent rules or remotes to survive in a

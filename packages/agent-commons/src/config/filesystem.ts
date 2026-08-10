@@ -1,6 +1,5 @@
 import {randomUUID} from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -15,6 +14,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import {basename, dirname, join} from "node:path";
 import {CommonsError} from "../contracts/index.js";
@@ -255,34 +255,113 @@ export function readBoundedTextFile(
 
 export function ensurePrivateDirectory(path: string): void {
   mkdirSync(path, {mode: 0o700, recursive: true});
-  let metadata;
-  try {
-    metadata = lstatSync(path);
-  } catch {
-    return unsafeConfigurationDirectory(path);
-  }
-  if (
-    metadata.isSymbolicLink()
-    || !metadata.isDirectory()
-    || (typeof process.getuid === "function" && metadata.uid !== process.getuid())
-  ) {
-    return unsafeConfigurationDirectory(path);
-  }
-  try {
-    chmodSync(path, 0o700);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-  metadata = lstatSync(path);
-  if (typeof process.getuid === "function" && (metadata.mode & 0o077) !== 0) {
-    return unsafeConfigurationDirectory(path);
-  }
-}
-
-function syncDirectory(path: string): void {
   let descriptor: number | null = null;
   try {
     descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    let metadata = fstatSync(descriptor);
+    if (
+      !metadata.isDirectory()
+      || (typeof process.getuid === "function" && metadata.uid !== process.getuid())
+    ) {
+      return unsafeConfigurationDirectory(path);
+    }
+    try {
+      fchmodSync(descriptor, 0o700);
+    } catch (error: unknown) {
+      if (!isPermissionError(error)) throw error;
+    }
+    metadata = fstatSync(descriptor);
+    const pathMetadata = lstatSync(path);
+    if (
+      pathMetadata.isSymbolicLink()
+      || !pathMetadata.isDirectory()
+      || pathMetadata.dev !== metadata.dev
+      || pathMetadata.ino !== metadata.ino
+      || (
+        typeof process.getuid === "function"
+        && (metadata.uid !== process.getuid() || (metadata.mode & 0o077) !== 0)
+      )
+    ) {
+      return unsafeConfigurationDirectory(path);
+    }
+  } catch (error: unknown) {
+    if (error instanceof CommonsError) throw error;
+    return unsafeConfigurationDirectory(path);
+  } finally {
+    if (descriptor !== null) closeSync(descriptor);
+  }
+}
+
+function sameIdentity(left: Stats, right: Stats): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+interface PreparedPrivateFile {
+  path: string;
+  parent: string;
+  parentIdentity: Stats;
+  fileIdentity: Stats;
+}
+
+function verifyPreparedParent(prepared: PreparedPrivateFile): void {
+  let current: Stats;
+  try {
+    current = lstatSync(prepared.parent);
+  } catch {
+    return unsafeConfigurationDirectory(prepared.parent);
+  }
+  if (
+    current.isSymbolicLink()
+    || !current.isDirectory()
+    || !sameIdentity(current, prepared.parentIdentity)
+    || (typeof process.getuid === "function" && current.uid !== process.getuid())
+    || (typeof process.getuid === "function" && (current.mode & 0o077) !== 0)
+  ) {
+    return unsafeConfigurationDirectory(prepared.parent);
+  }
+}
+
+function verifyPreparedFile(
+  path: string,
+  prepared: PreparedPrivateFile,
+  allowedLinks: ReadonlySet<number>,
+): void {
+  verifyPreparedParent(prepared);
+  let current: Stats;
+  try {
+    current = lstatSync(path);
+  } catch {
+    return unsafeConfigurationFile(path);
+  }
+  if (
+    current.isSymbolicLink()
+    || !current.isFile()
+    || !sameIdentity(current, prepared.fileIdentity)
+    || !allowedLinks.has(current.nlink)
+    || (typeof process.getuid === "function" && current.uid !== process.getuid())
+    || (typeof process.getuid === "function" && (current.mode & 0o077) !== 0)
+  ) {
+    return unsafeConfigurationFile(path);
+  }
+}
+
+function removePreparedFile(prepared: PreparedPrivateFile, allowedLinks: ReadonlySet<number>): void {
+  try {
+    verifyPreparedFile(prepared.path, prepared, allowedLinks);
+  } catch {
+    return;
+  }
+  rmSync(prepared.path, {force: true});
+}
+
+function syncDirectory(path: string, expected: Stats): void {
+  let descriptor: number | null = null;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(descriptor);
+    if (!opened.isDirectory() || !sameIdentity(opened, expected)) {
+      return unsafeConfigurationDirectory(path);
+    }
     fsyncSync(descriptor);
   } catch (error: unknown) {
     if (!["EACCES", "EINVAL", "ENOTSUP", "EPERM"].includes(nodeErrorCode(error) ?? "")) {
@@ -297,9 +376,10 @@ function preparePrivateTemporaryFile(
   path: string,
   content: string,
   options: AtomicPrivateFileOptions,
-): string {
+): PreparedPrivateFile {
   const parent = dirname(path);
   ensurePrivateDirectory(parent);
+  const parentIdentity = lstatSync(parent);
   const temporary = join(
     parent,
     `.${basename(path)}.${String(options.processId ?? process.pid)}.${randomUUID()}.tmp`,
@@ -332,11 +412,24 @@ function preparePrivateTemporaryFile(
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    options.faultInjector?.("after-write");
-    return temporary;
+    return {path: temporary, parent, parentIdentity, fileIdentity: metadata};
   } catch (error: unknown) {
     if (descriptor !== null) closeSync(descriptor);
-    rmSync(temporary, {force: true});
+    try {
+      const currentParent = lstatSync(parent);
+      const currentFile = lstatSync(temporary);
+      if (
+        sameIdentity(parentIdentity, currentParent)
+        && !currentFile.isSymbolicLink()
+        && currentFile.isFile()
+        && currentFile.nlink === 1
+        && (typeof process.getuid !== "function" || currentFile.uid === process.getuid())
+      ) {
+        rmSync(temporary, {force: true});
+      }
+    } catch {
+      // Preserve an object whose ownership can no longer be proven.
+    }
     throw error;
   }
 }
@@ -346,13 +439,16 @@ export function writePrivateFileAtomically(
   content: string,
   options: AtomicPrivateFileOptions = {},
 ): void {
-  const temporary = preparePrivateTemporaryFile(path, content, options);
+  const prepared = preparePrivateTemporaryFile(path, content, options);
   try {
+    options.faultInjector?.("after-write");
     options.faultInjector?.("before-publish");
-    renameSync(temporary, path);
-    syncDirectory(dirname(path));
+    verifyPreparedFile(prepared.path, prepared, new Set([1]));
+    renameSync(prepared.path, path);
+    verifyPreparedFile(path, prepared, new Set([1]));
+    syncDirectory(prepared.parent, prepared.parentIdentity);
   } finally {
-    rmSync(temporary, {force: true});
+    removePreparedFile(prepared, new Set([1]));
   }
 }
 
@@ -361,18 +457,24 @@ export function createPrivateFileAtomically(
   content: string,
   options: AtomicPrivateFileOptions = {},
 ): boolean {
-  const temporary = preparePrivateTemporaryFile(path, content, options);
+  const prepared = preparePrivateTemporaryFile(path, content, options);
+  let linked = false;
   try {
+    options.faultInjector?.("after-write");
     options.faultInjector?.("before-publish");
+    verifyPreparedFile(prepared.path, prepared, new Set([1]));
     try {
-      linkSync(temporary, path);
+      linkSync(prepared.path, path);
+      linked = true;
     } catch (error: unknown) {
       if (nodeErrorCode(error) === "EEXIST") return false;
       throw error;
     }
-    syncDirectory(dirname(path));
+    verifyPreparedFile(prepared.path, prepared, new Set([2]));
+    verifyPreparedFile(path, prepared, new Set([2]));
+    syncDirectory(prepared.parent, prepared.parentIdentity);
     return true;
   } finally {
-    rmSync(temporary, {force: true});
+    removePreparedFile(prepared, new Set(linked ? [2] : [1]));
   }
 }
