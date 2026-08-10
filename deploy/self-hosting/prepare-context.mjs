@@ -2,11 +2,14 @@ import {createHash, randomUUID} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {
   chmodSync,
+  closeSync,
   constants,
   copyFileSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -149,10 +152,78 @@ function existingRealDirectory(path, label) {
 }
 
 function assertOutsideRepository(repositoryRoot, path) {
-  const relation = relative(repositoryRoot, path);
+  const relation = relative(realpathSync(repositoryRoot), path);
   if (relation === "" || (relation !== ".." && !relation.startsWith(`..${sep}`))) {
     throw new Error("self-hosting output directory must remain outside the source repository");
   }
+}
+
+function reserveOutput(repositoryRoot, requestedOutput) {
+  const requested = resolve(requestedOutput);
+  const requestedParent = dirname(requested);
+  let requestedParentMetadata;
+  try {
+    requestedParentMetadata = lstatSync(requestedParent);
+  } catch {
+    throw new Error("self-hosting output parent must already exist as a real directory");
+  }
+  if (requestedParentMetadata.isSymbolicLink() || !requestedParentMetadata.isDirectory()) {
+    throw new Error("self-hosting output parent must already exist as a real directory");
+  }
+  const parent = realpathSync(requestedParent);
+  const output = join(parent, basename(requested));
+  assertOutsideRepository(repositoryRoot, output);
+  const directoryFlags = constants.O_RDONLY
+    | (constants.O_DIRECTORY ?? 0)
+    | (constants.O_NOFOLLOW ?? 0);
+  const descriptor = openSync(parent, directoryFlags);
+  const reservation = {
+    descriptor,
+    output,
+    parent,
+    repositoryRoot: realpathSync(repositoryRoot),
+  };
+  try {
+    assertOutputParentIdentity(reservation);
+    try {
+      lstatSync(output);
+      throw new Error("self-hosting output directory already exists");
+    } catch (error) {
+      if (error instanceof Error && error.message === "self-hosting output directory already exists") {
+        throw error;
+      }
+      if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+    }
+    return reservation;
+  } catch (error) {
+    closeSync(descriptor);
+    throw error;
+  }
+}
+
+function assertOutputParentIdentity(reservation) {
+  const descriptorMetadata = fstatSync(reservation.descriptor);
+  let pathMetadata;
+  let currentRealPath;
+  try {
+    pathMetadata = lstatSync(reservation.parent);
+    currentRealPath = realpathSync(reservation.parent);
+  } catch {
+    throw new Error("self-hosting output parent changed during preparation");
+  }
+  if (
+    !descriptorMetadata.isDirectory()
+    || pathMetadata.isSymbolicLink()
+    || !pathMetadata.isDirectory()
+    || descriptorMetadata.dev !== pathMetadata.dev
+    || descriptorMetadata.ino !== pathMetadata.ino
+    || currentRealPath !== reservation.parent
+  ) {
+    throw new Error("self-hosting output parent changed during preparation");
+  }
+  assertOutsideRepository(reservation.repositoryRoot, join(currentRealPath, basename(reservation.output)));
 }
 
 function repositoryIdentity(repositoryRoot) {
@@ -687,27 +758,13 @@ function reproducibleConsoleBuild(repositoryRoot) {
   }
 }
 
-function assertOutputAvailable(repositoryRoot, output) {
-  assertOutsideRepository(repositoryRoot, output);
-  mkdirSync(dirname(output), {recursive: true});
+function prepareConsole(repositoryRoot, source, consoleDirectory, requestedOutput) {
+  const reservation = reserveOutput(repositoryRoot, requestedOutput);
+  const output = reservation.output;
+  let rebuilt;
   try {
-    lstatSync(output);
-    throw new Error("self-hosting output directory already exists");
-  } catch (error) {
-    if (error instanceof Error && error.message === "self-hosting output directory already exists") {
-      throw error;
-    }
-    if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
-      throw error;
-    }
-  }
-}
-
-function prepareConsole(repositoryRoot, source, consoleDirectory, output) {
-  assertOutputAvailable(repositoryRoot, output);
-  const providedFiles = inspectConsole(consoleDirectory);
-  const rebuilt = reproducibleConsoleBuild(repositoryRoot);
-  try {
+    const providedFiles = inspectConsole(consoleDirectory);
+    rebuilt = reproducibleConsoleBuild(repositoryRoot);
     const rebuiltFiles = inspectConsole(rebuilt.directory);
     if (JSON.stringify(providedFiles) !== JSON.stringify(rebuiltFiles)) {
       throw new Error("provided Console bundle differs from the reproducible source build");
@@ -724,6 +781,7 @@ function prepareConsole(repositoryRoot, source, consoleDirectory, output) {
       throw new Error("Console package manifest has an invalid identity");
     }
     const temporary = `${output}.tmp-${String(process.pid)}-${randomUUID()}`;
+    assertOutputParentIdentity(reservation);
     mkdirSync(temporary, {mode: 0o700});
     try {
       copyConsole(consoleDirectory, temporary, providedFiles);
@@ -744,7 +802,9 @@ function prepareConsole(repositoryRoot, source, consoleDirectory, output) {
         `${JSON.stringify(manifest, null, 2)}\n`,
         {mode: 0o444},
       );
+      assertOutputParentIdentity(reservation);
       renameSync(temporary, output);
+      assertOutputParentIdentity(reservation);
     } catch (error) {
       rmSync(temporary, {recursive: true, force: true});
       throw error;
@@ -757,7 +817,8 @@ function prepareConsole(repositoryRoot, source, consoleDirectory, output) {
       source,
     })}\n`);
   } finally {
-    rmSync(rebuilt.buildRoot, {recursive: true, force: true});
+    if (rebuilt) rmSync(rebuilt.buildRoot, {recursive: true, force: true});
+    closeSync(reservation.descriptor);
   }
 }
 
@@ -833,19 +894,21 @@ function main() {
     values["console-dist"],
     values["prepare-console"] ? "Console bundle" : "prepared Console artifact",
   );
-  const output = resolve(values["output-dir"]);
+  const requestedOutput = resolve(values["output-dir"]);
   if (values["prepare-console"]) {
     if (values["candidate-dir"]) throw new Error("--candidate-dir is not accepted with --prepare-console");
-    prepareConsole(repositoryRoot, source, consoleDirectory, output);
+    prepareConsole(repositoryRoot, source, consoleDirectory, requestedOutput);
     return;
   }
   if (!values["candidate-dir"]) throw new Error("--candidate-dir is required");
   const candidateDirectory = existingRealDirectory(values["candidate-dir"], "candidate directory");
-  assertOutputAvailable(repositoryRoot, output);
+  const reservation = reserveOutput(repositoryRoot, requestedOutput);
+  const output = reservation.output;
 
   const temporary = `${output}.tmp-${String(process.pid)}-${randomUUID()}`;
-  mkdirSync(temporary, {mode: 0o700});
   try {
+    assertOutputParentIdentity(reservation);
+    mkdirSync(temporary, {mode: 0o700});
     const releaseCandidate = candidate(candidateDirectory);
     if (JSON.stringify(releaseCandidate.source) !== JSON.stringify(source)) {
       throw new Error("release candidate was not built from the selected source worktree");
@@ -977,7 +1040,9 @@ function main() {
       `${JSON.stringify(manifest, null, 2)}\n`,
       {mode: 0o644},
     );
+    assertOutputParentIdentity(reservation);
     renameSync(temporary, output);
+    assertOutputParentIdentity(reservation);
     process.stdout.write(
       `${JSON.stringify({
         ok: true,
@@ -991,6 +1056,8 @@ function main() {
   } catch (error) {
     rmSync(temporary, {recursive: true, force: true});
     throw error;
+  } finally {
+    closeSync(reservation.descriptor);
   }
 }
 

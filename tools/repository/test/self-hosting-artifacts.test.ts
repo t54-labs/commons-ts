@@ -1,20 +1,23 @@
 import {createHash} from "node:crypto";
-import {spawnSync} from "node:child_process";
+import {spawn, spawnSync, type ChildProcess} from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   linkSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
+import {basename, dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {c as createTar} from "tar";
 import {afterEach, describe, expect, it} from "vitest";
@@ -34,6 +37,29 @@ function sha256(value: Buffer | string): string {
 
 function sha512Integrity(value: string): string {
   return `sha512-${createHash("sha512").update(value).digest("base64")}`;
+}
+
+async function processResult(child: ChildProcess): Promise<{code: number | null; stderr: string}> {
+  let stderr = "";
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const code = await new Promise<number | null>((resolveExit, reject) => {
+    const timeout = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("child process did not exit"));
+    }, 30_000);
+    child.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once("exit", (exitCode) => {
+      clearTimeout(timeout);
+      resolveExit(exitCode);
+    });
+  });
+  return {code, stderr};
 }
 
 const packageManifest = {
@@ -235,9 +261,10 @@ function updateCandidateSource(values: ReturnType<typeof fixture>): void {
   values.sourceIdentity = current;
 }
 
-function consoleBuildFixture(root: string): {dist: string; source: string} {
+function consoleBuildFixture(root: string): {buildMarker: string; dist: string; source: string} {
   const source = join(root, "source");
   const console = join(source, "apps", "console");
+  const buildMarker = join(root, "console-build-started");
   mkdirSync(console, {recursive: true});
   writeFileSync(
     join(source, "package.json"),
@@ -262,6 +289,8 @@ function consoleBuildFixture(root: string): {dist: string; source: string} {
     join(console, "build.mjs"),
     [
       'import {mkdirSync, writeFileSync} from "node:fs";',
+      `writeFileSync(${JSON.stringify(buildMarker)}, "started\\n");`,
+      "await new Promise((resolve) => setTimeout(resolve, 350));",
       'mkdirSync(new URL("dist", import.meta.url), {recursive: true});',
       'writeFileSync(new URL("dist/index.html", import.meta.url), "<!doctype html><title>exact fixture</title>\\n");',
     ].join("\n"),
@@ -301,7 +330,7 @@ function consoleBuildFixture(root: string): {dist: string; source: string} {
     encoding: "utf8",
   });
   if (build.status !== 0) throw new Error(String(build.stderr));
-  return {dist: join(console, "dist"), source};
+  return {buildMarker, dist: join(console, "dist"), source};
 }
 
 function prepare(root: string, output: string): {
@@ -461,7 +490,11 @@ describe("self-hosting artifacts", () => {
     const {result, values} = prepare(root, output);
     expect(result.status, String(result.stderr)).toBe(0);
     const payload = JSON.parse(String(result.stdout)) as Record<string, unknown>;
-    expect(payload).toMatchObject({ok: true, output, console_files: 2});
+    expect(payload).toMatchObject({
+      ok: true,
+      output: join(realpathSync(dirname(output)), basename(output)),
+      console_files: 2,
+    });
     expect(readFileSync(join(output, "agent-commons.tgz"))).toEqual(values.tarball);
     expect(readFileSync(join(output, "SHA256SUMS"), "utf8")).toBe(
       `${sha256(values.tarball)}  agent-commons.tgz\n`,
@@ -803,6 +836,87 @@ describe("self-hosting artifacts", () => {
     );
     expect(dirty.status).toBe(1);
     expect(String(dirty.stderr)).toContain("clean and committed");
+  });
+
+  it("rejects output parents that resolve through symlinks into the repository", () => {
+    const root = temporaryDirectory();
+    const values = fixture(root);
+    const alias = join(root, "source-alias");
+    symlinkSync(values.source, alias, "dir");
+    const escapedOutput = join(alias, ".git", "escaped-output");
+    const escaped = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--candidate-dir",
+        values.candidate,
+        "--console-dist",
+        values.console,
+        "--output-dir",
+        escapedOutput,
+        "--source-root",
+        values.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+    expect(escaped.status).toBe(1);
+    expect(String(escaped.stderr)).toContain("must remain outside the source repository");
+    expect(existsSync(join(values.source, ".git", "escaped-output"))).toBe(false);
+
+    const missingParent = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--candidate-dir",
+        values.candidate,
+        "--console-dist",
+        values.console,
+        "--output-dir",
+        join(root, "missing", "output"),
+        "--source-root",
+        values.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+    expect(missingParent.status).toBe(1);
+    expect(String(missingParent.stderr)).toContain(
+      "output parent must already exist as a real directory",
+    );
+  });
+
+  it("detects replacement of the opened output parent before publication", async () => {
+    const root = temporaryDirectory();
+    const values = consoleBuildFixture(root);
+    const parent = join(root, "output-parent");
+    const movedParent = join(root, "output-parent-original");
+    mkdirSync(parent);
+    rmSync(values.buildMarker, {force: true});
+    const child = spawn(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--prepare-console",
+        "--console-dist",
+        values.dist,
+        "--output-dir",
+        join(parent, "artifact"),
+        "--source-root",
+        values.source,
+      ],
+      {cwd: repositoryRoot, env: process.env, stdio: ["ignore", "pipe", "pipe"]},
+    );
+    const markerDeadline = Date.now() + 10_000;
+    while (!existsSync(values.buildMarker) && Date.now() < markerDeadline) {
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+    }
+    expect(existsSync(values.buildMarker)).toBe(true);
+    renameSync(parent, movedParent);
+    mkdirSync(parent);
+    const result = await processResult(child);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("output parent changed during preparation");
+    expect(existsSync(join(parent, "artifact"))).toBe(false);
+    expect(existsSync(join(movedParent, "artifact"))).toBe(false);
   });
 
   it("keeps tokens separate, Relay private, data durable, and tools offline in Compose", () => {
