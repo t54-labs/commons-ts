@@ -544,7 +544,7 @@ afterEach(() => {
 describe("migration statement fault injection", () => {
   it("keeps each trigger body in one executable SQLite statement", () => {
     const statements = splitSqlStatements(LOCAL_EXTENSION_MIGRATIONS[0]!.sql);
-    expect(statements).toHaveLength(7);
+    expect(statements).toHaveLength(8);
     expect(statements.filter((statement) => statement.includes("CREATE TRIGGER"))).toHaveLength(2);
     expect(statements.filter((statement) => statement.includes("CREATE TRIGGER")))
       .toEqual(statements.filter((statement) => statement.includes("CREATE TRIGGER") && statement.endsWith("END;")));
@@ -552,7 +552,7 @@ describe("migration statement fault injection", () => {
 
   it("rolls back and recovers the Python local database at every statement boundary", async () => {
     const boundaries = await exerciseFaultMatrix(localScenario);
-    expect(boundaries).toHaveLength(31);
+    expect(boundaries).toHaveLength(36);
   }, 60_000);
 
   it("rolls back and recovers the legacy Relay database at every statement boundary", async () => {

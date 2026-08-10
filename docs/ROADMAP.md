@@ -1368,7 +1368,7 @@ dependency is the frozen external oracle used by compatibility CI.
   configuration, environment, or network control surface. The local, Relay,
   remote-subscription, runtime-hook, and runtime-wake startup paths place every
   DDL, backfill, canonical-resource rewrite, marker, and schema-version write
-  inside an immediate transaction. A 100-boundary matrix restores the same
+  inside an immediate transaction. A 110-boundary matrix restores the same
   digest-bound immutable backup generation through the formal atomic restore
   API before each injected failure, proves exact schema and row rollback,
   validates the local audit hash chain and Relay audit rows, requires SQLite
@@ -1443,6 +1443,11 @@ dependency is the frozen external oracle used by compatibility CI.
   freshness. The formal restore API verifies the same generation, asks SQLite
   to checkpoint the stopped destination, refuses remaining live sidecars, and
   atomically publishes a standalone restored database.
+  ADR 0042 preserves the Python audit hash while adding a TypeScript-private
+  attribution chain that binds actor, task, resource, payload, and both legacy
+  hashes. Its marker/head prevents partial downgrade, compatible Python tails
+  are bound at the next TypeScript open, and current evidence is verified
+  before local work resumes.
   ADR 0036 moves all mutable non-database configuration to private,
   flushed, UUID-temporary atomic publication; it additionally serializes the
   complete global scope-rule and Relay-definition read-modify-write sequences

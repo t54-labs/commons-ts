@@ -29,12 +29,12 @@ All five mutable SQLite startup paths use the same protocol:
 
 | Store | Legacy or bootstrap shape | Boundaries |
 | --- | --- | ---: |
-| Local Commons state | Python local schema with messages and a two-event hash chain | 30 |
-| Relay state | Legacy Agent/message columns, receipts, Projects, and canonical resources | 45 |
+| Local Commons state | Python local schema, message backfill marker, and two-event attribution chain | 36 |
+| Relay state | Legacy Agent/message columns, receipts, Projects, canonical resources, and audit evidence | 48 |
 | Remote subscription state | Unrelated sentinel state plus first initialization | 6 |
 | Runtime-hook state | Schema v2 session state without lifecycle or lease tables | 9 |
-| Runtime-wake state | Schema v1 state without additive tombstone and activation tables | 10 |
-| **Total** |  | **100** |
+| Runtime-wake state | Schema v1 state without tombstones, activations, or execution receipts | 11 |
+| **Total** |  | **110** |
 
 The Relay, subscription, runtime-hook, and runtime-wake fixtures retain
 unrelated durable rows so a successful schema check alone cannot hide data

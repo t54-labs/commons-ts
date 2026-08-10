@@ -271,6 +271,12 @@ CREATE TABLE IF NOT EXISTS message_receipts (
 CREATE INDEX IF NOT EXISTS idx_message_receipts_agent
   ON message_receipts(agent_id, acked_at, message_id);
 
+CREATE TABLE IF NOT EXISTS audit_event_attributions (
+  event_id INTEGER PRIMARY KEY,
+  prev_hash TEXT NOT NULL,
+  event_hash TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS commons_ts_message_insert
 AFTER INSERT ON messages
 BEGIN
@@ -319,4 +325,5 @@ export const LOCAL_EXTENSION_SCHEMA_COLUMNS: Readonly<Record<string, readonly st
   message_policies: ["message_id", "audience_policy", "captured_at"],
   message_audience: ["message_id", "agent_id", "delivered_at"],
   message_receipts: ["message_id", "agent_id", "acked_at"],
+  audit_event_attributions: ["event_id", "prev_hash", "event_hash"],
 };

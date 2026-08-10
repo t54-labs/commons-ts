@@ -6,7 +6,11 @@ import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../cor
 import type {CommonsIdPrefix} from "../core/index.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
-import {createLocalAuditOperations} from "./local-audit.js";
+import {
+  appendLocalAuditAttributionTail,
+  createLocalAuditOperations,
+  reconcileLocalAuditAttributions,
+} from "./local-audit.js";
 import type {LocalAuditOperations} from "./local-audit.js";
 import {createLocalOutboxOperations} from "./local-outbox.js";
 import type {LocalOutboxOperations} from "./local-outbox.js";
@@ -272,6 +276,7 @@ function appendAuditEvent(
       createdAt,
     );
   database.prepare("INSERT INTO event_outbox(event_id) VALUES(?)").run(result.lastInsertRowid);
+  appendLocalAuditAttributionTail(database);
   return {
     event_id: Number(result.lastInsertRowid),
     event_type: eventType,
@@ -364,6 +369,7 @@ export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
             reconcileLocalMessageExtensions(database, migrationRunner, {
               force: messageExtensionTriggerCount !== 2,
             });
+            reconcileLocalAuditAttributions(database, migrationRunner);
           })
           .immediate();
         guarded.verify();

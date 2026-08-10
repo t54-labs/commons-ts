@@ -201,7 +201,12 @@ describe("local SQLite store", () => {
     expect(selectedShape(indexShape(created), oracleTables)).toEqual(indexShape(oracle));
     expect(selectedShape(foreignKeyShape(created), oracleTables)).toEqual(foreignKeyShape(oracle));
     expect(Object.keys(tableShape(created))).toEqual(
-      expect.arrayContaining(["message_policies", "message_audience", "message_receipts"]),
+      expect.arrayContaining([
+        "audit_event_attributions",
+        "message_policies",
+        "message_audience",
+        "message_receipts",
+      ]),
     );
     expect(
       created
