@@ -32,10 +32,7 @@ jobs:
 
       - name: Activate the declared npm release
         shell: bash
-        run: |
-          corepack enable
-          corepack prepare npm@11.19.0 --activate
-          npm --version
+        run: source .github/scripts/activate-node-toolchain.sh
 
       - name: Install TypeScript dependencies
         run: npm ci
