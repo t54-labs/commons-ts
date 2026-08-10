@@ -42,6 +42,11 @@ export interface CandidateSourceIdentity {
   tree: string;
 }
 
+export interface CandidateReleaseIdentity {
+  tag: string;
+  tag_object_sha: string;
+}
+
 export function captureCandidateSourceIdentity(root: string): CandidateSourceIdentity {
   const status = git(root, ["status", "--porcelain=v1", "--untracked-files=all"])
     .toString("utf8")
@@ -57,6 +62,25 @@ export function captureCandidateSourceIdentity(root: string): CandidateSourceIde
     throw new Error("release candidate source requires a regular package-lock.json");
   }
   return {commit, lockfile_sha256: sha256File(lockfile), tree};
+}
+
+export function captureCandidateReleaseIdentity(
+  root: string,
+  tag: string,
+): CandidateReleaseIdentity {
+  if (!/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u.test(tag)) {
+    throw new Error("release tag must use stable vMAJOR.MINOR.PATCH syntax");
+  }
+  const tagObjectSha = git(root, ["rev-parse", `refs/tags/${tag}`])
+    .toString("utf8")
+    .trim();
+  const tagType = git(root, ["cat-file", "-t", tagObjectSha])
+    .toString("utf8")
+    .trim();
+  if (!/^[a-f0-9]{40,64}$/u.test(tagObjectSha) || tagType !== "tag") {
+    throw new Error("release candidate requires an annotated tag object");
+  }
+  return {tag, tag_object_sha: tagObjectSha};
 }
 
 export function createIsolatedBuildEnvironment(home: string): NodeJS.ProcessEnv {
@@ -176,6 +200,9 @@ async function main(): Promise<void> {
       return;
     }
     const sourceIdentity = captureCandidateSourceIdentity(root);
+    const releaseIdentity = values.tag
+      ? captureCandidateReleaseIdentity(root, values.tag)
+      : undefined;
 
     const buildRoots = [join(temporaryRoot, "build-a"), join(temporaryRoot, "build-b")];
     const packDirectories = [join(temporaryRoot, "pack-a"), join(temporaryRoot, "pack-b")];
@@ -252,6 +279,7 @@ async function main(): Promise<void> {
         `${JSON.stringify({
           schema_version: 1,
           package: `${source.name}@${source.version}`,
+          ...(releaseIdentity ? {release: releaseIdentity} : {}),
           source: sourceIdentity,
           tarball: {
             bytes: statSync(outputPath).size,

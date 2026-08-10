@@ -11,14 +11,19 @@
     "check:parity": "node --experimental-strip-types src/check-test-parity.ts",
     "check:release": "node --experimental-strip-types src/check-release.ts",
     "check:release:candidate": "node --experimental-strip-types src/check-release-candidate.ts",
+    "create:release:sbom": "node --experimental-strip-types src/create-release-sbom.ts",
     "install:python-oracle": "node --experimental-strip-types src/install-python-oracle.ts",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:npm-provenance": "node --experimental-strip-types src/verify-npm-provenance.ts"
   },
   "devDependencies": {
     "@babel/parser": "7.29.8",
+    "@sigstore/rekor-types": "4.0.0",
+    "@types/make-fetch-happen": "10.0.4",
     "@types/node": "24.13.3",
     "mdast-util-from-markdown": "2.0.3",
+    "sigstore": "4.1.1",
     "tar": "7.5.22",
     "typescript": "7.0.2",
     "vitest": "4.1.10"

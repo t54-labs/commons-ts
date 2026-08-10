@@ -20,6 +20,7 @@ import {
   type ExtractedFilesystemPolicy,
 } from "../src/check-release.ts";
 import {
+  captureCandidateReleaseIdentity,
   captureCandidateSourceIdentity,
   createIsolatedBuildEnvironment,
 } from "../src/check-release-candidate.ts";
@@ -178,6 +179,34 @@ describe("TypeScript release artifact checks", () => {
     });
     write(join(root, "source.txt"), "dirty\n");
     expect(() => captureCandidateSourceIdentity(root)).toThrow("clean and committed");
+  });
+
+  it("binds strict candidates to one annotated stable tag object", () => {
+    const root = temporaryRoot("commons-release-tag-identity-");
+    write(join(root, "package-lock.json"), "{\"lockfileVersion\":3}\n");
+    write(join(root, "source.txt"), "source\n");
+    const runGit = (...args: string[]): void => {
+      const result = spawnSync("git", args, {cwd: root, encoding: "utf8"});
+      if (result.status !== 0) throw new Error(result.stderr);
+    };
+    runGit("init", "--quiet");
+    runGit("config", "user.email", "fixture@example.invalid");
+    runGit("config", "user.name", "Fixture User");
+    runGit("add", ".");
+    runGit("commit", "--quiet", "-m", "candidate source");
+    runGit("tag", "--annotate", "v0.5.0", "--message", "Release v0.5.0");
+
+    expect(captureCandidateReleaseIdentity(root, "v0.5.0")).toEqual({
+      tag: "v0.5.0",
+      tag_object_sha: expect.stringMatching(/^[a-f0-9]{40,64}$/u),
+    });
+    runGit("tag", "v0.5.1");
+    expect(() => captureCandidateReleaseIdentity(root, "v0.5.1")).toThrow(
+      "annotated tag object",
+    );
+    expect(() => captureCandidateReleaseIdentity(root, "v0.5.0-rc.1")).toThrow(
+      "stable vMAJOR.MINOR.PATCH",
+    );
   });
 
   it("accepts canonical package URLs and rejects missing metadata or drifting legal files", () => {

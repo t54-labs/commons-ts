@@ -1,0 +1,666 @@
+name: Release agent-commons
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+env:
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
+concurrency:
+  group: stable-agent-commons-release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  verify:
+    name: Build and verify exact release candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out complete tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.14.0
+          cache: npm
+
+      - name: Activate the declared npm release
+        shell: bash
+        run: source .github/scripts/activate-node-toolchain.sh
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run the portable product release gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run check
+          npm run check:docs
+          npm run check:entrypoints
+          npm run check:public
+          npm run check:parity
+
+      - name: Build exact candidate and package-scoped SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly candidate_dir="${RUNNER_TEMP}/release-candidate"
+          mkdir -p "$candidate_dir"
+          npm run check:release:candidate --workspace @agent-commons/repository-tools -- \
+            --tag "$GITHUB_REF_NAME" \
+            --output-dir "$candidate_dir" \
+            --json
+          mapfile -t tarballs < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name 'agent-commons-*.tgz' -print | sort
+          )
+          if [[ "${#tarballs[@]}" -ne 1 ]]; then
+            printf 'Expected one exact npm tarball.\n' >&2
+            exit 1
+          fi
+          npm run create:release:sbom --workspace @agent-commons/repository-tools -- \
+            --lockfile "${GITHUB_WORKSPACE}/package-lock.json" \
+            --tarball "${tarballs[0]}" \
+            --candidate "${candidate_dir}/RELEASE-CANDIDATE.json" \
+            --output "${candidate_dir}/agent-commons-${GITHUB_REF_NAME#v}.cdx.json"
+          (
+            cd "$candidate_dir"
+            mapfile -t retained_tarballs < <(
+              find . -maxdepth 1 -type f -name 'agent-commons-*.tgz' \
+                -printf '%f\n' | sort
+            )
+            mapfile -t sboms < <(
+              find . -maxdepth 1 -type f -name '*.cdx.json' \
+                -printf '%f\n' | sort
+            )
+            if [[ "${#retained_tarballs[@]}" -ne 1 || "${#sboms[@]}" -ne 1 ]]; then
+              printf 'Expected one retained tarball and one canonical SBOM.\n' >&2
+              exit 1
+            fi
+            sha256sum \
+              "${retained_tarballs[0]}" \
+              RELEASE-CANDIDATE.json \
+              SHA256SUMS \
+              "${sboms[0]}" \
+              > ARTIFACTS.sha256
+          )
+
+      - name: Verify immutable signed tag identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CANDIDATE_MANIFEST: ${{ runner.temp }}/release-candidate/RELEASE-CANDIDATE.json
+        run: .github/scripts/verify-release-tag.sh
+
+      - name: Upload the immutable release candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/release-candidate
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Approve, attest, and publish exact candidate
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: npm-release
+    outputs:
+      release_latest: ${{ steps.publish.outputs.release_latest }}
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out complete tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.14.0
+
+      - name: Activate the declared npm release
+        shell: bash
+        run: source .github/scripts/activate-node-toolchain.sh
+
+      - name: Download approved candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: release-candidate
+
+      - name: Verify artifact, source, and current tag identity
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CANDIDATE_MANIFEST: ${{ github.workspace }}/release-candidate/RELEASE-CANDIDATE.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly candidate_dir="${GITHUB_WORKSPACE}/release-candidate"
+          (
+            cd "$candidate_dir"
+            sha256sum --check ARTIFACTS.sha256
+          )
+          mapfile -t tarballs < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name 'agent-commons-*.tgz' -print | sort
+          )
+          mapfile -t sboms < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name '*.cdx.json' -print | sort
+          )
+          if [[ "${#tarballs[@]}" -ne 1 || "${#sboms[@]}" -ne 1 ]]; then
+            printf 'Expected one exact tarball and one exact SBOM.\n' >&2
+            exit 1
+          fi
+          CANDIDATE_MANIFEST="$RELEASE_CANDIDATE_MANIFEST" \
+          CANDIDATE_TARBALL="${tarballs[0]}" \
+          node --input-type=module <<'NODE'
+          import {createHash} from "node:crypto";
+          import {readFileSync, statSync} from "node:fs";
+          import {basename} from "node:path";
+          import {execFileSync} from "node:child_process";
+          const manifest = JSON.parse(readFileSync(process.env.CANDIDATE_MANIFEST, "utf8"));
+          const tarball = process.env.CANDIDATE_TARBALL;
+          const packageJson = JSON.parse(readFileSync("packages/agent-commons/package.json", "utf8"));
+          const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+          const git = (...args) => execFileSync("git", args, {encoding: "utf8"}).trim();
+          if (!tarball || `v${packageJson.version}` !== process.env.GITHUB_REF_NAME) {
+            throw new Error("package version does not match release tag");
+          }
+          if (
+            manifest.package !== `agent-commons@${packageJson.version}` ||
+            manifest.source?.commit !== process.env.GITHUB_SHA ||
+            manifest.source?.tree !== git("rev-parse", "HEAD^{tree}") ||
+            manifest.source?.lockfile_sha256 !== sha256("package-lock.json") ||
+            manifest.tarball?.name !== basename(tarball) ||
+            manifest.tarball?.bytes !== statSync(tarball).size ||
+            manifest.tarball?.sha256 !== sha256(tarball)
+          ) {
+            throw new Error("candidate identity does not match source and tarball");
+          }
+          NODE
+          .github/scripts/verify-release-tag.sh
+          printf 'tarball=%s\n' "${tarballs[0]}" >> "$GITHUB_OUTPUT"
+          printf 'sbom=%s\n' "${sboms[0]}" >> "$GITHUB_OUTPUT"
+
+      - name: Attest exact npm tarball provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.0.0
+        with:
+          subject-path: ${{ steps.candidate.outputs.tarball }}
+
+      - name: Attest exact npm tarball SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.0.0
+        with:
+          subject-path: ${{ steps.candidate.outputs.tarball }}
+          sbom-path: ${{ steps.candidate.outputs.sbom }}
+
+      - name: Enforce monotonic stable publication
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NPM_PUBLISHING_BOUNDARY: ${{ vars.NPM_PUBLISHING_BOUNDARY }}
+          RELEASE_CANDIDATE_MANIFEST: ${{ github.workspace }}/release-candidate/RELEASE-CANDIDATE.json
+          TARBALL: ${{ steps.candidate.outputs.tarball }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${NPM_TOKEN:-}" || -n "${NODE_AUTH_TOKEN:-}" ]]; then
+            printf 'Token-based npm publishing is forbidden for this workflow.\n' >&2
+            exit 1
+          fi
+          if [[ "$NPM_PUBLISHING_BOUNDARY" != "trusted-publisher-only" ]]; then
+            printf 'The npm single-publisher boundary has not been confirmed.\n' >&2
+            exit 1
+          fi
+          .github/scripts/verify-release-tag.sh
+          readonly package_name="agent-commons"
+          readonly version="${GITHUB_REF_NAME#v}"
+          readonly package_spec="${package_name}@${version}"
+          readonly exact_output="${RUNNER_TEMP}/npm-exact.json"
+          readonly exact_error="${RUNNER_TEMP}/npm-exact.err"
+          readonly latest_output="${RUNNER_TEMP}/npm-latest.json"
+          readonly latest_error="${RUNNER_TEMP}/npm-latest.err"
+          readonly versions_output="${RUNNER_TEMP}/npm-versions.json"
+          readonly versions_error="${RUNNER_TEMP}/npm-versions.err"
+          readonly versions_list="${RUNNER_TEMP}/npm-versions.txt"
+          set +e
+          npm view "$package_spec" version --json \
+            --registry "$NPM_CONFIG_REGISTRY" \
+            > "$exact_output" 2> "$exact_error"
+          exact_status=$?
+          npm view "${package_name}@latest" version --json \
+            --registry "$NPM_CONFIG_REGISTRY" \
+            > "$latest_output" 2> "$latest_error"
+          latest_status=$?
+          npm view "$package_name" versions --json \
+            --registry "$NPM_CONFIG_REGISTRY" \
+            > "$versions_output" 2> "$versions_error"
+          versions_status=$?
+          set -e
+          if [[ "$exact_status" -eq 0 ]]; then
+            exact_exists=true
+          elif grep -q 'E404' "$exact_error"; then
+            exact_exists=false
+          else
+            cat "$exact_error" >&2
+            exit "$exact_status"
+          fi
+          if [[ "$latest_status" -eq 0 ]]; then
+            latest_version="$(LATEST_FILE="$latest_output" node --input-type=module --eval '
+              import {readFileSync} from "node:fs";
+              const value = JSON.parse(readFileSync(process.env.LATEST_FILE, "utf8"));
+              if (typeof value !== "string") throw new Error("npm latest version is invalid");
+              process.stdout.write(value);
+            ')"
+          elif grep -q 'E404' "$latest_error"; then
+            latest_version=""
+          else
+            cat "$latest_error" >&2
+            exit "$latest_status"
+          fi
+          if [[ "$versions_status" -eq 0 ]]; then
+            VERSIONS_FILE="$versions_output" node --input-type=module --eval '
+              import {readFileSync} from "node:fs";
+              const value = JSON.parse(readFileSync(process.env.VERSIONS_FILE, "utf8"));
+              const versions = Array.isArray(value) ? value : [value];
+              if (versions.some((version) => typeof version !== "string")) {
+                throw new Error("npm versions index is invalid");
+              }
+              process.stdout.write(versions.join("\n"));
+            ' > "$versions_list"
+            mapfile -t published_versions < "$versions_list"
+          elif grep -q 'E404' "$versions_error"; then
+            published_versions=()
+          else
+            cat "$versions_error" >&2
+            exit "$versions_status"
+          fi
+          if [[ "$exact_exists" == true ]]; then
+            EXACT_FILE="$exact_output" EXPECTED_VERSION="$version" \
+            node --input-type=module --eval '
+              import {readFileSync} from "node:fs";
+              const value = JSON.parse(readFileSync(process.env.EXACT_FILE, "utf8"));
+              if (value !== process.env.EXPECTED_VERSION) {
+                throw new Error("npm registry returned an unexpected existing version");
+              }
+            '
+          fi
+          policy_args=(--target "$version")
+          if [[ -n "$latest_version" ]]; then
+            policy_args+=(--latest "$latest_version")
+          fi
+          if [[ "$exact_exists" == true ]]; then
+            policy_args+=(--existing)
+          fi
+          for published_version in "${published_versions[@]}"; do
+            policy_args+=(--published "$published_version")
+          done
+          policy="$(
+            node --experimental-strip-types \
+              tools/repository/src/release-publication-policy.ts \
+              "${policy_args[@]}"
+          )"
+          policy_values="$(POLICY="$policy" node --input-type=module --eval '
+            const value = JSON.parse(process.env.POLICY);
+            if (
+              !["publish", "verify"].includes(value.action) ||
+              typeof value.release_latest !== "boolean"
+            ) throw new Error("release publication policy output is invalid");
+            process.stdout.write(`${value.action}\t${String(value.release_latest)}`);
+          ')"
+          IFS=$'\t' read -r action release_latest <<< "$policy_values"
+          readonly action release_latest
+          if [[ "$action" == "publish" ]]; then
+            npm publish "$TARBALL" \
+              --access public \
+              --tag latest \
+              --registry "$NPM_CONFIG_REGISTRY"
+            published_latest="$(
+              npm view "${package_name}@latest" version --json \
+                --registry "$NPM_CONFIG_REGISTRY" | \
+                node --input-type=module --eval '
+                  let value = "";
+                  for await (const chunk of process.stdin) value += chunk;
+                  const parsed = JSON.parse(value);
+                  if (typeof parsed !== "string") throw new Error("npm latest version is invalid");
+                  process.stdout.write(parsed);
+                '
+            )"
+            if [[ "$published_latest" != "$version" ]]; then
+              printf 'npm latest did not advance to the published stable version.\n' >&2
+              exit 1
+            fi
+          fi
+          printf 'release_latest=%s\n' "$release_latest" >> "$GITHUB_OUTPUT"
+
+  registry-verify:
+    name: Verify registry bytes and provenance
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out complete tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.14.0
+          cache: npm
+
+      - name: Activate the declared npm release
+        shell: bash
+        run: source .github/scripts/activate-node-toolchain.sh
+
+      - name: Install locked verification dependencies
+        run: npm ci
+
+      - name: Download published candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: release-candidate
+
+      - name: Verify registry bytes, npm provenance, and GitHub attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CANDIDATE_MANIFEST: ${{ github.workspace }}/release-candidate/RELEASE-CANDIDATE.json
+          RELEASE_LATEST: ${{ needs.publish.outputs.release_latest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly candidate_dir="${GITHUB_WORKSPACE}/release-candidate"
+          (
+            cd "$candidate_dir"
+            sha256sum --check ARTIFACTS.sha256
+          )
+          mapfile -t tarballs < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name 'agent-commons-*.tgz' -print | sort
+          )
+          if [[ "${#tarballs[@]}" -ne 1 ]]; then
+            printf 'Expected one exact npm tarball.\n' >&2
+            exit 1
+          fi
+          readonly tarball="${tarballs[0]}"
+          .github/scripts/verify-release-tag.sh
+          registry_metadata=""
+          for _ in {1..12}; do
+            if registry_metadata="$(
+              npm view "agent-commons@${GITHUB_REF_NAME#v}" dist.tarball --json \
+                --registry "$NPM_CONFIG_REGISTRY" 2>/dev/null
+            )"; then
+              break
+            fi
+            sleep 5
+          done
+          if [[ -z "$registry_metadata" ]]; then
+            printf 'Published package metadata did not become available.\n' >&2
+            exit 1
+          fi
+          registry_url="$(REGISTRY_METADATA="$registry_metadata" node --input-type=module --eval '
+            const value = JSON.parse(process.env.REGISTRY_METADATA ?? "null");
+            if (typeof value !== "string") throw new Error("registry tarball URL is missing");
+            const url = new URL(value);
+            if (url.protocol !== "https:" || url.hostname !== "registry.npmjs.org") {
+              throw new Error("registry tarball URL is not an approved npm origin");
+            }
+            process.stdout.write(url.href);
+          ')"
+          readonly registry_url
+          readonly registry_tarball="${RUNNER_TEMP}/registry-agent-commons.tgz"
+          curl --fail --proto '=https' --tlsv1.2 \
+            "$registry_url" --output "$registry_tarball"
+          if ! cmp --silent "$tarball" "$registry_tarball"; then
+            printf 'Published npm tarball bytes differ from the approved candidate.\n' >&2
+            exit 1
+          fi
+          npm run verify:npm-provenance --workspace @agent-commons/repository-tools -- \
+            --package agent-commons \
+            --version "${GITHUB_REF_NAME#v}" \
+            --tag "$GITHUB_REF_NAME" \
+            --commit "$GITHUB_SHA" \
+            --tarball "$tarball" \
+            --registry "$NPM_CONFIG_REGISTRY" \
+            --repository "https://github.com/${GITHUB_REPOSITORY}" \
+            --workflow ".github/workflows/release.yml"
+          readonly signer_workflow="${GITHUB_REPOSITORY}/.github/workflows/release.yml"
+          readonly source_ref="refs/tags/${GITHUB_REF_NAME}"
+          gh attestation verify "$tarball" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://slsa.dev/provenance/v1" \
+            --signer-workflow "$signer_workflow" \
+            --source-ref "$source_ref" \
+            --source-digest "$GITHUB_SHA" \
+            --deny-self-hosted-runners
+          gh attestation verify "$tarball" \
+            --repo "$GITHUB_REPOSITORY" \
+            --predicate-type "https://cyclonedx.org/bom" \
+            --signer-workflow "$signer_workflow" \
+            --source-ref "$source_ref" \
+            --source-digest "$GITHUB_SHA" \
+            --deny-self-hosted-runners
+          latest_version="$(
+            npm view agent-commons@latest version --json \
+              --registry "$NPM_CONFIG_REGISTRY" | \
+              node --input-type=module --eval '
+                let value = "";
+                for await (const chunk of process.stdin) value += chunk;
+                const parsed = JSON.parse(value);
+                if (typeof parsed !== "string") throw new Error("npm latest version is invalid");
+                process.stdout.write(parsed);
+              '
+          )"
+          versions_json="$(
+            npm view agent-commons versions --json \
+              --registry "$NPM_CONFIG_REGISTRY"
+          )"
+          readonly versions_list="${RUNNER_TEMP}/verified-npm-versions.txt"
+          VERSIONS_JSON="$versions_json" node --input-type=module --eval '
+            const value = JSON.parse(process.env.VERSIONS_JSON);
+            const versions = Array.isArray(value) ? value : [value];
+            if (versions.some((version) => typeof version !== "string")) {
+              throw new Error("npm versions index is invalid");
+            }
+            process.stdout.write(versions.join("\n"));
+          ' > "$versions_list"
+          mapfile -t published_versions < "$versions_list"
+          policy_args=(
+            --target "${GITHUB_REF_NAME#v}"
+            --latest "$latest_version"
+            --existing
+          )
+          for published_version in "${published_versions[@]}"; do
+            policy_args+=(--published "$published_version")
+          done
+          policy="$(
+            node --experimental-strip-types \
+              tools/repository/src/release-publication-policy.ts \
+              "${policy_args[@]}"
+          )"
+          POLICY="$policy" RELEASE_LATEST="$RELEASE_LATEST" \
+          node --input-type=module --eval '
+            const value = JSON.parse(process.env.POLICY);
+            const expectedLatest = process.env.RELEASE_LATEST === "true";
+            if (
+              value.action !== "verify" ||
+              value.release_latest !== expectedLatest
+            ) {
+              throw new Error("npm latest state differs from monotonic release policy");
+            }
+          '
+          .github/scripts/verify-release-tag.sh
+
+  release:
+    name: Create matching GitHub Release
+    needs: [publish, registry-verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out complete tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.14.0
+
+      - name: Download verified candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-candidate-${{ github.sha }}
+          path: release-candidate
+
+      - name: Create or repair exact GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CANDIDATE_MANIFEST: ${{ github.workspace }}/release-candidate/RELEASE-CANDIDATE.json
+          RELEASE_LATEST: ${{ needs.publish.outputs.release_latest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly candidate_dir="${GITHUB_WORKSPACE}/release-candidate"
+          (
+            cd "$candidate_dir"
+            sha256sum --check ARTIFACTS.sha256
+          )
+          .github/scripts/verify-release-tag.sh
+          mapfile -t tarballs < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name 'agent-commons-*.tgz' -print | sort
+          )
+          mapfile -t sboms < <(
+            find "$candidate_dir" -maxdepth 1 -type f \
+              -name '*.cdx.json' -print | sort
+          )
+          if [[ "${#tarballs[@]}" -ne 1 || "${#sboms[@]}" -ne 1 ]]; then
+            printf 'Expected one exact tarball and one exact SBOM.\n' >&2
+            exit 1
+          fi
+          readonly assets=(
+            "${tarballs[0]}"
+            "${sboms[0]}"
+            "${candidate_dir}/ARTIFACTS.sha256"
+            "${candidate_dir}/RELEASE-CANDIDATE.json"
+            "${candidate_dir}/SHA256SUMS"
+          )
+          expected_assets_json="$(
+            ASSET_PATHS="$(printf '%s\n' "${assets[@]}")" \
+            node --input-type=module --eval '
+              import {createHash} from "node:crypto";
+              import {readFileSync, statSync} from "node:fs";
+              import {basename} from "node:path";
+              const paths = process.env.ASSET_PATHS.split("\n").filter(Boolean);
+              const assets = paths.map((path) => ({
+                digest: `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`,
+                name: basename(path),
+                size: statSync(path).size,
+              })).sort((left, right) => left.name.localeCompare(right.name));
+              process.stdout.write(JSON.stringify(assets));
+            '
+          )"
+          readonly expected_assets_json
+          if release_json="$(
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" \
+              2>/dev/null
+          )"; then
+            RELEASE_JSON="$release_json" EXPECTED_ASSETS="$expected_assets_json" \
+            EXPECTED_TAG="$GITHUB_REF_NAME" \
+            node --input-type=module --eval '
+              const release = JSON.parse(process.env.RELEASE_JSON);
+              if (
+                release.tag_name !== process.env.EXPECTED_TAG ||
+                release.draft !== false ||
+                release.prerelease !== false
+              ) throw new Error("existing GitHub Release identity is invalid");
+              const allowed = new Set(
+                JSON.parse(process.env.EXPECTED_ASSETS).map((asset) => asset.name),
+              );
+              const names = release.assets.map((asset) => asset.name);
+              if (new Set(names).size !== names.length || names.some((name) => !allowed.has(name))) {
+                throw new Error("existing GitHub Release contains unexpected assets");
+              }
+            '
+            gh release edit "$GITHUB_REF_NAME" \
+              --draft=false \
+              --prerelease=false \
+              "--latest=${RELEASE_LATEST}"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --verify-tag \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes \
+              "--latest=${RELEASE_LATEST}"
+          fi
+          final_release="$(
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}"
+          )"
+          RELEASE_JSON="$final_release" EXPECTED_ASSETS="$expected_assets_json" \
+          EXPECTED_TAG="$GITHUB_REF_NAME" \
+          node --input-type=module --eval '
+            const release = JSON.parse(process.env.RELEASE_JSON);
+            const expected = JSON.parse(process.env.EXPECTED_ASSETS);
+            const actual = release.assets.map((asset) => ({
+              digest: asset.digest,
+              name: asset.name,
+              size: asset.size,
+            })).sort((left, right) => left.name.localeCompare(right.name));
+            if (
+              release.tag_name !== process.env.EXPECTED_TAG ||
+              release.draft !== false ||
+              release.prerelease !== false ||
+              JSON.stringify(actual) !== JSON.stringify(expected)
+            ) throw new Error("final GitHub Release does not match the accepted artifact set");
+          '
+          set +e
+          github_latest="$(
+            gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name' 2>/dev/null
+          )"
+          latest_status=$?
+          set -e
+          if [[ "$RELEASE_LATEST" == "true" ]]; then
+            if [[ "$latest_status" -ne 0 || "$github_latest" != "$GITHUB_REF_NAME" ]]; then
+              printf 'GitHub latest release does not match npm latest.\n' >&2
+              exit 1
+            fi
+          elif [[ "$latest_status" -eq 0 && "$github_latest" == "$GITHUB_REF_NAME" ]]; then
+            printf 'An older rerun unexpectedly became the GitHub latest release.\n' >&2
+            exit 1
+          fi
+          .github/scripts/verify-release-tag.sh

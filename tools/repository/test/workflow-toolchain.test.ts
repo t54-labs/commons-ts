@@ -9,10 +9,21 @@ const workflowPaths = [
   ".github/workflows/m7-compatibility.yml",
   ".github/workflows/m9-console.yml",
   ".github/workflows/m9-repository.yml",
+  ".github/workflows/release.yml",
 ] as const;
 
 function read(path: string): string {
   return readFileSync(resolve(repositoryRoot, path), "utf8");
+}
+
+function workflowJobs(workflow: string): string[] {
+  const jobsStart = workflow.indexOf("\njobs:\n");
+  if (jobsStart < 0) throw new Error("workflow jobs are missing");
+  const body = workflow.slice(jobsStart + "\njobs:\n".length);
+  const matches = [...body.matchAll(/^  [a-z][a-z0-9-]*:\n/gmu)];
+  return matches.map((match, index) =>
+    body.slice(match.index, matches[index + 1]?.index ?? body.length),
+  );
 }
 
 describe("GitHub workflow toolchain contract", () => {
@@ -34,14 +45,22 @@ describe("GitHub workflow toolchain contract", () => {
 
   it.each(workflowPaths)("activates the pinned shim before npm commands in %s", (path) => {
     const workflow = read(path);
-    const setupIndex = workflow.indexOf("actions/setup-node@");
-    const activationIndex = workflow.indexOf(`source ${activationScriptPath}`);
-    const installIndex = workflow.indexOf("npm ci");
+    const npmJobs = workflowJobs(workflow).filter((job) =>
+      /(?:^|\n)\s+(?:run:\s*)?npm (?:ci|run|sbom|publish|view)\b/mu.test(job),
+    );
 
-    expect(setupIndex).toBeGreaterThanOrEqual(0);
-    expect(activationIndex).toBeGreaterThan(setupIndex);
-    expect(installIndex).toBeGreaterThan(activationIndex);
-    expect(workflow).toContain("node-version: 24.14.0");
+    expect(npmJobs.length).toBeGreaterThan(0);
+    for (const job of npmJobs) {
+      const setupIndex = job.indexOf("actions/setup-node@");
+      const activationIndex = job.indexOf(`source ${activationScriptPath}`);
+      const npmIndex = job.search(
+        /(?:^|\n)\s+(?:run:\s*)?npm (?:ci|run|sbom|publish|view)\b/mu,
+      );
+      expect(setupIndex).toBeGreaterThanOrEqual(0);
+      expect(activationIndex).toBeGreaterThan(setupIndex);
+      expect(npmIndex).toBeGreaterThan(activationIndex);
+      expect(job).toContain("node-version: 24.14.0");
+    }
     expect(workflow).not.toContain("corepack prepare");
   });
 });
