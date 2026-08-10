@@ -60,20 +60,31 @@ npm run check:release:candidate \
 (cd "$RC_DIRECTORY" && shasum -a 256 --check SHA256SUMS)
 ```
 
-Build the Console static bundle from the same clean commit:
+Build the Console static bundle from the same clean commit, then seal it with a
+source-bound artifact manifest before assembling the image context:
 
 ```bash
 npm run build:console
+CONSOLE_ARTIFACT_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-console.XXXXXX")"
+CONSOLE_ARTIFACT_DIRECTORY="$CONSOLE_ARTIFACT_PARENT/console-artifact"
+node deploy/self-hosting/prepare-context.mjs \
+  --prepare-console \
+  --console-dist apps/console/dist \
+  --output-dir "$CONSOLE_ARTIFACT_DIRECTORY"
+
 CONTEXT_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-context.XXXXXX")"
 CONTEXT_DIRECTORY="$CONTEXT_PARENT/build-context"
 node deploy/self-hosting/prepare-context.mjs \
   --candidate-dir "$RC_DIRECTORY" \
-  --console-dist apps/console/dist \
+  --console-dist "$CONSOLE_ARTIFACT_DIRECTORY" \
   --output-dir "$CONTEXT_DIRECTORY"
 (cd "$CONTEXT_DIRECTORY" && shasum -a 256 --check SHA256SUMS)
 ```
 
-The assembler verifies `SHA256SUMS` and `RELEASE-CANDIDATE.json`, then requires
+The first assembler invocation independently rebuilds the Console from the
+selected source and accepts the supplied bundle only when every byte matches;
+it then writes `CONSOLE-ARTIFACT.json`. The second invocation verifies that
+manifest together with `SHA256SUMS` and `RELEASE-CANDIDATE.json`, then requires
 the current source checkout to be clean and to match the candidate's commit,
 tree, and lockfile digest. It rejects a changed tarball, mismatched source,
 malformed manifest, symlinked Console asset, existing output path, or output

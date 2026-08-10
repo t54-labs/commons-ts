@@ -959,6 +959,18 @@ describe("self-hosting artifacts", () => {
     }
   });
 
+  it("documents the provenance-bound two-stage Console preparation", () => {
+    const guide = readFileSync(
+      resolve(repositoryRoot, "docs/deployment/self-hosting.md"),
+      "utf8",
+    );
+    const prepareConsole = guide.indexOf("--prepare-console");
+    const assembleContext = guide.indexOf('--console-dist "$CONSOLE_ARTIFACT_DIRECTORY"');
+    expect(prepareConsole).toBeGreaterThan(-1);
+    expect(assembleContext).toBeGreaterThan(prepareConsole);
+    expect(guide).not.toContain("--candidate-dir \"$RC_DIRECTORY\" \\\n  --console-dist apps/console/dist");
+  });
+
   it("proves restore with state written on both sides of the backup boundary", () => {
     const smoke = readFileSync(
       resolve(repositoryRoot, "deploy/self-hosting/smoke.sh"),
