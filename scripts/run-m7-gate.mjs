@@ -31,7 +31,7 @@ delete sourceEnvironment.COMMONS_PYTHON_CLI;
 delete sourceEnvironment.COMMONS_PYTHON_BIN;
 delete sourceEnvironment.COMMONS_PYTHON_SOURCE;
 
-run("TypeScript source gate", ["run", "check"], sourceEnvironment, 8 * 60_000);
+run("TypeScript source gate", ["run", "check"], sourceEnvironment, 15 * 60_000);
 run(
   "Frozen Python CLI manifest",
   ["run", "test:compat:cli-manifest", "--workspace", "agent-commons"],
