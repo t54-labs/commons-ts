@@ -93,6 +93,7 @@ services:
       COMMONS_HOME: /data
       COMMONS_RELAY_DB: /data/relay/relay.db
       COMMONS_BACKUP_MANIFEST: /data/backups/relay.db
+      COMMONS_MAINTENANCE_LOCK_TIMEOUT_MS: 5000
     volumes:
       - commons_data:/data
     tmpfs:
@@ -112,6 +113,7 @@ services:
       COMMONS_HOME: /data
       COMMONS_RELAY_DB: /data/relay/relay.db
       COMMONS_BACKUP_MANIFEST: /data/backups/relay.db
+      COMMONS_MAINTENANCE_LOCK_TIMEOUT_MS: 5000
     volumes:
       - commons_data:/data
     tmpfs:

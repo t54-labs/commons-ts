@@ -44,6 +44,7 @@ import {createMigrationStatementRunner} from "./migration-runner.js";
 import type {MigrationFaultInjector, MigrationStatementRunner} from "./migration-runner.js";
 import {replaceSqliteBackupAtomically} from "./sqlite-backup.js";
 import type {SqliteBackupFaultInjector, SqliteBackupResult} from "./sqlite-backup.js";
+import {openSqliteMaintenanceLock} from "./sqlite-maintenance-lock.js";
 import {
   RELAY_MIGRATION_MARKERS,
   RELAY_SCHEMA,
@@ -61,6 +62,7 @@ export interface OpenRelayStoreOptions {
   randomIndex?: (maximumExclusive: number) => number;
   requireUserPrefix?: boolean;
   backupMaxAgeSeconds?: number;
+  maintenanceLockTimeoutMilliseconds?: number;
   migrationFaultInjector?: MigrationFaultInjector;
   backupFaultInjector?: SqliteBackupFaultInjector;
 }
@@ -966,7 +968,18 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       code: "invalid_backup_policy",
     });
   }
-  const guarded = openPrivateSqliteDatabase(path, {timeout: 30_000}, "Commons Relay database");
+  const maintenanceLock = openSqliteMaintenanceLock(
+    path,
+    "shared",
+    options.maintenanceLockTimeoutMilliseconds,
+  );
+  let guarded: ReturnType<typeof openPrivateSqliteDatabase>;
+  try {
+    guarded = openPrivateSqliteDatabase(path, {timeout: 30_000}, "Commons Relay database");
+  } catch (error: unknown) {
+    maintenanceLock.close();
+    throw error;
+  }
   const database = guarded.database;
   let eventStreamId = "";
   try {
@@ -1007,11 +1020,19 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       30_000,
     );
   } catch (error: unknown) {
-    database.close();
+    try {
+      database.close();
+    } finally {
+      maintenanceLock.close();
+    }
     throw error;
   }
   if (!eventStreamId) {
-    database.close();
+    try {
+      database.close();
+    } finally {
+      maintenanceLock.close();
+    }
     throw new CommonsError("Relay event stream identity was not initialized", {
       code: "invalid_event_stream_identity",
     });
@@ -1628,7 +1649,11 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     close: () => {
       if (closed) return;
       closed = true;
-      database.close();
+      try {
+        database.close();
+      } finally {
+        maintenanceLock.close();
+      }
     },
   };
 }

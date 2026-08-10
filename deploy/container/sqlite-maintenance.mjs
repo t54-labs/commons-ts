@@ -34,6 +34,19 @@ function absolutePath(value, label) {
   return resolve(value);
 }
 
+function positiveIntegerEnvironment(name, fallback) {
+  const value = process.env[name];
+  if (value === undefined || value === "") return fallback;
+  if (!/^[1-9][0-9]*$/u.test(value)) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed > 300_000) {
+    throw new Error(`${name} must not exceed 300000`);
+  }
+  return parsed;
+}
+
 async function loadPackageApis() {
   const packageRoot = absolutePath(
     process.env.COMMONS_PACKAGE_ROOT ?? "/usr/local/lib/node_modules/agent-commons",
@@ -67,6 +80,10 @@ async function main() {
   );
   mkdirSync(dirname(database), {recursive: true, mode: 0o700});
   mkdirSync(dirname(manifest), {recursive: true, mode: 0o700});
+  const maintenanceLockTimeoutMilliseconds = positiveIntegerEnvironment(
+    "COMMONS_MAINTENANCE_LOCK_TIMEOUT_MS",
+    5_000,
+  );
 
   const {config, storage} = await loadPackageApis();
   let result;
@@ -75,7 +92,11 @@ async function main() {
       COMMONS_HOME: home,
       COMMONS_RELAY_DB: database,
     });
-    const relayStore = storage.openRelayStore({paths, databasePath: database});
+    const relayStore = storage.openRelayStore({
+      paths,
+      databasePath: database,
+      maintenanceLockTimeoutMilliseconds,
+    });
     try {
       const backup = await relayStore.backup(manifest);
       result = {
@@ -86,7 +107,9 @@ async function main() {
       relayStore.close();
     }
   } else {
-    result = await storage.restoreSqliteBackup(manifest, database);
+    result = await storage.restoreSqliteBackup(manifest, database, {
+      maintenanceLockTimeoutMilliseconds,
+    });
   }
   process.stdout.write(`${JSON.stringify({ok: true, operation: parsed.operation, ...result})}\n`);
 }

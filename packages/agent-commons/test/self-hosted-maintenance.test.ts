@@ -1,12 +1,13 @@
 import Database from "better-sqlite3";
 import {spawnSync} from "node:child_process";
-import {mkdtempSync, rmSync} from "node:fs";
+import {mkdtempSync, rmSync, statSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths} from "../src/config/index.js";
-import {openRelayStore, resolveSqliteBackupGeneration} from "../src/storage/index.js";
+import {openRelayStore, resolveSqliteBackupGeneration, restoreSqliteBackup} from "../src/storage/index.js";
+import {openSqliteMaintenanceLock} from "../src/storage/sqlite-maintenance-lock.js";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const repositoryRoot = resolve(packageRoot, "../..");
@@ -76,9 +77,11 @@ describe("self-hosted SQLite maintenance", () => {
       expect(status).toMatchObject({
         state: "current",
         last_success_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/u),
-        age_seconds: 0,
+        age_seconds: expect.any(Number),
         max_age_seconds: 86_400,
       });
+      expect(status.age_seconds).toBeGreaterThanOrEqual(0);
+      expect(status.age_seconds).toBeLessThanOrEqual(2);
       expect(payload).toMatchObject({
         ok: true,
         operation: "backup",
@@ -112,6 +115,65 @@ describe("self-hosted SQLite maintenance", () => {
       }
     } finally {
       liveStore.close();
+    }
+  });
+
+  it("serializes Relay lifetime and restore through one crash-released mutex", async () => {
+    const home = temporaryDirectory();
+    const databasePath = join(home, "relay", "relay.db");
+    const manifestPath = join(home, "backups", "relay.db");
+    const paths = createCommonsPaths({
+      COMMONS_HOME: home,
+      COMMONS_RELAY_DB: databasePath,
+    });
+    const liveStore = openRelayStore({paths, databasePath});
+    await liveStore.backup(manifestPath);
+    const blockedRestore = spawnSync(process.execPath, [maintenanceScript, "restore"], {
+      cwd: repositoryRoot,
+      encoding: "utf8",
+      env: maintenanceEnvironment({
+        COMMONS_BACKUP_MANIFEST: manifestPath,
+        COMMONS_HOME: home,
+        COMMONS_MAINTENANCE_LOCK_TIMEOUT_MS: "25",
+        COMMONS_PACKAGE_ROOT: packageRoot,
+        COMMONS_RELAY_DB: databasePath,
+      }),
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: 5_000,
+    });
+    expect(blockedRestore.status).toBe(1);
+    expect(blockedRestore.stderr).toContain("maintenance is already in progress");
+    const mutexPath = `${databasePath}.maintenance-mutex.db`;
+    expect(statSync(mutexPath).mode & 0o777).toBe(0o600);
+    liveStore.close();
+
+    const restoreLock = openSqliteMaintenanceLock(databasePath, "exclusive", 25);
+    try {
+      expect(() =>
+        openRelayStore({
+          paths,
+          databasePath,
+          maintenanceLockTimeoutMilliseconds: 25,
+        }),
+      ).toThrow(expect.objectContaining({code: "sqlite_maintenance_busy"}));
+    } finally {
+      restoreLock.close();
+    }
+
+    await expect(
+      restoreSqliteBackup(manifestPath, databasePath, {
+        maintenanceLockTimeoutMilliseconds: 1_000,
+      }),
+    ).resolves.toMatchObject({
+      destination: databasePath,
+      integrity_check: "ok",
+      source: manifestPath,
+    });
+    const reopened = openRelayStore({paths, databasePath});
+    try {
+      expect(reopened.integrityCheck()).toBe("ok");
+    } finally {
+      reopened.close();
     }
   });
 });

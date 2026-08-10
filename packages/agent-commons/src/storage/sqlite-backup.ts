@@ -25,6 +25,7 @@ import {CommonsError} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
 import type {PrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
+import {openSqliteMaintenanceLock} from "./sqlite-maintenance-lock.js";
 
 export interface SqliteBackupResult {
   source: string;
@@ -67,7 +68,9 @@ export interface SqliteBackupOptions {
   faultInjector?: SqliteBackupFaultInjector;
 }
 
-export interface SqliteRestoreOptions extends SqliteBackupOptions {}
+export interface SqliteRestoreOptions extends SqliteBackupOptions {
+  maintenanceLockTimeoutMilliseconds?: number;
+}
 
 export interface AtomicSqliteBackupOptions extends SqliteBackupOptions {
   source: string;
@@ -589,7 +592,7 @@ function quiesceRestoreDestination(
   return guarded;
 }
 
-export async function restoreSqliteBackup(
+async function restoreSqliteBackupUnlocked(
   sourceManifest: string,
   destination: string,
   options: SqliteRestoreOptions = {},
@@ -662,5 +665,22 @@ export async function restoreSqliteBackup(
   } finally {
     source.database.close();
     removeTemporaryDatabase(temporary, parentIdentity, temporaryGuard);
+  }
+}
+
+export async function restoreSqliteBackup(
+  sourceManifest: string,
+  destination: string,
+  options: SqliteRestoreOptions = {},
+): Promise<SqliteRestoreResult> {
+  const maintenanceLock = openSqliteMaintenanceLock(
+    destination,
+    "exclusive",
+    options.maintenanceLockTimeoutMilliseconds,
+  );
+  try {
+    return await restoreSqliteBackupUnlocked(sourceManifest, destination, options);
+  } finally {
+    maintenanceLock.close();
   }
 }
