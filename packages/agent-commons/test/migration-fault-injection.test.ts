@@ -1,16 +1,13 @@
 import Database from "better-sqlite3";
 import {
-  chmodSync,
-  copyFileSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname, join} from "node:path";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
 import type {CommonsPaths} from "../src/config/index.js";
@@ -22,6 +19,8 @@ import {
   openRelayStore,
   openRemoteSubscriptionStore,
   openRuntimeWakeStore,
+  resolveSqliteBackupGeneration,
+  restoreSqliteBackup,
 } from "../src/storage/index.js";
 import type {
   MigrationFaultInjector,
@@ -122,13 +121,8 @@ function expectPrivateDatabaseFiles(path: string): void {
   }
 }
 
-function restoreBackup(backup: string, destination: string): void {
-  for (const candidate of [destination, `${destination}-wal`, `${destination}-shm`]) {
-    rmSync(candidate, {force: true});
-  }
-  mkdirSync(dirname(destination), {recursive: true});
-  copyFileSync(backup, destination);
-  chmodSync(destination, 0o600);
+async function restoreBackup(backup: string, destination: string): Promise<void> {
+  await restoreSqliteBackup(backup, destination);
 }
 
 function expectLocalAuditIntegrity(path: string, expectedCount: number): void {
@@ -171,13 +165,14 @@ async function exerciseFaultMatrix(scenario: MigrationScenario): Promise<Migrati
   const backupPath = join(root, "backups", `${scenario.name}.sqlite3`);
   const before = databaseSnapshot(databasePath);
   await backupSqliteDatabase(databasePath, backupPath);
-  const backup = databaseSnapshot(backupPath);
+  const generationPath = resolveSqliteBackupGeneration(backupPath).generation_path;
+  const backup = databaseSnapshot(generationPath);
   expect(backup).toEqual(before);
-  expect(databaseIntegrity(backupPath)).toBe("ok");
-  expect(statSync(backupPath).mode & 0o777).toBe(0o600);
+  expect(databaseIntegrity(generationPath)).toBe("ok");
+  expect(statSync(generationPath).mode & 0o777).toBe(0o600);
 
   const boundaries: MigrationStatementBoundary[] = [];
-  restoreBackup(backupPath, databasePath);
+  await restoreBackup(backupPath, databasePath);
   scenario.open(paths, (boundary) => boundaries.push({...boundary})).close();
   expect(boundaries.length).toBeGreaterThan(0);
   expect(boundaries.map((boundary) => boundary.ordinal)).toEqual(
@@ -187,7 +182,7 @@ async function exerciseFaultMatrix(scenario: MigrationScenario): Promise<Migrati
   scenario.verify(paths);
 
   for (const expectedBoundary of boundaries) {
-    restoreBackup(backupPath, databasePath);
+    await restoreBackup(backupPath, databasePath);
     expect(() =>
       scenario.open(paths, (boundary) => {
         if (boundary.ordinal === expectedBoundary.ordinal) {
@@ -205,7 +200,7 @@ async function exerciseFaultMatrix(scenario: MigrationScenario): Promise<Migrati
     scenario.verify(paths);
     expect(databaseIntegrity(databasePath)).toBe("ok");
     expectPrivateDatabaseFiles(databasePath);
-    expect(databaseSnapshot(backupPath)).toEqual(backup);
+    expect(databaseSnapshot(generationPath)).toEqual(backup);
   }
   return boundaries;
 }

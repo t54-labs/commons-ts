@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import {copyFileSync, mkdtempSync, renameSync, rmSync, writeFileSync} from "node:fs";
+import {mkdtempSync, renameSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
@@ -22,6 +22,7 @@ import {createRelayServer, type RelayServer} from "../src/relay/index.js";
 import {
   openRelayStore,
   openRemoteSubscriptionStore,
+  restoreSqliteBackup,
   type RelayStore,
 } from "../src/storage/index.js";
 
@@ -472,14 +473,7 @@ describe("inbox and stream durability", () => {
       await fixture.client.close();
       await fixture.server.close();
       fixture.store.close();
-      for (const candidate of [
-        fixture.relayPaths.relayDatabase,
-        `${fixture.relayPaths.relayDatabase}-wal`,
-        `${fixture.relayPaths.relayDatabase}-shm`,
-      ]) {
-        rmSync(candidate, {force: true});
-      }
-      copyFileSync(backupPath, fixture.relayPaths.relayDatabase);
+      await restoreSqliteBackup(backupPath, fixture.relayPaths.relayDatabase);
       replacementStore = openRelayStore({
         paths: fixture.relayPaths,
         now: () => new Date("2026-08-09T05:10:00Z"),

@@ -44,9 +44,10 @@ receipt marker, Agent attribution columns, and Project backfill.
 
 ## Assertions at every boundary
 
-Each scenario first creates a private online SQLite backup and verifies its
-integrity. For every discovered boundary, the gate restores that same backup,
-injects one failure, and requires:
+Each scenario first creates a private online SQLite backup generation and
+verifies its manifest, digest, size, and integrity. For every discovered
+boundary, the gate uses the production restore API to stage and atomically
+publish that same generation, injects one failure, and requires:
 
 1. the complete schema and every durable row to equal the pre-migration
    snapshot;
@@ -57,7 +58,8 @@ injects one failure, and requires:
    level;
 5. an immediate no-fault reopen to finish the migration and preserve all
    fixture data;
-6. the verified backup to remain unchanged and independently reopenable.
+6. the verified manifest and immutable generation to remain unchanged and
+   independently resolvable.
 
 This is stronger than checking only the final migration marker. It detects
 partial DDL, partial backfills, an advanced schema version with missing state,
@@ -83,6 +85,9 @@ touch the T54 production Relay, or authorize an external deployment.
 
 Backup publication has a separate failure boundary from migration rollback.
 ADR 0035 requires both stores to create a private same-directory temporary
-database, verify and flush it, and only then atomically replace the selected
-backup path. Focused fault tests prove that an interrupted publication keeps a
-previously valid backup available and does not advance Relay backup freshness.
+database, verify and flush it, publish a new immutable generation, and only
+then atomically advance a digest-bound manifest. Focused fault tests prove that
+an interrupted publication keeps the previous manifest available, that stale
+sidecars from an old generation cannot affect the current one, that restore
+refuses a live destination, and that failed publication does not advance Relay
+backup freshness.

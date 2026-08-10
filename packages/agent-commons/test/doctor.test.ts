@@ -18,7 +18,10 @@ import {runCli, type CliIo} from "../src/cli/index.js";
 import {createCommonsPaths} from "../src/config/index.js";
 import {renderDoctorReport, type DoctorReport} from "../src/diagnostics/index.js";
 import {createRelayServer, type RelayServer} from "../src/relay/index.js";
-import {openRemoteSubscriptionStore} from "../src/storage/index.js";
+import {
+  openRemoteSubscriptionStore,
+  resolveSqliteBackupGeneration,
+} from "../src/storage/index.js";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
@@ -517,7 +520,10 @@ describe("Commons doctor", () => {
     expect(repairedReport.repaired).toEqual(
       expect.arrayContaining([expect.stringContaining("backed up local database to")]),
     );
-    const backup = new Database(String(backupPath), {readonly: true});
+    const backup = new Database(
+      resolveSqliteBackupGeneration(String(backupPath)).generation_path,
+      {readonly: true},
+    );
     expect(
       backup
         .prepare("SELECT value FROM schema_meta WHERE key = 'typescript_schema_version'")

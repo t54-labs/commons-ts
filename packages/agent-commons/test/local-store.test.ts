@@ -5,7 +5,11 @@ import {join} from "node:path";
 import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
-import {openLocalStore} from "../src/storage/index.js";
+import {
+  backupSqliteDatabase,
+  openLocalStore,
+  resolveSqliteBackupGeneration,
+} from "../src/storage/index.js";
 
 const fixturePath = new URL("../../../compatibility/fixtures/sqlite/current-local.sql", import.meta.url);
 const localMessageSeedPath = new URL(
@@ -404,7 +408,10 @@ describe("local SQLite store", () => {
     await store.backup(backupPath);
     store.close();
 
-    const backup = new Database(backupPath, {readonly: true});
+    const backup = new Database(
+      resolveSqliteBackupGeneration(backupPath).generation_path,
+      {readonly: true},
+    );
     expect(backup.pragma("integrity_check", {simple: true})).toBe("ok");
     expect(backup.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").pluck().get()).toBe(
       "1",
@@ -430,10 +437,12 @@ describe("local SQLite store", () => {
     const home = makeTemporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});
     const backupPath = join(home, "existing-backup.db");
-    const previous = new Database(backupPath);
+    const previousPath = join(home, "previous.db");
+    const previous = new Database(previousPath);
     previous.exec("CREATE TABLE marker(value TEXT NOT NULL)");
     previous.prepare("INSERT INTO marker(value) VALUES('previous')").run();
     previous.close();
+    await backupSqliteDatabase(previousPath, backupPath);
     const store = openLocalStore({
       paths,
       backupFaultInjector: (boundary) => {
@@ -443,7 +452,10 @@ describe("local SQLite store", () => {
 
     await expect(store.backup(backupPath)).rejects.toThrow("injected-before-publish");
 
-    const verification = new Database(backupPath, {readonly: true});
+    const verification = new Database(
+      resolveSqliteBackupGeneration(backupPath).generation_path,
+      {readonly: true},
+    );
     expect(verification.prepare("SELECT value FROM marker").pluck().get()).toBe("previous");
     verification.close();
     store.close();

@@ -1369,11 +1369,14 @@ dependency is the frozen external oracle used by compatibility CI.
   remote-subscription, runtime-hook, and runtime-wake startup paths place every
   DDL, backfill, canonical-resource rewrite, marker, and schema-version write
   inside an immediate transaction. A 100-boundary matrix restores the same
-  verified private backup before each injected failure, proves exact schema and
-  row rollback, validates the local audit hash chain and Relay audit rows,
-  requires SQLite integrity and private WAL/SHM permissions, retries the
-  migration successfully, and confirms the backup remains independently
-  reopenable.
+  digest-bound immutable backup generation through the formal atomic restore
+  API before each injected failure, proves exact schema and row rollback,
+  validates the local audit hash chain and Relay audit rows, requires SQLite
+  integrity and private WAL/SHM permissions, retries the migration
+  successfully, and confirms the backup manifest and generation remain
+  independently verifiable. Backup publication never replaces a live SQLite
+  pathname: it atomically advances a manifest across immutable generations, so
+  stale WAL/SHM state cannot cross a backup generation boundary.
 - **M10.6:** Test malicious messages/artifacts, terminal escapes, Markdown/HTML,
   command injection, path traversal, symlinks, SQL injection, cookie attacks,
   proxy headers, and log redaction. Fault-inject every runtime installer across
@@ -1431,12 +1434,15 @@ dependency is the frozen external oracle used by compatibility CI.
   Board reconciliation, and runtime-inspection read; elapsed ownership is
   materialized once with durable audit/outbox evidence instead of remaining
   visibly active as it did in Python 0.4 local mode. ADR 0035 makes local and
-  Relay backup publication failure-atomic: a private same-directory temporary
-  database is verified and flushed before atomic replacement, the destination
-  parent is normalized private and identity-bound, source aliases and linked
-  destinations are rejected, and failed publication cannot remove the previous
-  good backup or advance Relay backup freshness. Parent replacement immediately
-  before rename now fails closed while preserving both observed directories.
+  Relay backup publication generation-atomic: a private same-directory
+  temporary database is verified and flushed into a new immutable generation,
+  then a size- and SHA-256-bound manifest advances atomically. Old connections
+  and sidecars stay confined to old generation paths. Source aliases, linked
+  destinations, mutated generations, and replaced parents fail closed; failed
+  publication cannot remove the previous manifest or advance Relay backup
+  freshness. The formal restore API verifies the same generation, asks SQLite
+  to checkpoint the stopped destination, refuses remaining live sidecars, and
+  atomically publishes a standalone restored database.
   ADR 0036 moves all mutable non-database configuration to private,
   flushed, UUID-temporary atomic publication; it additionally serializes the
   complete global scope-rule and Relay-definition read-modify-write sequences

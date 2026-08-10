@@ -13,7 +13,11 @@ import {join} from "node:path";
 import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
-import {openRelayStore} from "../src/storage/index.js";
+import {
+  backupSqliteDatabase,
+  openRelayStore,
+  resolveSqliteBackupGeneration,
+} from "../src/storage/index.js";
 
 const fixtureRoot = new URL("../../../compatibility/fixtures/sqlite/", import.meta.url);
 const temporaryDirectories: string[] = [];
@@ -427,13 +431,18 @@ describe("Relay SQLite store migrations", () => {
 
     const backupPath = join(root, "backups", "relay.db");
     mkdirSync(join(root, "backups"));
-    const previous = new Database(backupPath);
+    const previousPath = join(root, "previous.db");
+    const previous = new Database(previousPath);
     previous.exec("CREATE TABLE marker(value TEXT NOT NULL)");
     previous.prepare("INSERT INTO marker(value) VALUES('previous')").run();
     previous.close();
+    await backupSqliteDatabase(previousPath, backupPath);
     await expect(store.backup(backupPath)).rejects.toThrow("injected-before-publish");
     expect(store.operationalStatus().backup.state).toBe("missing");
-    const preserved = new Database(backupPath, {readonly: true});
+    const preserved = new Database(
+      resolveSqliteBackupGeneration(backupPath).generation_path,
+      {readonly: true},
+    );
     expect(preserved.prepare("SELECT value FROM marker").pluck().get()).toBe("previous");
     preserved.close();
 
@@ -457,7 +466,10 @@ describe("Relay SQLite store migrations", () => {
       age_seconds: 86_401,
       max_age_seconds: 86_400,
     });
-    const backup = new Database(backupPath, {readonly: true});
+    const backup = new Database(
+      resolveSqliteBackupGeneration(backupPath).generation_path,
+      {readonly: true},
+    );
     expect(backup.pragma("integrity_check", {simple: true})).toBe("ok");
     expect(
       backup
