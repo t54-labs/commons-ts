@@ -28,7 +28,7 @@ local mode.
 Prerequisites are Node.js 24 and npm 11. The release owner should provide these
 three files from one retained candidate directory:
 
-- `agent-commons-0.5.0-alpha.0.tgz`
+- `agent-commons-0.5.0-alpha.1.tgz`
 - `SHA256SUMS`
 - `RELEASE-CANDIDATE.json`
 
@@ -39,7 +39,7 @@ install the exact tarball:
 mkdir -p /tmp/commons-adopter
 cd /tmp/commons-adopter
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.0.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.1.tgz"
 command -v commons
 commons version --json
 ```

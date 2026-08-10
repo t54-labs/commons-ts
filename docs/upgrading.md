@@ -25,7 +25,7 @@ package.
 ```bash
 cd /tmp/commons-upgrade
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.0.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.1.tgz"
 commons install-skill --target all --scope user --json
 commons runtime install --target codex --scope user --json
 commons runtime install --target claude-code --scope user --json

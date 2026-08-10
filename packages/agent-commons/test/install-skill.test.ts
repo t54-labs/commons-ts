@@ -259,7 +259,7 @@ describe("commons install-skill", () => {
     const installed = JSON.parse(result.stdout) as SkillInstallResult;
     expect(installed).toMatchObject({
       ok: true,
-      version: "0.5.0-alpha.0",
+      version: "0.5.0-alpha.1",
       cli: {shim_path: join(home, "bin", "commons"), shim_exists: false},
     });
     expect(installed.skill_sha256).toMatch(/^[0-9a-f]{64}$/u);

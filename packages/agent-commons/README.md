@@ -17,7 +17,7 @@ RC_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-rc.XXXXXX")"
 npm run check:release:candidate \
   --workspace @agent-commons/repository-tools -- \
   --output-dir "$RC_DIRECTORY" --json
-npm install --global "$RC_DIRECTORY/agent-commons-0.5.0-alpha.0.tgz"
+npm install --global "$RC_DIRECTORY/agent-commons-0.5.0-alpha.1.tgz"
 commons install-skill --target all --scope user
 commons doctor --json
 ```

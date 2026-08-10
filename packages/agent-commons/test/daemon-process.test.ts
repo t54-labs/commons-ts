@@ -226,7 +226,7 @@ describe("commonsd real process lifecycle", () => {
       },
     });
     expect((await (await fetch(`${url}/status`)).json()) as Record<string, unknown>).toMatchObject({
-      version: "0.5.0-alpha.0",
+      version: "0.5.0-alpha.1",
       agents: [],
     });
     expect((await (await fetch(`${url}/events`)).json()) as Record<string, unknown>).toEqual({
@@ -376,7 +376,7 @@ describe("commonsd real process lifecycle", () => {
     expect(reused).toMatchObject({
       ok: true,
       daemon: {already_running: true, pid: started["pid"], http_healthy: true},
-      status: {version: "0.5.0-alpha.0"},
+      status: {version: "0.5.0-alpha.1"},
     });
     const logs = invokeJson<{ok: boolean; path: string; lines: string[]}>(
       home,
@@ -811,7 +811,7 @@ describe("commonsd real process lifecycle", () => {
     );
     expect(exit).toEqual({code: 0, signal: null});
     expect(stderr.join("")).toBe("");
-    expect(stdout.join("")).toContain('"version": "0.5.0-alpha.0"');
+    expect(stdout.join("")).toContain('"version": "0.5.0-alpha.1"');
     expect(stdout.join("")).toContain('"ok": true');
   });
 });

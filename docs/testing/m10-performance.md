@@ -19,7 +19,7 @@ npm run check:release:candidate \
   --workspace @agent-commons/repository-tools -- \
   --output-dir "$RC_DIRECTORY" --json
 COMMONS_PYTHON_CLI=/path/to/frozen/oracle/bin/commons \
-COMMONS_RELEASE_CANDIDATE_TARBALL="$RC_DIRECTORY/agent-commons-0.5.0-alpha.0.tgz" \
+COMMONS_RELEASE_CANDIDATE_TARBALL="$RC_DIRECTORY/agent-commons-0.5.0-alpha.1.tgz" \
   npm run test:gate:m10:performance
 ```
 

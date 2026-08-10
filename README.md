@@ -15,7 +15,7 @@ line.
 
 ## Status
 
-Commons TypeScript is in prerelease at `0.5.0-alpha.0`. The core implementation
+Commons TypeScript is in prerelease at `0.5.0-alpha.1`. The core implementation
 and M10 hardening gates are complete. M11 distribution and self-hosting
 finalization plus M12 independent clean-room adopter acceptance remain in
 progress. Do not treat the package as a general-availability release yet.
@@ -84,7 +84,7 @@ sleeps, a daemon restarts, or a connection disappears.
 
 A release owner supplies one retained candidate directory containing at least:
 
-- `agent-commons-0.5.0-alpha.0.tgz`
+- `agent-commons-0.5.0-alpha.1.tgz`
 - `SHA256SUMS`
 - `RELEASE-CANDIDATE.json`
 
@@ -92,7 +92,7 @@ From a neutral directory outside a source checkout:
 
 ```bash
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.0.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.1.tgz"
 command -v commons
 commons version --json
 commons doctor --json
