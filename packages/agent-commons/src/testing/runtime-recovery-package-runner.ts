@@ -21,10 +21,16 @@ import {
   drainProcessGroup,
   validatePrivateCredential,
 } from "./authenticated-host-support.js";
+import {
+  assertReleaseCandidateMatchesRepository,
+  captureRepositoryEvidence,
+  verifyReleaseCandidate,
+} from "./evidence-identity.js";
 
 type JsonObject = Record<string, unknown>;
 
 const packageRoot = realpathSync(resolve(fileURLToPath(new URL("../..", import.meta.url))));
+const repositoryRoot = realpathSync(resolve(packageRoot, "../.."));
 const canonicalTemporaryDirectory = realpathSync(tmpdir());
 const temporaryRoot = mkdtempSync(join(tmpdir(), "commons-runtime-recovery-package-"));
 const packDirectory = join(temporaryRoot, "pack");
@@ -37,6 +43,7 @@ const npmGlobalConfig = join(temporaryRoot, "empty-global-npmrc");
 const recoveryReadyFile = join(temporaryRoot, "recovery-ready.json");
 const authenticatedHostReadyFile = join(temporaryRoot, "authenticated-host-ready.json");
 const npmEntrypoint = process.env["npm_execpath"];
+const retainedReleaseCandidate = process.env["COMMONS_RELEASE_CANDIDATE_TARBALL"];
 const recoveryTimeout = Number(process.env["COMMONS_TEST_RECOVERY_TIMEOUT_MS"] ?? "180000");
 const authenticatedCodexTimeout = Number(process.env["COMMONS_TEST_CODEX_TIMEOUT_MS"] ?? "300000");
 const requestedModes = process.argv.slice(2);
@@ -438,18 +445,36 @@ try {
   writeFileSync(npmUserConfig, "", {mode: 0o600});
   writeFileSync(npmGlobalConfig, "", {mode: 0o600});
   assert.equal(runNpm(["--version"]).trim(), "11.19.0");
-  const packed = JSON.parse(runNpm([
-    "pack",
-    "--json",
-    "--ignore-scripts",
-    "--pack-destination",
-    packDirectory,
-  ])) as JsonObject[];
-  assert.equal(packed.length, 1);
-  const manifest = packed[0];
-  assert.ok(manifest);
-  const filename = String(manifest["filename"]);
-  const tarball = join(packDirectory, filename);
+  let manifest: JsonObject;
+  let tarball: string;
+  if (retainedReleaseCandidate) {
+    const verified = verifyReleaseCandidate(resolve(retainedReleaseCandidate));
+    assertReleaseCandidateMatchesRepository(
+      verified.evidence,
+      captureRepositoryEvidence(repositoryRoot),
+    );
+    const match = /^agent-commons@(.+)$/u.exec(verified.evidence.package);
+    assert.ok(match, "retained release candidate package identity is invalid");
+    tarball = verified.path;
+    manifest = {
+      filename: verified.evidence.name,
+      name: "agent-commons",
+      version: match[1],
+    };
+  } else {
+    const packed = JSON.parse(runNpm([
+      "pack",
+      "--json",
+      "--ignore-scripts",
+      "--pack-destination",
+      packDirectory,
+    ])) as JsonObject[];
+    assert.equal(packed.length, 1);
+    const packedManifest = packed[0];
+    assert.ok(packedManifest);
+    manifest = packedManifest;
+    tarball = join(packDirectory, String(manifest["filename"]));
+  }
   if (runAuthenticatedCodex) {
     const selectedCredential = process.env["COMMONS_TEST_CODEX_AUTH_FILE"];
     assert.ok(selectedCredential);
@@ -568,6 +593,7 @@ try {
   process.stdout.write(`${JSON.stringify({
     ok: true,
     exact_tarball: true,
+    retained_release_candidate: retainedReleaseCandidate !== undefined,
     package: `${String(manifest["name"])}@${String(manifest["version"])}`,
     tarball_sha256: sha256,
     npm: "11.19.0",

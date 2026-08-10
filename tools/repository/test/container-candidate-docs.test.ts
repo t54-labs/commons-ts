@@ -6,6 +6,21 @@ import {describe, expect, it} from "vitest";
 const repositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 
 describe("self-hosting documentation", () => {
+  it("binds exact-package recovery to a retained release candidate when supplied", () => {
+    const runner = readFileSync(
+      resolve(
+        repositoryRoot,
+        "packages/agent-commons/src/testing/runtime-recovery-package-runner.ts",
+      ),
+      "utf8",
+    );
+
+    expect(runner).toContain('process.env["COMMONS_RELEASE_CANDIDATE_TARBALL"]');
+    expect(runner).toContain("verifyReleaseCandidate(resolve(retainedReleaseCandidate))");
+    expect(runner).toContain("assertReleaseCandidateMatchesRepository(");
+    expect(runner).toContain("retained_release_candidate: retainedReleaseCandidate !== undefined");
+  });
+
   it("uses the retained candidate and prepared Console bytes", () => {
     const documentation = readFileSync(
       resolve(repositoryRoot, "docs/deployment/self-hosting.md"),
