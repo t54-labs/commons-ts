@@ -83,10 +83,10 @@ The completed vertical slices currently include:
   hook events and fencing state, and removes its credential copy and all
   temporary state. It is excluded from ordinary CI and does not claim native
   hook trust; and
-- a production Console migrated to the TypeScript Relay, deterministic Phaser
-  village asset and geometry pipelines, a pinned Remotion product film, and a
-  recording-safe six-Agent demo whose deploy, database, and branch handoff
-  stories pass against both real TypeScript and frozen Python Relays.
+- a production-grade Console backed by the TypeScript Relay, deterministic
+  Phaser village asset and geometry pipelines, a pinned Remotion product film,
+  and a recording-safe six-Agent demo whose deploy, database, and branch
+  handoff stories pass against both real TypeScript and frozen Python Relays.
 - TypeScript publication gates that parse CommonMark and embedded HTML,
   compare the current tree and live remote-complete Git history for private
   material, and build and inspect a byte-reproducible exact npm tarball with

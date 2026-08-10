@@ -95,6 +95,15 @@ externally reachable Relay remain separately approved release actions. The T54
 Python production service, its PyPI release line, and its operating data are
 outside this repository's rollout plan.
 
+### 2.4 Terminology boundary
+
+In this Roadmap, **implementation replacement** means reimplementing behavior
+inside `commons-ts`, and **schema migration** means upgrading state owned by a
+team that chose the TypeScript product. **Compatible-state import** means an
+optional adopter-controlled copy of supported Commons state into that team's
+own TypeScript deployment. None of these terms means migrating T54 production,
+cutting over `commons.t54.ai`, or deprecating the Python/PyPI product line.
+
 ## 3. Requirements
 
 Every requirement is release-blocking unless marked `SHOULD`.
@@ -270,8 +279,9 @@ Every requirement is release-blocking unless marked `SHOULD`.
 
 ## 4. Current Python inventory and target ownership
 
-This inventory is a required migration checklist. A file can be removed from
-the source only after its behavior is owned and tested in the target module.
+This inventory is a required behavior-coverage checklist. A Python source
+surface is considered reimplemented only after its observable behavior is
+owned and tested in the target TypeScript module.
 
 | Current Python surface | Responsibility | Planned TypeScript owner |
 | --- | --- | --- |
@@ -1520,7 +1530,8 @@ for controlled adoption.
   backup commands.
 - **M11.5:** Rewrite README, quick start, architecture, protocol, CLI, Skill,
   local mode, self-hosted Relay, Console, runtime, security, privacy,
-  troubleshooting, migration, rollback, and operations documentation.
+  troubleshooting, optional compatible-state import, rollback, and operations
+  documentation.
 - **M11.6:** Add `CONTRIBUTING`, development setup, module ownership, test
   guide, ADR process, code of conduct, security policy, support policy,
   governance, and release process.
@@ -1606,7 +1617,7 @@ M0 baseline
 
 Some work can proceed in parallel after interfaces stabilize:
 
-- Console migration can begin after the protocol contract and testkit exist.
+- Console integration can begin after the protocol contract and testkit exist.
 - Asset tooling can proceed independently after golden inputs are captured.
 - Runtime adapter spikes can begin after the CLI hook protocol is defined, but
   real-time claims wait for the durable subscriber.
