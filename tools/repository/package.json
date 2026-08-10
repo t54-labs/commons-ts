@@ -13,6 +13,7 @@
     "check:release:candidate": "node --experimental-strip-types src/check-release-candidate.ts",
     "create:release:sbom": "node --experimental-strip-types src/create-release-sbom.ts",
     "install:python-oracle": "node --experimental-strip-types src/install-python-oracle.ts",
+    "test:m12:linux": "node --experimental-strip-types src/run-linux-clean-room.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify:npm-provenance": "node --experimental-strip-types src/verify-npm-provenance.ts"
