@@ -1,21 +1,24 @@
 import Database from "better-sqlite3";
 import {randomUUID} from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   fsyncSync,
-  mkdirSync,
+  lstatSync,
   openSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
+  type Stats,
 } from "node:fs";
 import {basename, dirname, join, resolve} from "node:path";
-import {isPermissionError} from "../config/filesystem.js";
+import {ensurePrivateDirectory} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
+import type {PrivateSqliteDatabase} from "../process/private-sqlite.js";
+import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 
 export interface SqliteBackupResult {
   source: string;
@@ -47,22 +50,95 @@ function nodeErrorCode(error: unknown): string | null {
     : null;
 }
 
-function setPrivateFileMode(path: string): void {
+function sameIdentity(left: Stats, right: Stats): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function currentUserOwns(entry: Stats): boolean {
+  return typeof process.getuid !== "function" || entry.uid === process.getuid();
+}
+
+function privateMode(entry: Stats): boolean {
+  return typeof process.getuid !== "function" || (entry.mode & 0o077) === 0;
+}
+
+function unsafeBackupPath(path: string, reason: string): never {
+  throw new CommonsError(`unsafe SQLite backup path: ${path} (${reason})`, {
+    code: "unsafe_backup_destination",
+    details: {path, reason},
+    remediation: "Use a private current-user-owned directory and a regular single-link file.",
+  });
+}
+
+function privateDestinationParent(path: string): Stats {
   try {
-    chmodSync(path, 0o600);
+    ensurePrivateDirectory(path);
   } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
+    throw new CommonsError(`unsafe SQLite backup path: ${path} (parent is unsafe)`, {
+      code: "unsafe_backup_destination",
+      details: {path, reason: "parent is unsafe"},
+      remediation: "Use a private current-user-owned directory for SQLite backups.",
+      cause: error,
+    });
+  }
+  const metadata = lstatSync(path);
+  if (
+    metadata.isSymbolicLink()
+    || !metadata.isDirectory()
+    || !currentUserOwns(metadata)
+    || !privateMode(metadata)
+  ) {
+    return unsafeBackupPath(path, "parent is not a private owned directory");
+  }
+  return metadata;
+}
+
+function verifyParent(path: string, expected: Stats): void {
+  let metadata: Stats;
+  try {
+    metadata = lstatSync(path);
+  } catch {
+    return unsafeBackupPath(path, "parent disappeared during backup publication");
+  }
+  if (
+    metadata.isSymbolicLink()
+    || !metadata.isDirectory()
+    || !sameIdentity(metadata, expected)
+    || !currentUserOwns(metadata)
+    || !privateMode(metadata)
+  ) {
+    return unsafeBackupPath(path, "parent was replaced during backup publication");
   }
 }
 
-function ensureDestinationDirectory(path: string): void {
-  const created = mkdirSync(path, {mode: 0o700, recursive: true});
-  if (created === undefined) return;
+function verifyExistingDestination(
+  path: string,
+  parent: Stats,
+): PrivateSqliteDatabase | null {
+  verifyParent(dirname(path), parent);
+  let metadata: Stats;
   try {
-    chmodSync(path, 0o700);
+    metadata = lstatSync(path);
   } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
+    if (nodeErrorCode(error) === "ENOENT") return null;
+    return unsafeBackupPath(path, "destination cannot be inspected");
   }
+  if (
+    metadata.isSymbolicLink()
+    || !metadata.isFile()
+    || metadata.nlink !== 1
+    || !currentUserOwns(metadata)
+  ) {
+    return unsafeBackupPath(path, "destination is not a private owned single-link file");
+  }
+  const guarded = openPrivateSqliteDatabase(
+    path,
+    {readonly: true, fileMustExist: true},
+    "SQLite backup destination database",
+  );
+  guarded.database.close();
+  guarded.verify();
+  return guarded;
 }
 
 function sameFile(left: string, right: string): boolean {
@@ -78,19 +154,25 @@ function sameFile(left: string, right: string): boolean {
   }
 }
 
-function syncFile(path: string): void {
+function syncFile(path: string, guard: PrivateSqliteDatabase): void {
+  guard.verify();
   const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     fsyncSync(descriptor);
   } finally {
     closeSync(descriptor);
   }
+  guard.verify();
 }
 
-function syncDirectory(path: string): void {
+function syncDirectory(path: string, expected: Stats): void {
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(path, constants.O_RDONLY);
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const opened = fstatSync(descriptor);
+    if (!opened.isDirectory() || !sameIdentity(opened, expected)) {
+      return unsafeBackupPath(path, "parent changed before directory synchronization");
+    }
     fsyncSync(descriptor);
   } catch (error: unknown) {
     if (!["EACCES", "EINVAL", "ENOTSUP", "EPERM"].includes(nodeErrorCode(error) ?? "")) {
@@ -101,7 +183,30 @@ function syncDirectory(path: string): void {
   }
 }
 
-function removeTemporaryDatabase(path: string): void {
+function removeTemporaryDatabase(
+  path: string,
+  parent: Stats | null,
+  guard: PrivateSqliteDatabase | null,
+): void {
+  if (parent === null) return;
+  try {
+    verifyParent(dirname(path), parent);
+    if (guard) {
+      guard.verify();
+    } else if (existsSync(path)) {
+      const metadata = lstatSync(path);
+      if (
+        metadata.isSymbolicLink()
+        || !metadata.isFile()
+        || metadata.nlink !== 1
+        || !currentUserOwns(metadata)
+      ) {
+        return;
+      }
+    }
+  } catch {
+    return;
+  }
   for (const candidate of [path, `${path}-wal`, `${path}-shm`]) {
     rmSync(candidate, {force: true});
   }
@@ -126,18 +231,23 @@ export async function replaceSqliteBackupAtomically(
     });
   }
   const parent = dirname(options.destination);
-  ensureDestinationDirectory(parent);
+  const parentIdentity = privateDestinationParent(parent);
+  verifyExistingDestination(options.destination, parentIdentity);
   const temporary = join(
     parent,
     `.${basename(options.destination)}.${String(process.pid)}.${randomUUID()}.tmp`,
   );
+  let temporaryGuard: PrivateSqliteDatabase | null = null;
   try {
     await options.copyTo(temporary);
-    setPrivateFileMode(temporary);
-    options.faultInjector?.("after-copy");
-
-    const backup = new Database(temporary, {fileMustExist: true});
+    temporaryGuard = openPrivateSqliteDatabase(
+      temporary,
+      {fileMustExist: true},
+      "SQLite backup temporary database",
+    );
+    const backup = temporaryGuard.database;
     try {
+      options.faultInjector?.("after-copy");
       verifyIntegrity(backup);
       options.prepare?.(backup);
       if (options.prepare) backup.pragma("wal_checkpoint(TRUNCATE)");
@@ -147,24 +257,34 @@ export async function replaceSqliteBackupAtomically(
     }
     options.faultInjector?.("after-prepare");
 
-    const verification = new Database(temporary, {readonly: true, fileMustExist: true});
+    temporaryGuard.verify();
+    const verification = openPrivateSqliteDatabase(
+      temporary,
+      {readonly: true, fileMustExist: true},
+      "SQLite backup verification database",
+    );
     try {
-      verifyIntegrity(verification);
+      verifyIntegrity(verification.database);
     } finally {
-      verification.close();
+      verification.database.close();
     }
-    setPrivateFileMode(temporary);
-    syncFile(temporary);
+    temporaryGuard.verify();
+    syncFile(temporary, temporaryGuard);
     options.faultInjector?.("before-publish");
+    verifyParent(parent, parentIdentity);
+    temporaryGuard.verify();
+    const destinationGuard = verifyExistingDestination(options.destination, parentIdentity);
+    destinationGuard?.verify();
     renameSync(temporary, options.destination);
-    syncDirectory(parent);
+    temporaryGuard.verify(options.destination);
+    syncDirectory(parent, parentIdentity);
     return {
       source: options.source,
       destination: options.destination,
       integrity_check: "ok",
     };
   } finally {
-    removeTemporaryDatabase(temporary);
+    removeTemporaryDatabase(temporary, parentIdentity, temporaryGuard);
   }
 }
 
@@ -173,8 +293,20 @@ export async function backupSqliteDatabase(
   destination: string,
   options: SqliteBackupOptions = {},
 ): Promise<SqliteBackupResult> {
-  const database = new Database(source, {readonly: true, fileMustExist: true, timeout: 5_000});
+  if (sameFile(source, destination)) {
+    throw new CommonsError("SQLite backup destination must differ from its source", {
+      code: "backup_destination_conflict",
+      details: {source, destination},
+    });
+  }
+  const sourceGuard = openPrivateSqliteDatabase(
+    source,
+    {readonly: true, fileMustExist: true, timeout: 5_000},
+    "SQLite backup source database",
+  );
+  const database = sourceGuard.database;
   try {
+    sourceGuard.verify();
     return await replaceSqliteBackupAtomically({
       source,
       destination,

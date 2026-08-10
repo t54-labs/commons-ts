@@ -1432,10 +1432,12 @@ dependency is the frozen external oracle used by compatibility CI.
   materialized once with durable audit/outbox evidence instead of remaining
   visibly active as it did in Python 0.4 local mode. ADR 0035 makes local and
   Relay backup publication failure-atomic: a private same-directory temporary
-  database is verified and flushed before atomic replacement, existing parent
-  permissions are preserved, source aliases are rejected, and failed
-  publication cannot remove the previous good backup or advance Relay backup
-  freshness. ADR 0036 moves all mutable non-database configuration to private,
+  database is verified and flushed before atomic replacement, the destination
+  parent is normalized private and identity-bound, source aliases and linked
+  destinations are rejected, and failed publication cannot remove the previous
+  good backup or advance Relay backup freshness. Parent replacement immediately
+  before rename now fails closed while preserving both observed directories.
+  ADR 0036 moves all mutable non-database configuration to private,
   flushed, UUID-temporary atomic publication; it additionally serializes the
   complete global scope-rule and Relay-definition read-modify-write sequences
   so concurrent processes cannot publish valid files while silently losing one

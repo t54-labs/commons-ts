@@ -14,11 +14,13 @@ import {CommonsError} from "../contracts/index.js";
 
 export interface PrivateSqliteOpenOptions {
   timeout?: number;
+  readonly?: boolean;
+  fileMustExist?: boolean;
 }
 
 export interface PrivateSqliteDatabase {
   database: Database.Database;
-  verify(): void;
+  verify(pathOverride?: string): void;
 }
 
 interface SqlitePathIdentity {
@@ -224,7 +226,7 @@ export function openPrivateSqliteDatabase(
   for (const suffix of SQLITE_SIDECARS) {
     verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`);
   }
-  const guarded = openGuardedFile(path, label, true);
+  const guarded = openGuardedFile(path, label, options.fileMustExist !== true);
   if (!guarded) return unsafeSqlitePath(path, label, "database could not be created");
   let database: Database.Database | null = null;
   try {
@@ -238,6 +240,6 @@ export function openPrivateSqliteDatabase(
   }
   return {
     database,
-    verify: () => verifyIdentity(path, label, guarded.identity),
+    verify: (pathOverride = path) => verifyIdentity(pathOverride, label, guarded.identity),
   };
 }
