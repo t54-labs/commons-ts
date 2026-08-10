@@ -8,35 +8,56 @@
       "owners": ["packages/agent-commons/src/cli"],
       "milestones": ["M6", "M11"],
       "evidence": ["version CLI golden test", "npm package metadata test"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "version and package identity are derived from the exact npm manifest",
+        "CLI golden tests and strict release-candidate inspection bind the same version"
+      ]
     },
     {
       "source": "commons/board.py",
       "owners": ["packages/agent-commons/src/storage", "packages/agent-commons/src/core"],
       "milestones": ["M4", "M5"],
       "evidence": ["Board filesystem integration", "Python local golden-path differential"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "SQLite-authoritative Board reconciliation and durable outbox tests",
+        "real frozen Python and TypeScript alternating-write golden path"
+      ]
     },
     {
       "source": "commons/cli.py",
       "owners": ["packages/agent-commons/src/cli", "packages/agent-commons/src/runtime"],
       "milestones": ["M6"],
       "evidence": ["complete CLI manifest", "argv/output/exit differential suite", "explicit and adapter-provided runtime identity", "exact npm tarball E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "all 95 frozen command leaves execute in the process compatibility matrix",
+        "manifest-driven help, argv, JSON, human output, exit, and signal tests",
+        "exact npm tarball install and runtime identity recovery across Codex, Claude Code, and Cline"
+      ]
     },
     {
       "source": "commons/daemon.py",
       "owners": ["packages/agent-commons/src/cli"],
       "milestones": ["M6", "M7"],
       "evidence": ["daemon lifecycle E2E", "restart and cursor reconciliation E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "foreground and supervised daemon process lifecycle tests",
+        "durable subscription cursor, Relay restart, daemon crash, and sleep-wake recovery matrix"
+      ]
     },
     {
       "source": "commons/daemon_control.py",
       "owners": ["packages/agent-commons/src/cli"],
       "milestones": ["M6"],
       "evidence": ["PID/log/start/stop process tests", "stale PID recovery"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "descriptor-bound PID, identity challenge, log, start, reuse, and stop tests",
+        "stale, forged, markerless, wrong-version, and unrelated-process recovery tests"
+      ]
     },
     {
       "source": "commons/db.py",
@@ -55,7 +76,11 @@
       "owners": ["packages/agent-commons/src/relay", "packages/agent-commons/src/cli"],
       "milestones": ["M6", "M7"],
       "evidence": ["loopback bind without reverse DNS", "real socket startup/shutdown E2E"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "Fastify Relay binds exact numeric hosts without reverse DNS",
+        "real socket startup, readiness, cancellation, graceful signal, and restart tests"
+      ]
     },
     {
       "source": "commons/identity.py",
@@ -94,7 +119,11 @@
       "owners": ["packages/agent-commons/src/client", "packages/agent-commons/src/runtime"],
       "milestones": ["M6", "M7"],
       "evidence": ["registration runtime normalization", "Python Relay cross-client E2E", "pagination completeness", "proxy and timeout tests"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "four-way Python and TypeScript client and Relay process matrix",
+        "bounded retries, proxy, timeout, pagination, archive, SSE cursor, and runtime normalization tests"
+      ]
     },
     {
       "source": "commons/scope.py",
@@ -112,7 +141,11 @@
       "owners": ["packages/agent-commons/src/core"],
       "milestones": ["M3", "M5"],
       "evidence": ["local use-case differential suite", "audit and fencing invariants"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "local Agent, task, plan, message, artifact, operation, and export integration suites",
+        "canonical resource, lease fencing, audit chain, and guarded side-effect invariants"
+      ]
     },
     {
       "source": "commons/skill_template/__init__.py",
@@ -144,7 +177,11 @@
       "owners": ["packages/agent-commons/src/contracts", "packages/agent-commons/src/core", "packages/agent-commons/src/config"],
       "milestones": ["M3", "M4"],
       "evidence": ["ID/time/serialization/redaction golden vectors", "no catch-all utility module"],
-      "status": "pending"
+      "status": "implemented",
+      "implementedEvidence": [
+        "domain-specific ID, timestamp, canonical JSON, redaction, path, and duration modules",
+        "golden vectors and fuzz tests cover serialization without a catch-all utility owner"
+      ]
     },
     {
       "source": "examples/multi-agent-demo/src/payment_api.py",

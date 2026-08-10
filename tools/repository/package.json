@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "check:docs": "node --experimental-strip-types src/check-docs.ts",
+    "check:compatibility-report": "node --experimental-strip-types src/check-compatibility-report.ts",
     "check:entrypoints": "node --experimental-strip-types src/check-entrypoints.ts",
     "check:public": "node --experimental-strip-types src/check-public-tree.ts",
     "check:history": "node --experimental-strip-types src/check-public-tree.ts --history",

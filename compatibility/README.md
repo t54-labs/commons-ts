@@ -24,6 +24,13 @@ ambient interpreter.
 `source-baseline.json` identifies the exact source tree and the complete Python
 surface that must be replaced before the zero-Python gate can close.
 
+`reports/typescript-0.5.0-alpha.1.json` is the final M10 compatibility
+decision for the independent TypeScript product. It links every accepted
+extension or safety correction to its ADR, migration note, and version
+decision. `npm run check:compatibility-report` verifies that report, the frozen
+oracle digest, and the closed migration ledger. The report is interoperability
+evidence; it is not a T54 production migration or a Python retirement plan.
+
 `fixtures/console/python-0.4.json` captures all 14 authenticated responses used
 by the frozen Python Console fixture. Human owner, handle prefix, and host
 labels are normalized to synthetic values; session cookies and access tokens

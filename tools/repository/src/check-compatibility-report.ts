@@ -1,0 +1,107 @@
+import {existsSync, readFileSync} from "node:fs";
+import {resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {defaultRepositoryRoot, repositoryPath, sha256} from "./repository.ts";
+
+type JsonObject = Record<string, unknown>;
+
+function object(value: unknown, label: string): JsonObject {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object`);
+  }
+  return value as JsonObject;
+}
+
+function array(value: unknown, label: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array`);
+  return value;
+}
+
+function json(root: string, path: string): JsonObject {
+  return object(
+    JSON.parse(readFileSync(repositoryPath(root, path), "utf8")) as unknown,
+    path,
+  );
+}
+
+export function checkCompatibilityReport(root: string): string[] {
+  const failures: string[] = [];
+  const reportPath = "compatibility/reports/typescript-0.5.0-alpha.1.json";
+  const report = json(root, reportPath);
+  const packageJson = json(root, "packages/agent-commons/package.json");
+  const baseline = json(root, "compatibility/source-baseline.json");
+  const ledger = json(root, "compatibility/migration-ledger.json");
+  const implementation = object(report["implementation"], "implementation");
+  const oracle = object(report["oracle"], "oracle");
+  const sourceOracle = object(baseline["oracle"], "source oracle");
+  const sourceDistribution = object(baseline["distribution"], "source distribution");
+  if (
+    report["schemaVersion"] !== 1
+    || implementation["package"] !== packageJson["name"]
+    || implementation["version"] !== packageJson["version"]
+    || implementation["pythonRuntimeRequired"] !== false
+  ) failures.push("implementation identity differs from the current package");
+  if (
+    oracle["version"] !== sourceDistribution["version"]
+    || oracle["sourceCommit"] !== sourceOracle["sourceCommit"]
+    || oracle["artifact"] !== sourceOracle["artifact"]
+    || oracle["sha256"] !== sourceOracle["sha256"]
+  ) failures.push("frozen Python oracle identity differs from source baseline");
+  const oraclePath = String(oracle["artifact"] ?? "");
+  if (!existsSync(repositoryPath(root, oraclePath))) failures.push("frozen Python oracle is missing");
+  else if (sha256(readFileSync(repositoryPath(root, oraclePath))) !== oracle["sha256"]) {
+    failures.push("frozen Python oracle digest differs");
+  }
+  const differences = array(report["acceptedDifferences"], "accepted differences");
+  const differenceIds = new Set<string>();
+  for (const raw of differences) {
+    const difference = object(raw, "accepted difference");
+    const id = String(difference["id"] ?? "");
+    if (!id || differenceIds.has(id)) failures.push("accepted difference IDs must be unique");
+    differenceIds.add(id);
+    for (const field of ["adr", "migrationNote"] as const) {
+      const path = String(difference[field] ?? "");
+      if (!path || !existsSync(repositoryPath(root, path))) {
+        failures.push(`${id || "difference"} has a missing ${field}`);
+      }
+    }
+    if (!difference["classification"] || !difference["versionDecision"]) {
+      failures.push(`${id || "difference"} lacks classification or version decision`);
+    }
+  }
+  if (differences.length < 1) failures.push("accepted difference ledger is empty");
+  for (const raw of array(ledger["entries"], "migration entries")) {
+    const entry = object(raw, "migration entry");
+    if (!new Set(["implemented", "retired"]).has(String(entry["status"]))) {
+      failures.push(`${String(entry["source"])} remains ${String(entry["status"])}`);
+    }
+    if (entry["status"] === "implemented" && array(entry["implementedEvidence"], "implemented evidence").length < 1) {
+      failures.push(`${String(entry["source"])} lacks implemented evidence`);
+    }
+  }
+  const scope = object(report["scope"], "report scope");
+  if (
+    scope["independentTypeScriptProduct"] !== true
+    || scope["t54ProductionCutover"] !== false
+    || scope["pythonRetirement"] !== false
+  ) failures.push("compatibility report product boundary is invalid");
+  if (array(report["gates"], "compatibility gates").length < 4) {
+    failures.push("compatibility report omits required executable gates");
+  }
+  return failures;
+}
+
+async function main(): Promise<void> {
+  const root = defaultRepositoryRoot();
+  const failures = checkCompatibilityReport(root);
+  if (failures.length > 0) {
+    for (const failure of failures) process.stderr.write(`ERROR: ${failure}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  process.stdout.write("Final TypeScript compatibility report passed.\n");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
