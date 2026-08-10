@@ -978,6 +978,7 @@ describe("self-hosting artifacts", () => {
     );
     expect(smoke).toContain("before-backup-marker");
     expect(smoke).toContain("after-backup-marker");
+    expect(smoke).toContain('export COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS="86400"');
     expect(smoke).toContain("pre-backup message was not restored");
     expect(smoke).toContain("post-backup message survived restore");
     expect(smoke).toContain('afterBody.error_code !== "message_not_found"');

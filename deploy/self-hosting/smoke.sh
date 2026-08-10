@@ -15,6 +15,7 @@ export COMMONS_CONSOLE_IMAGE="${COMMONS_CONSOLE_IMAGE:-agent-commons-console:m11
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-commons-m114-smoke-$$}"
 export COMMONS_WORKSPACE_ID="m114-smoke"
 export COMMONS_WORKSPACE_NAME="M11.4 Smoke"
+export COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS="86400"
 
 TEMPORARY="$(mktemp -d "${TMPDIR:-/tmp}/commons-m114-smoke.XXXXXX")"
 cleanup() {
