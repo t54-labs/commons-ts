@@ -220,6 +220,19 @@ export async function startCommonsDaemonServer(
       });
       return;
     }
+    if (pathname === "/control/identity") {
+      const authorization = String(request.headers.authorization ?? "");
+      if (daemonToken === null || !daemonControlTokenMatches(daemonToken, authorization)) {
+        writeJson(response, 401, {error: "unauthorized"});
+        return;
+      }
+      writeJson(response, 200, {
+        ok: startupComplete && !closing,
+        pid: process.pid,
+        package_version: version,
+      });
+      return;
+    }
     if (pathname !== "/status" && pathname !== "/events") {
       writeJson(response, 404, {error: "not found"});
       return;

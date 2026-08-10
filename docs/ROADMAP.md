@@ -1465,7 +1465,11 @@ dependency is the frozen external oracle used by compatibility CI.
   sidecars, and applies the same checks to acquisition mutexes. Linked database
   targets are rejected before any target mutation; the unavoidable portable
   driver residual is documented and isolated by the self-hosted service-account
-  boundary.
+  boundary. ADR 0037 now treats PID markers only as reuse evidence: reuse and
+  stop additionally require the canonical daemon entrypoint or an authenticated
+  PID-bound identity challenge, so a forged marker cannot authorize signals to
+  a harmless process. ADR 0039 also applies no-follow descriptor binding to the
+  daemon log append path before the descriptor is inherited by a child.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

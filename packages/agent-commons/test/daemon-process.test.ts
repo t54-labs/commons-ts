@@ -2,10 +2,12 @@ import {spawn, spawnSync, type ChildProcess} from "node:child_process";
 import Database from "better-sqlite3";
 import {
   existsSync,
+  linkSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -358,6 +360,18 @@ describe("commonsd real process lifecycle", () => {
       http_healthy: true,
       url: `${url}/health`,
     });
+    const unauthenticatedIdentity = await fetch(`${url}/control/identity`);
+    expect(unauthenticatedIdentity.status).toBe(401);
+    const controlToken = readFileSync(join(home, "commonsd.token"), "utf8").trim();
+    const authenticatedIdentity = await fetch(`${url}/control/identity`, {
+      headers: {Authorization: `Bearer ${controlToken}`},
+    });
+    expect(authenticatedIdentity.status).toBe(200);
+    await expect(authenticatedIdentity.json()).resolves.toMatchObject({
+      ok: true,
+      pid: started["pid"],
+      package_version: packageVersion,
+    });
     const reused = invokeJson<Record<string, unknown>>(home, port, "up");
     expect(reused).toMatchObject({
       ok: true,
@@ -387,6 +401,73 @@ describe("commonsd real process lifecycle", () => {
       message: "no pid file",
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "rejects linked daemon logs without writing their targets",
+    async () => {
+      for (const kind of ["symlink", "hardlink"] as const) {
+        const home = makeTemporaryDirectory();
+        const port = await reservePort();
+        invokeJson(home, port, "init");
+        const target = join(home, `${kind}-target.log`);
+        const log = join(home, "logs", "commonsd.log");
+        writeFileSync(target, `${kind}-sentinel\n`, {mode: 0o600});
+        if (kind === "symlink") symlinkSync(target, log);
+        else linkSync(target, log);
+
+        const failed = invoke(home, port, "daemon", "start");
+        expect(failed.exitCode).not.toBe(0);
+        expect(JSON.parse(failed.stdout)).toMatchObject({
+          error_code: "unsafe_daemon_log",
+        });
+        expect(readFileSync(target, "utf8")).toBe(`${kind}-sentinel\n`);
+        expect(existsSync(join(home, "commonsd.pid"))).toBe(false);
+      }
+    },
+    15_000,
+  );
+
+  it("refuses a forged marker that points at a harmless live process", async () => {
+    const home = makeTemporaryDirectory();
+    const port = await reservePort();
+    invokeJson(home, port, "init");
+    const harmless = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => undefined, 1000)"],
+      {cwd: home, stdio: "ignore"},
+    );
+    foregroundProcesses.push(harmless);
+    if (!harmless.pid) throw new Error("harmless process has no pid");
+    let processToken: string | null = null;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      processToken = inspectProcess(harmless.pid).token;
+      if (processToken !== null) break;
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 10));
+    }
+    if (processToken === null) throw new Error("harmless process identity is unavailable");
+    writeFileSync(join(home, "commonsd.pid"), String(harmless.pid), {mode: 0o600});
+    writeFileSync(
+      join(home, "commonsd.pid.identity"),
+      `${JSON.stringify({
+        version: 2,
+        pid: harmless.pid,
+        process_token: processToken,
+        package_version: packageVersion,
+        created_at: new Date().toISOString(),
+      })}\n`,
+      {mode: 0o600},
+    );
+
+    const refused = invoke(home, port, "daemon", "stop");
+    expect(refused.exitCode).toBe(2);
+    expect(JSON.parse(refused.stdout)).toMatchObject({
+      ok: false,
+      stopped: false,
+      pid: harmless.pid,
+      error: "pid does not belong to commonsd",
+    });
+    expect(inspectProcess(harmless.pid).alive).toBe(true);
+  }, 15_000);
 
   it("replaces a healthy trusted daemon whose marker predates release identity", async () => {
     const home = makeTemporaryDirectory();

@@ -1,11 +1,11 @@
 import {spawn, type ChildProcess} from "node:child_process";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
-  mkdirSync,
+  lstatSync,
   openSync,
   readFileSync,
   readSync,
@@ -16,7 +16,7 @@ import {
 import {dirname, isAbsolute, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import type {CommonsEnvironment, CommonsPaths} from "../config/index.js";
-import {isPermissionError} from "../config/filesystem.js";
+import {ensurePrivateDirectory} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
 import {inspectProcess} from "../process/process-identity.js";
 import {readDaemonControlToken, removeOwnedDaemonControlToken} from "./control-token.js";
@@ -45,6 +45,12 @@ export interface DaemonControlOptions {
 interface HealthResult {
   healthy: boolean;
   pid: number | null;
+}
+
+interface AuthenticatedDaemonIdentity {
+  authenticated: boolean;
+  pid: number | null;
+  package_version: string | null;
 }
 
 type DaemonRuntime = "python" | "typescript";
@@ -191,6 +197,51 @@ function daemonRuntimeForCommand(command: string | null): DaemonRuntime | null {
   return null;
 }
 
+function escapeRegularExpression(value: string): string {
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function commandLoadsDaemonEntrypoint(command: string | null): boolean {
+  if (command === null) return false;
+  const entrypoint = canonicalPath(daemonEntrypoint());
+  const pattern = new RegExp(
+    `(?:^|[\\s"'])${escapeRegularExpression(entrypoint)}(?:$|[\\s"'])`,
+    "u",
+  );
+  return pattern.test(command);
+}
+
+async function authenticatedDaemonIdentity(
+  environment: CommonsEnvironment,
+  paths: CommonsPaths,
+  timeoutMs = 250,
+): Promise<AuthenticatedDaemonIdentity> {
+  const token = readDaemonControlToken(paths);
+  if (token === null) return {authenticated: false, pid: null, package_version: null};
+  try {
+    const response = await fetch(daemonUrl(environment, "/control/identity"), {
+      headers: {Authorization: `Bearer ${token}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return {authenticated: false, pid: null, package_version: null};
+    const payload = (await response.json()) as Record<string, unknown>;
+    const pid = Number(payload["pid"]);
+    const packageVersion = payload["package_version"];
+    if (
+      payload["ok"] !== true
+      || !Number.isSafeInteger(pid)
+      || pid <= 1
+      || typeof packageVersion !== "string"
+      || packageVersion.length === 0
+    ) {
+      return {authenticated: false, pid: null, package_version: null};
+    }
+    return {authenticated: true, pid, package_version: packageVersion};
+  } catch {
+    return {authenticated: false, pid: null, package_version: null};
+  }
+}
+
 function canonicalPath(path: string): string {
   try {
     return realpathSync.native(path);
@@ -319,7 +370,12 @@ async function daemonCanBeReused(
   }
   const health = await daemonHealth(environment, 250);
   if (!health.healthy) return false;
-  if (ownership.runtime === "typescript") return health.pid === pid;
+  if (ownership.runtime === "typescript") {
+    if (health.pid !== pid) return false;
+    if (commandLoadsDaemonEntrypoint(inspectProcess(pid).command)) return true;
+    const identity = await authenticatedDaemonIdentity(environment, paths);
+    return identity.authenticated && identity.pid === pid;
+  }
   return health.pid === null || health.pid === pid;
 }
 
@@ -330,7 +386,11 @@ async function daemonOwnershipForStop(
 ): Promise<DaemonProcessOwnership | null> {
   const ownership = resolveDaemonProcessOwnership(paths, pid);
   if (ownership === null) return null;
-  if (ownership.source === "marker") return ownership;
+  if (ownership.source === "marker") {
+    if (commandLoadsDaemonEntrypoint(inspectProcess(pid).command)) return ownership;
+    const identity = await authenticatedDaemonIdentity(environment, paths);
+    return identity.authenticated && identity.pid === pid ? ownership : null;
+  }
   const health = await daemonHealth(environment, 250);
   if (!health.healthy) return null;
   if (ownership.runtime === "typescript") return health.pid === pid ? ownership : null;
@@ -524,6 +584,87 @@ export function daemonLogs(
   }
 }
 
+function unsafeDaemonLog(path: string, reason: string): never {
+  throw new CommonsError(`daemon log is unsafe: ${path} (${reason})`, {
+    code: "unsafe_daemon_log",
+    details: {path, reason},
+  });
+}
+
+function openDaemonLogForAppend(paths: CommonsPaths): {descriptor: number; path: string} {
+  ensurePrivateDirectory(paths.logs);
+  const logPath = join(paths.logs, "commonsd.log");
+  const parentBefore = lstatSync(paths.logs);
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let before: ReturnType<typeof lstatSync> | null = null;
+    try {
+      before = lstatSync(logPath);
+    } catch (error: unknown) {
+      if (nodeErrorCode(error) !== "ENOENT") return unsafeDaemonLog(logPath, "cannot inspect path");
+    }
+    if (
+      before !== null
+      && (
+        before.isSymbolicLink()
+        || !before.isFile()
+        || before.nlink !== 1
+        || (typeof process.getuid === "function" && before.uid !== process.getuid())
+      )
+    ) {
+      return unsafeDaemonLog(logPath, "existing path is not an owned single-link file");
+    }
+    let descriptor: number;
+    try {
+      descriptor = openSync(
+        logPath,
+        constants.O_APPEND
+          | constants.O_WRONLY
+          | (before === null ? constants.O_CREAT | constants.O_EXCL : 0)
+          | (constants.O_NOFOLLOW ?? 0),
+        0o600,
+      );
+    } catch (error: unknown) {
+      if (before === null && nodeErrorCode(error) === "EEXIST") continue;
+      return unsafeDaemonLog(logPath, "cannot open path without following links");
+    }
+    try {
+      let opened = fstatSync(descriptor);
+      if (
+        !opened.isFile()
+        || opened.nlink !== 1
+        || (before !== null && (opened.dev !== before.dev || opened.ino !== before.ino))
+        || (typeof process.getuid === "function" && opened.uid !== process.getuid())
+      ) {
+        return unsafeDaemonLog(logPath, "opened descriptor does not own the expected file");
+      }
+      fchmodSync(descriptor, 0o600);
+      opened = fstatSync(descriptor);
+      const pathAfter = lstatSync(logPath);
+      const parentAfter = lstatSync(paths.logs);
+      if (
+        pathAfter.isSymbolicLink()
+        || !pathAfter.isFile()
+        || pathAfter.nlink !== 1
+        || pathAfter.dev !== opened.dev
+        || pathAfter.ino !== opened.ino
+        || parentAfter.isSymbolicLink()
+        || !parentAfter.isDirectory()
+        || parentAfter.dev !== parentBefore.dev
+        || parentAfter.ino !== parentBefore.ino
+        || (typeof process.getuid === "function" && opened.uid !== process.getuid())
+        || (typeof process.getuid === "function" && (opened.mode & 0o077) !== 0)
+      ) {
+        return unsafeDaemonLog(logPath, "file or parent changed during open");
+      }
+      return {descriptor, path: logPath};
+    } catch (error: unknown) {
+      closeSync(descriptor);
+      throw error;
+    }
+  }
+  return unsafeDaemonLog(logPath, "path changed repeatedly during creation");
+}
+
 async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) return true;
   return Promise.race([
@@ -613,21 +754,11 @@ export async function startDaemonBackground(
     return {ok: true, already_running: true, ...current};
   }
   if (current.pid === null || !current.pid_alive) rmSync(options.paths.daemonPid, {force: true});
-  mkdirSync(options.paths.logs, {mode: 0o700, recursive: true});
-  try {
-    chmodSync(options.paths.logs, 0o700);
-  } catch (error: unknown) {
-    if (!isPermissionError(error)) throw error;
-  }
-  const logPath = join(options.paths.logs, "commonsd.log");
-  const logDescriptor = openSync(logPath, "a", 0o600);
+  const log = openDaemonLogForAppend(options.paths);
+  const logPath = log.path;
+  const logDescriptor = log.descriptor;
   let child: ChildProcess;
   try {
-    try {
-      chmodSync(logPath, 0o600);
-    } catch (error: unknown) {
-      if (!isPermissionError(error)) throw error;
-    }
     child = spawn(process.execPath, [daemonEntrypoint()], {
       cwd: dirname(daemonEntrypoint()),
       detached: true,

@@ -7,8 +7,10 @@ Accepted on 2026-08-09.
 ## Context
 
 The daemon PID marker binds a numeric PID to an operating-system process-start
-token. That prevents PID reuse and unrelated-process signaling, but it does not
-identify the Commons release running inside the trusted process.
+token. That prevents accidental PID reuse, but the token is derived from
+observable process metadata. A local process can therefore forge a marker that
+points at an unrelated same-user process. A marker is evidence of continuity,
+not sufficient authorization to send a signal.
 
 After an npm upgrade, a healthy daemon from the previous release can continue
 serving the new CLI. The CLI, Skill, and files on disk then report the new
@@ -39,6 +41,13 @@ same protocol shape.
    an unowned process.
 8. Publish PID and marker files through the shared private flushed atomic-file
    protocol.
+9. Before reusing or signaling a marker-owned TypeScript process, additionally
+   prove either that its inspected command loads the canonical packaged
+   `commonsd` entrypoint or that it answers an authenticated private
+   `/control/identity` challenge with the expected PID. Markerless legacy
+   processes retain their existing command, home, and health proof.
+10. Keep the process token check immediately before every signal. The marker
+    prevents PID reuse only after independent daemon ownership has succeeded.
 
 ## Consequences
 
@@ -47,6 +56,9 @@ same protocol shape.
 - The first start after upgrading a version 1 TypeScript daemon performs one
   safe restart; subsequent starts reuse the version 2 marker.
 - Python production and markerless Python interoperability remain unchanged.
+- A forged marker and PID file cannot make `daemon stop` signal a harmless
+  process that neither runs the Commons entrypoint nor answers the private
+  identity challenge.
 - A source checkout that changes code without changing its package version is
   not a release upgrade. Development commands must rebuild and restart the
   daemon, while published npm artifacts remain version-immutable.
@@ -60,3 +72,8 @@ replacement reports both release identities, and the new marker carries the
 current package version. Existing real-process tests retain healthy reuse,
 unresponsive exact-process termination, markerless Python compatibility,
 malformed PID cleanup, unrelated-process refusal, and graceful signal exit.
+
+The same suite forges a syntactically valid version 2 marker from the observable
+PID/start token of a harmless live Node process. Stop refuses ownership and the
+process remains alive. Healthy daemons expose the authenticated identity route;
+stopped daemons remain terminable through exact entrypoint evidence.

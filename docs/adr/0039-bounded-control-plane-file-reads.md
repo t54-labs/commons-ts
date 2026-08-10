@@ -50,6 +50,11 @@ also occurred only after the complete log had been read.
    unbounded duplicate scan.
 8. Use private, flushed, failure-atomic publication for rotated daemon control
    tokens through the configuration writer accepted in ADR 0036.
+9. Open `commonsd.log` for append only after validating a private stable parent
+   and a current-user-owned regular single-link path. Use `O_NOFOLLOW`, bind the
+   descriptor to the inspected inode, apply `0600` with `fchmod`, and pass that
+   verified descriptor to the child process. Never chmod or append through the
+   pathname after spawn.
 
 ## Consequences
 
@@ -60,6 +65,8 @@ also occurred only after the complete log had been read.
 - A very large daemon log returns its complete bounded tail rather than its
   complete history. Persistent log retention remains the process supervisor's
   responsibility.
+- A symbolic or hard-linked daemon log is rejected before daemon startup and
+  its target is never chmodded or written.
 - The limits are local product safety contracts. They do not change the Relay
   schema, HTTP protocol, SQLite data, message semantics, or Python retirement
   policy.
@@ -69,7 +76,8 @@ also occurred only after the complete log had been read.
 Focused tests cover exact-limit CLI input, sparse oversized files, non-regular
 paths, non-blocking FIFO rejection, no-side-effect rejection, large-log tail
 recovery, line-count capping,
-symbolic logs, oversized daemon metadata, missing configuration, symbolic
+symbolic and hard-linked log reads and startup writes, oversized daemon
+metadata, missing configuration, symbolic
 configuration, explicitly followed token files, and each configuration class's
 stable failure behavior. Runtime installer and Skill lifecycle suites exercise
 the shared descriptor reader. The full core, fuzz, and M10 security gates run
