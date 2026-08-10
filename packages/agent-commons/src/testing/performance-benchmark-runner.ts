@@ -912,7 +912,15 @@ function benchmarkContainer(
   const imageBytes = Number(sizeValue);
   if (!Number.isFinite(imageBytes) || imageBytes <= 0) throw new Error("Docker reported an invalid image size");
   if (user !== "node") throw new Error(`Container must run as node, received ${JSON.stringify(user)}`);
-  const smokeOutput = runCommand("docker", ["run", "--rm", tag, "version", "--json"], {
+  const smokeOutput = runCommand("docker", [
+    "run",
+    "--rm",
+    "--entrypoint",
+    "commons",
+    tag,
+    "version",
+    "--json",
+  ], {
     cwd: context,
     environmentHome: dockerHome,
     timeoutMilliseconds: 60_000,

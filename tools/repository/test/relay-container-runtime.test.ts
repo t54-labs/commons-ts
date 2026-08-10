@@ -118,6 +118,7 @@ describe("Relay container runtime artifacts", () => {
     expect(runner).toContain('"deploy", "self-hosting", "prepare-context.mjs"');
     expect(runner).toContain('"--prepare-console"');
     expect(runner).toContain('"relay.Dockerfile"');
+    expect(runner).toContain('"--entrypoint",\n    "commons"');
     expect(runner).not.toContain(
       'copyFileSync(join(repositoryRoot, "deploy", "container", "Dockerfile")',
     );
