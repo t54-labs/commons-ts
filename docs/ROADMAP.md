@@ -1464,11 +1464,14 @@ dependency is the frozen external oracle used by compatibility CI.
   requires pre-open type inspection plus non-blocking descriptor validation,
   closing the FIFO-before-`fstat` denial-of-service path. ADR 0040 then binds
   every mutable Commons SQLite pathname to a verified private parent and
-  single-link descriptor before and after the driver open, validates SQLite
-  sidecars, and applies the same checks to acquisition mutexes. Linked database
-  targets are rejected before any target mutation; the unavoidable portable
+  single-link inode before and after the driver open, validates SQLite
+  sidecars without opening unrelated descriptors that would release POSIX
+  locks, and applies the same checks to acquisition mutexes. Linked database
+  targets are rejected before application statements; the unavoidable portable
   driver residual is documented and isolated by the self-hosted service-account
-  boundary. ADR 0037 now treats PID markers only as reuse evidence: reuse and
+  boundary. Current subscription and runtime-wake schemas now bypass no-op
+  migration transactions on reopen, preserving live WAL visibility across
+  daemon, CLI, and test processes. ADR 0037 now treats PID markers only as reuse evidence: reuse and
   stop additionally require the canonical daemon entrypoint or an authenticated
   PID-bound identity challenge, so a forged marker cannot authorize signals to
   a harmless process. Markerless TypeScript daemons remain safely stoppable but

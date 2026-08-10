@@ -13,6 +13,26 @@ export interface MigrationStatementRunner {
   run<T>(label: string, statement: () => T): T;
 }
 
+export interface SqliteSchemaObject {
+  name: string;
+  type: "index" | "table" | "trigger";
+}
+
+export function sqliteSchemaObjectsPresent(
+  database: Database.Database,
+  objects: readonly SqliteSchemaObject[],
+): boolean {
+  if (objects.length === 0) return true;
+  const rows = database
+    .prepare(
+      `SELECT type, name FROM sqlite_master
+       WHERE name IN (${objects.map(() => "?").join(", ")})`,
+    )
+    .all(...objects.map((object) => object.name)) as SqliteSchemaObject[];
+  const observed = new Set(rows.map((row) => `${row.type}\0${row.name}`));
+  return objects.every((object) => observed.has(`${object.type}\0${object.name}`));
+}
+
 function sqlWordCharacter(character: string): boolean {
   return /^[A-Za-z0-9_]$/u.test(character);
 }

@@ -15,7 +15,10 @@ import {
   type RuntimeWakeMode,
   type RuntimeWakeRuntime,
 } from "../runtime-adapters/wake.js";
-import {createMigrationStatementRunner} from "./migration-runner.js";
+import {
+  createMigrationStatementRunner,
+  sqliteSchemaObjectsPresent,
+} from "./migration-runner.js";
 import type {MigrationFaultInjector} from "./migration-runner.js";
 
 export const RUNTIME_WAKE_SCHEMA_VERSION = 2;
@@ -121,6 +124,26 @@ CREATE TABLE IF NOT EXISTS runtime_wake_session_locks (
   PRIMARY KEY(runtime, session_id)
 );
 `;
+
+const RUNTIME_WAKE_SCHEMA_OBJECTS = [
+  {type: "table", name: "runtime_wake_meta"},
+  {type: "table", name: "runtime_wake_targets"},
+  {type: "table", name: "runtime_wake_tombstones"},
+  {type: "table", name: "runtime_wake_activations"},
+  {type: "table", name: "runtime_wake_notifications"},
+  {type: "index", name: "idx_runtime_wake_notifications_pending"},
+  {type: "table", name: "runtime_wake_reconciliations"},
+  {type: "table", name: "runtime_wake_session_locks"},
+] as const;
+
+function currentRuntimeWakeSchemaVersion(database: Database.Database): number | null {
+  if (!sqliteSchemaObjectsPresent(database, RUNTIME_WAKE_SCHEMA_OBJECTS)) return null;
+  const value = database
+    .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
+    .pluck()
+    .get();
+  return value === undefined ? null : Number(value);
+}
 
 const sqliteRetrySignal = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
@@ -700,44 +723,46 @@ export function openRuntimeWakeStore(options: OpenRuntimeWakeStoreOptions): Runt
   const processIdentityKey = (pid: number, token: string): string => `${String(pid)}\0${token}`;
   const protectDatabaseFiles = (): void => guarded.verify();
   try {
-    protectDatabaseFiles();
     database.pragma(`busy_timeout = ${String(busyTimeoutMs)}`);
-    enableWalWithRetry(database, busyTimeoutMs);
-    protectDatabaseFiles();
-    const migration = createMigrationStatementRunner({
-      database,
-      store: "runtime-wake",
-      faultInjector: options.migrationFaultInjector,
-    });
-    database.transaction(() => {
-      migration.execScript("base-schema", RUNTIME_WAKE_SCHEMA);
-      migration.run("schema-version.initialize", () =>
-        database
-          .prepare(
-            `INSERT INTO runtime_wake_meta(key, value) VALUES('schema_version', ?)
-             ON CONFLICT(key) DO NOTHING`,
-          )
-          .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
-      );
-      const version = database
-        .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
-        .pluck()
-        .get();
-      const actualVersion = Number(version);
-      if (actualVersion === 1) {
-        migration.run("schema-version.update", () =>
+    const currentVersion = currentRuntimeWakeSchemaVersion(database);
+    const journalMode = String(database.pragma("journal_mode", {simple: true})).toLowerCase();
+    if (journalMode !== "wal") enableWalWithRetry(database, busyTimeoutMs);
+    if (currentVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
+      const migration = createMigrationStatementRunner({
+        database,
+        store: "runtime-wake",
+        faultInjector: options.migrationFaultInjector,
+      });
+      database.transaction(() => {
+        migration.execScript("base-schema", RUNTIME_WAKE_SCHEMA);
+        migration.run("schema-version.initialize", () =>
           database
-            .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
+            .prepare(
+              `INSERT INTO runtime_wake_meta(key, value) VALUES('schema_version', ?)
+               ON CONFLICT(key) DO NOTHING`,
+            )
             .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
         );
-      } else if (actualVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
-        throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
-          code: "unsupported_schema_version",
-          details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
-        });
-      }
-    }).immediate();
-    protectDatabaseFiles();
+        const version = database
+          .prepare("SELECT value FROM runtime_wake_meta WHERE key = 'schema_version'")
+          .pluck()
+          .get();
+        const actualVersion = Number(version);
+        if (actualVersion === 1) {
+          migration.run("schema-version.update", () =>
+            database
+              .prepare("UPDATE runtime_wake_meta SET value = ? WHERE key = 'schema_version'")
+              .run(String(RUNTIME_WAKE_SCHEMA_VERSION)),
+          );
+        } else if (actualVersion !== RUNTIME_WAKE_SCHEMA_VERSION) {
+          throw new CommonsError(`unsupported runtime wake schema version: ${String(version)}`, {
+            code: "unsupported_schema_version",
+            details: {path, expected: RUNTIME_WAKE_SCHEMA_VERSION, actual: version},
+          });
+        }
+      }).immediate();
+      protectDatabaseFiles();
+    }
   } catch (error: unknown) {
     database.close();
     throw error;

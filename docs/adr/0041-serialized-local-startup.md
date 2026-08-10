@@ -21,12 +21,12 @@ startup sequence; local mode needs the same deterministic boundary.
 
 1. Acquire a separate private `<local-database>.startup-mutex.db` with
    `BEGIN IMMEDIATE` before opening the local database.
-2. Hold the mutex across the descriptor-verified local database open, schema
+2. Hold the mutex across the POSIX-safe private local database open, schema
    version reads, foreign-key and WAL pragmas, all numbered migrations,
    extension reconciliation, trigger creation, and final schema verification.
 3. Keep the initialized local database connection open after releasing the
    startup mutex. Ordinary local transactions do not use the startup mutex.
-4. Use the descriptor-verified SQLite path policy from ADR 0040 for both the
+4. Use the POSIX-safe private SQLite path policy from ADR 0040 for both the
    local database and mutex. The mutex carries no user content.
 5. Close the local connection and roll back the mutex transaction on any
    startup failure. Existing migration transactions remain the database

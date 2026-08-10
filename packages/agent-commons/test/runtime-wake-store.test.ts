@@ -163,6 +163,20 @@ describe("runtime wake store", () => {
     }
   });
 
+  it("does not rerun migrations when the complete current schema is reopened", () => {
+    const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
+    openRuntimeWakeStore({paths}).close();
+
+    const reopened = openRuntimeWakeStore({
+      paths,
+      migrationFaultInjector: () => {
+        throw new Error("current runtime wake schema must not migrate");
+      },
+    });
+    expect(reopened.schemaVersion()).toBe(2);
+    reopened.close();
+  });
+
   it("migrates the additive wake tombstone schema from version 1", () => {
     const paths = createCommonsPaths({COMMONS_HOME: temporaryHome()});
     const initial = openRuntimeWakeStore({paths});

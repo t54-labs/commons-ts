@@ -4,7 +4,10 @@ import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths} from "../src/config/index.js";
 import {CommonsError} from "../src/contracts/index.js";
-import {openRemoteSubscriptionStore} from "../src/storage/index.js";
+import {
+  openRemoteSubscriptionStore,
+  REMOTE_SUBSCRIPTION_SCHEMA_VERSION,
+} from "../src/storage/index.js";
 
 const directories: string[] = [];
 
@@ -77,6 +80,22 @@ describe("remote subscription store", () => {
     } finally {
       store.close();
     }
+  });
+
+  it("does not rerun migrations when the complete current schema is reopened", () => {
+    const directory = mkdtempSync(join(tmpdir(), "commons-remote-subscription-current-schema-"));
+    directories.push(directory);
+    const paths = createCommonsPaths({COMMONS_HOME: directory});
+    openRemoteSubscriptionStore({paths}).close();
+
+    const reopened = openRemoteSubscriptionStore({
+      paths,
+      migrationFaultInjector: () => {
+        throw new Error("current remote subscription schema must not migrate");
+      },
+    });
+    expect(reopened.schemaVersion()).toBe(REMOTE_SUBSCRIPTION_SCHEMA_VERSION);
+    reopened.close();
   });
 
   it("rejects a snapshot from a different Agent without replacing durable evidence", () => {

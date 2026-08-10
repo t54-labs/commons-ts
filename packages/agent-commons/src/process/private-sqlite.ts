@@ -1,13 +1,5 @@
 import Database from "better-sqlite3";
-import {
-  closeSync,
-  constants,
-  fchmodSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  type Stats,
-} from "node:fs";
+import {chmodSync, lstatSync, type Stats} from "node:fs";
 import {dirname} from "node:path";
 import {ensurePrivateDirectory} from "../config/filesystem.js";
 import {CommonsError} from "../contracts/index.js";
@@ -29,6 +21,9 @@ interface SqlitePathIdentity {
 }
 
 const SQLITE_SIDECARS = ["-journal", "-wal", "-shm"] as const;
+const sqliteSidecarRetrySignal = new Int32Array(
+  new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+);
 
 function nodeErrorCode(error: unknown): string | null {
   return error !== null && typeof error === "object" && "code" in error
@@ -77,144 +72,109 @@ function parentMetadata(path: string, label: string): Stats {
   return metadata;
 }
 
-function validateOpenedFile(
+function inspectFile(path: string, label: string, allowMissing: boolean): Stats | null {
+  let metadata: Stats;
+  try {
+    metadata = lstatSync(path);
+  } catch (error: unknown) {
+    if (allowMissing && nodeErrorCode(error) === "ENOENT") return null;
+    return unsafeSqlitePath(path, label, "file cannot be inspected");
+  }
+  if (metadata.isSymbolicLink()) {
+    return unsafeSqlitePath(path, label, "existing path is a symbolic link");
+  }
+  if (!metadata.isFile()) {
+    return unsafeSqlitePath(path, label, "existing path is not a regular file");
+  }
+  if (metadata.nlink === 0) {
+    return unsafeSqlitePath(path, label, "existing path is being unlinked");
+  }
+  if (metadata.nlink !== 1) {
+    return unsafeSqlitePath(path, label, "existing path has an unsafe hard-link count");
+  }
+  if (!currentUserOwns(metadata)) {
+    return unsafeSqlitePath(path, label, "existing path is not owned by the current user");
+  }
+  return metadata;
+}
+
+function normalizeAndBindFile(
   path: string,
   label: string,
-  descriptor: number,
   expectedParent: Stats,
   expectedFile?: Stats,
 ): Stats {
-  let opened = fstatSync(descriptor);
-  if (!opened.isFile() || opened.nlink !== 1 || !currentUserOwns(opened)) {
-    return unsafeSqlitePath(path, label, "file is not a current-user-owned single-link file");
-  }
-  if (expectedFile && !sameIdentity(expectedFile, opened)) {
-    return unsafeSqlitePath(path, label, "file changed before its descriptor was opened");
+  const before = inspectFile(path, label, false);
+  if (before === null) return unsafeSqlitePath(path, label, "database disappeared after open");
+  if (expectedFile && !sameIdentity(expectedFile, before)) {
+    return unsafeSqlitePath(path, label, "file changed while it was being opened");
   }
   try {
-    fchmodSync(descriptor, 0o600);
+    chmodSync(path, 0o600);
   } catch (error: unknown) {
-    if (!currentUserOwns(opened) || !["EACCES", "EPERM"].includes(nodeErrorCode(error) ?? "")) {
+    if (!currentUserOwns(before) || !["EACCES", "EPERM"].includes(nodeErrorCode(error) ?? "")) {
       throw error;
     }
   }
-  opened = fstatSync(descriptor);
-  let pathEntry: Stats;
-  let parentEntry: Stats;
+  let fileAfter: Stats;
+  let parentAfter: Stats;
   try {
-    pathEntry = lstatSync(path);
-    parentEntry = lstatSync(dirname(path));
+    fileAfter = lstatSync(path);
+    parentAfter = lstatSync(dirname(path));
   } catch {
     return unsafeSqlitePath(path, label, "path changed while it was being validated");
   }
   if (
-    pathEntry.isSymbolicLink()
-    || !pathEntry.isFile()
-    || pathEntry.nlink !== 1
-    || !sameIdentity(opened, pathEntry)
-    || !sameIdentity(expectedParent, parentEntry)
-    || parentEntry.isSymbolicLink()
-    || !parentEntry.isDirectory()
-    || !currentUserOwns(parentEntry)
-    || !privateMode(parentEntry)
-    || !currentUserOwns(opened)
-    || !privateMode(opened)
+    fileAfter.isSymbolicLink()
+    || !fileAfter.isFile()
+    || fileAfter.nlink !== 1
+    || !sameIdentity(before, fileAfter)
+    || !sameIdentity(expectedParent, parentAfter)
+    || parentAfter.isSymbolicLink()
+    || !parentAfter.isDirectory()
+    || !currentUserOwns(parentAfter)
+    || !privateMode(parentAfter)
+    || !currentUserOwns(fileAfter)
+    || !privateMode(fileAfter)
   ) {
     return unsafeSqlitePath(path, label, "file or parent identity is unsafe");
   }
-  return opened;
+  return fileAfter;
 }
 
-function openGuardedFile(
-  path: string,
-  label: string,
-  allowCreate: boolean,
-): {descriptor: number; identity: SqlitePathIdentity} | null {
-  const parent = parentMetadata(path, label);
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    let before: Stats | undefined;
-    try {
-      before = lstatSync(path);
-    } catch (error: unknown) {
-      if (nodeErrorCode(error) !== "ENOENT") {
-        return unsafeSqlitePath(path, label, "file cannot be inspected");
-      }
-      if (!allowCreate) return null;
-    }
-    if (
-      before
-      && (
-        before.isSymbolicLink()
-        || !before.isFile()
-        || before.nlink !== 1
-        || !currentUserOwns(before)
-      )
-    ) {
-      return unsafeSqlitePath(path, label, "existing path is not a safe SQLite file");
-    }
-    let descriptor: number;
-    try {
-      descriptor = openSync(
-        path,
-        before
-          ? constants.O_RDWR | (constants.O_NOFOLLOW ?? 0)
-          : constants.O_CREAT
-            | constants.O_EXCL
-            | constants.O_RDWR
-            | (constants.O_NOFOLLOW ?? 0),
-        0o600,
-      );
-    } catch (error: unknown) {
-      if (!before && nodeErrorCode(error) === "EEXIST") continue;
-      if (!allowCreate && nodeErrorCode(error) === "ENOENT") return null;
-      return unsafeSqlitePath(path, label, "file cannot be opened without following links");
-    }
-    try {
-      const file = validateOpenedFile(path, label, descriptor, parent, before);
-      return {descriptor, identity: {file, parent}};
-    } catch (error: unknown) {
-      closeSync(descriptor);
-      throw error;
-    }
-  }
-  return unsafeSqlitePath(path, label, "file changed repeatedly during creation");
-}
-
-function verifyOptionalSidecar(path: string, label: string): void {
+function verifyOptionalSidecar(path: string, label: string, expectedParent: Stats): void {
   const retryableReasons = new Set([
-    "file is not a current-user-owned single-link file",
-    "file changed before its descriptor was opened",
+    "existing path is not a safe SQLite file",
+    "file cannot be inspected",
+    "file changed while it was being opened",
     "path changed while it was being validated",
     "file or parent identity is unsafe",
   ]);
   for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
-      const opened = openGuardedFile(path, label, false);
-      if (!opened) return;
-      closeSync(opened.descriptor);
+      const before = inspectFile(path, label, true);
+      if (before === null) return;
+      normalizeAndBindFile(path, label, expectedParent, before);
       return;
     } catch (error: unknown) {
+      if (nodeErrorCode(error) === "ENOENT") return;
       const reason = error instanceof CommonsError ? String(error.details["reason"] ?? "") : "";
+      // A zero-link sidecar is an inode SQLite has already unlinked. It cannot
+      // be reached by a later open and is equivalent to an absent optional file.
+      if (reason === "existing path is being unlinked") return;
       if (!retryableReasons.has(reason) || attempt === 7) throw error;
+      Atomics.wait(sqliteSidecarRetrySignal, 0, 0, 1);
     }
   }
 }
 
 function verifyIdentity(path: string, label: string, expected: SqlitePathIdentity): void {
-  const opened = openGuardedFile(path, label, false);
-  if (!opened) return unsafeSqlitePath(path, label, "database disappeared after open");
-  try {
-    if (
-      !sameIdentity(expected.file, opened.identity.file)
-      || !sameIdentity(expected.parent, opened.identity.parent)
-    ) {
-      return unsafeSqlitePath(path, label, "database or parent was replaced after open");
-    }
-  } finally {
-    closeSync(opened.descriptor);
+  const file = normalizeAndBindFile(path, label, expected.parent, expected.file);
+  if (!sameIdentity(expected.file, file)) {
+    return unsafeSqlitePath(path, label, "database or parent was replaced after open");
   }
   for (const suffix of SQLITE_SIDECARS) {
-    verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`);
+    verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`, expected.parent);
   }
 }
 
@@ -223,23 +183,28 @@ export function openPrivateSqliteDatabase(
   options: PrivateSqliteOpenOptions = {},
   label = "Commons SQLite database",
 ): PrivateSqliteDatabase {
-  for (const suffix of SQLITE_SIDECARS) {
-    verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`);
+  const parent = parentMetadata(path, label);
+  const before = inspectFile(path, label, true);
+  if (before === null && options.fileMustExist === true) {
+    return unsafeSqlitePath(path, label, "database does not exist");
   }
-  const guarded = openGuardedFile(path, label, options.fileMustExist !== true);
-  if (!guarded) return unsafeSqlitePath(path, label, "database could not be created");
+  for (const suffix of SQLITE_SIDECARS) {
+    verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`, parent);
+  }
   let database: Database.Database | null = null;
   try {
     database = new Database(path, options);
-    verifyIdentity(path, label, guarded.identity);
+    const file = normalizeAndBindFile(path, label, parent, before ?? undefined);
+    const identity = {file, parent};
+    for (const suffix of SQLITE_SIDECARS) {
+      verifyOptionalSidecar(`${path}${suffix}`, `${label} ${suffix.slice(1)} sidecar`, parent);
+    }
+    return {
+      database,
+      verify: (pathOverride = path) => verifyIdentity(pathOverride, label, identity),
+    };
   } catch (error: unknown) {
     database?.close();
     throw error;
-  } finally {
-    closeSync(guarded.descriptor);
   }
-  return {
-    database,
-    verify: (pathOverride = path) => verifyIdentity(pathOverride, label, guarded.identity),
-  };
 }
