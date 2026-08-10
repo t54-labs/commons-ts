@@ -25,6 +25,7 @@ import {fileURLToPath} from "node:url";
 import {createCommonsPaths, createEventCursorStore} from "../config/index.js";
 import {RelayDenied} from "../contracts/index.js";
 import {openRelayStore} from "../storage/index.js";
+import {describeSoakProcessExit} from "./soak-process-diagnostics.js";
 
 interface RunningProcess {
   child: ChildProcess;
@@ -256,7 +257,10 @@ async function startRelay(
   try {
     await waitFor("Relay startup", async () => {
       if (child.exitCode !== null || child.signalCode !== null) {
-        throw new Error(`Relay exited during startup\n${output.stdout()}\n${output.stderr()}`);
+        throw new Error(
+          `Relay exited during startup (${describeSoakProcessExit(child)})\n`
+          + `${output.stdout()}\n${output.stderr()}`,
+        );
       }
       try {
         const response = await fetch(`${url}/health`, {signal: AbortSignal.timeout(250)});
@@ -465,7 +469,10 @@ async function startSubscriber(
   await waitFor("subscriber startup reconciliation", () => {
     if (subscriber.fatal) throw new Error(subscriber.fatal);
     if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(`subscriber exited during startup\n${output.stdout()}\n${output.stderr()}`);
+      throw new Error(
+        `subscriber exited during startup (${describeSoakProcessExit(child)})\n`
+        + `${output.stdout()}\n${output.stderr()}`,
+      );
     }
     return subscriber.latest !== null;
   }, 20_000);
@@ -483,7 +490,7 @@ async function stopSubscriber(
   await stopProcess(subscriber, signal);
   if (signal === "SIGTERM" && subscriber.child.exitCode !== 0) {
     throw new Error(
-      `subscriber did not stop cleanly (${String(subscriber.child.exitCode)})\n`
+      `subscriber did not stop cleanly (${describeSoakProcessExit(subscriber.child)})\n`
       + `${subscriber.stdout()}\n${subscriber.stderr()}`,
     );
   }
@@ -497,7 +504,10 @@ async function waitForBodies(
   await waitFor("subscriber durable catch-up", () => {
     if (subscriber.fatal) throw new Error(subscriber.fatal);
     if (subscriber.child.exitCode !== null || subscriber.child.signalCode !== null) {
-      throw new Error(`subscriber exited before catch-up\n${subscriber.stdout()}\n${subscriber.stderr()}`);
+      throw new Error(
+        `subscriber exited before catch-up (${describeSoakProcessExit(subscriber.child)})\n`
+        + `${subscriber.stdout()}\n${subscriber.stderr()}`,
+      );
     }
     const bodies = new Set(subscriber.latest?.bodies ?? []);
     return [...expectedBodies].every((body) => bodies.has(body));
@@ -534,7 +544,10 @@ async function runContentionWorker(
     throw error;
   }
   if (child.exitCode !== 0) {
-    throw new Error(`contention worker ${String(worker)} failed\n${output.stdout()}\n${output.stderr()}`);
+    throw new Error(
+      `contention worker ${String(worker)} failed (${describeSoakProcessExit(child)})\n`
+      + `${output.stdout()}\n${output.stderr()}`,
+    );
   }
   return JSON.parse(output.stdout()) as ContentionReport;
 }
