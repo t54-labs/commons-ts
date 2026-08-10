@@ -1030,6 +1030,8 @@ describe("self-hosting artifacts", () => {
     expect(smoke).toContain("openssl req -x509");
     expect(smoke).toContain("/proc/1/task/1/children");
     expect(smoke).toContain("{{.RestartCount}}");
+    expect(smoke).toContain('COMMONS_SMOKE_CRASH_RESTART_COUNT="$(docker inspect');
+    expect(smoke).toContain("[[ \"$COMMONS_SMOKE_CRASH_RESTART_COUNT\" -ge 1 ]]");
     expect(smoke).toContain("after-crash-recovery-marker");
     expect(smoke).toContain("post-crash message was not restored");
     expect(smoke).toContain("relay_crash_restart_count");

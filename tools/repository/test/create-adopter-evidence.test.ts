@@ -1,5 +1,8 @@
 import {describe, expect, it} from "vitest";
-import {containsPrivateEvidence} from "../src/create-adopter-evidence.ts";
+import {
+  containsPrivateEvidence,
+  validateSelfHostingAcceptance,
+} from "../src/create-adopter-evidence.ts";
 
 describe("M12 adopter evidence privacy", () => {
   it("rejects local homes, temporary paths, tokens, and private keys", () => {
@@ -17,5 +20,26 @@ describe("M12 adopter evidence privacy", () => {
       platform: "linux",
       project: "m12-clean-room",
     }))).toBe(false);
+  });
+
+  it("requires complete self-hosting recovery evidence", () => {
+    const report = {
+      non_root: true,
+      relay_private: true,
+      tls_proxy: true,
+      relay_crash_restart_count: 1,
+      graceful_shutdown: true,
+      backup_restore: true,
+      pre_backup_state_restored: true,
+      post_backup_state_removed: true,
+      relay_image_id: `sha256:${"a".repeat(64)}`,
+      console_image_id: `sha256:${"b".repeat(64)}`,
+      elapsed_seconds: 23,
+    };
+    expect(() => validateSelfHostingAcceptance(report)).not.toThrow();
+    expect(() => validateSelfHostingAcceptance({...report, relay_crash_restart_count: 0}))
+      .toThrow("did not prove a Relay crash restart");
+    expect(() => validateSelfHostingAcceptance({...report, tls_proxy: false}))
+      .toThrow("did not prove tls_proxy");
   });
 });

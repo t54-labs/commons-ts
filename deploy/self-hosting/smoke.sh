@@ -178,7 +178,8 @@ compose exec -T relay sh -euc '
 ' >/dev/null 2>&1 || true
 wait_ready
 [[ "$(compose ps --format json relay | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).Health))})')" == "healthy" ]]
-[[ "$(docker inspect --format '{{.RestartCount}}' "$RELAY_CONTAINER_ID")" -ge 1 ]]
+COMMONS_SMOKE_CRASH_RESTART_COUNT="$(docker inspect --format '{{.RestartCount}}' "$RELAY_CONTAINER_ID")"
+[[ "$COMMONS_SMOKE_CRASH_RESTART_COUNT" -ge 1 ]]
 
 RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
 const {readFileSync, writeFileSync} = require("node:fs");
@@ -275,7 +276,7 @@ compose stop --timeout 15 console relay
 
 export COMMONS_SMOKE_RELAY_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$COMMONS_RELAY_IMAGE")"
 export COMMONS_SMOKE_CONSOLE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$COMMONS_CONSOLE_IMAGE")"
-export COMMONS_SMOKE_RESTART_COUNT="$(docker inspect --format '{{.RestartCount}}' "$RELAY_CONTAINER_ID")"
+export COMMONS_SMOKE_CRASH_RESTART_COUNT
 export COMMONS_SMOKE_ELAPSED_SECONDS="$(( $(date +%s) - SMOKE_STARTED_AT ))"
 node - <<'NODE'
 const {readFileSync} = require("node:fs");
@@ -290,7 +291,7 @@ process.stdout.write(`${JSON.stringify({
   non_root: true,
   relay_private: true,
   tls_proxy: true,
-  relay_crash_restart_count: Number(process.env.COMMONS_SMOKE_RESTART_COUNT),
+  relay_crash_restart_count: Number(process.env.COMMONS_SMOKE_CRASH_RESTART_COUNT),
   graceful_shutdown: true,
   backup_restore: true,
   pre_backup_state_restored: true,

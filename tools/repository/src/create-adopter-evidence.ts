@@ -134,6 +134,34 @@ function assertReportIdentity(
   }
 }
 
+export function validateSelfHostingAcceptance(report: Record<string, unknown>): void {
+  const requiredTrue = [
+    "non_root",
+    "relay_private",
+    "tls_proxy",
+    "graceful_shutdown",
+    "backup_restore",
+    "pre_backup_state_restored",
+    "post_backup_state_removed",
+  ];
+  for (const field of requiredTrue) {
+    if (report[field] !== true) throw new Error(`self-hosting report did not prove ${field}`);
+  }
+  const restartCount = report["relay_crash_restart_count"];
+  if (typeof restartCount !== "number" || !Number.isSafeInteger(restartCount) || restartCount < 1) {
+    throw new Error("self-hosting report did not prove a Relay crash restart");
+  }
+  for (const field of ["relay_image_id", "console_image_id"]) {
+    if (!/^sha256:[0-9a-f]{64}$/u.test(String(report[field] ?? ""))) {
+      throw new Error(`self-hosting report omitted ${field}`);
+    }
+  }
+  const elapsed = report["elapsed_seconds"];
+  if (typeof elapsed !== "number" || !Number.isSafeInteger(elapsed) || elapsed < 1) {
+    throw new Error("self-hosting report omitted a positive elapsed time");
+  }
+}
+
 function outputReservation(repositoryRoot: string, requested: string): {output: string; temporary: string} {
   const parent = realDirectory(dirname(resolve(requested)), "evidence output parent");
   const output = join(parent, basename(resolve(requested)));
@@ -208,6 +236,7 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
   }
   assertReportIdentity(upgrade, current, "upgrade report");
   assertReportIdentity(selfHosting, current, "self-hosting report");
+  validateSelfHostingAcceptance(selfHosting);
   if (
     upgrade["baseline"] !== baseline.package
     || upgrade["baseline_sha256"] !== baseline.digest
@@ -215,8 +244,17 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
   if (String(macos["platform"]) !== "exact-package-darwin") {
     throw new Error("macOS report has an unexpected platform");
   }
-  if (linux.length < 1 || linux.some((report) => report["platform"] !== "linux")) {
-    throw new Error("at least one Linux clean-room report is required");
+  if (linux.some((report) => report["platform"] !== "linux")) {
+    throw new Error("Linux clean-room reports must identify Linux");
+  }
+  const linuxArchitectures = linux.map((report) => String(report["architecture"]));
+  if (
+    linuxArchitectures.length !== 2
+    || new Set(linuxArchitectures).size !== 2
+    || !linuxArchitectures.includes("arm64")
+    || !linuxArchitectures.includes("x64")
+  ) {
+    throw new Error("Linux clean-room reports must cover exactly arm64 and x64");
   }
   const kit = realDirectory(inputs.selfHostingKit, "self-hosting kit");
   const kitManifest = readJson(join(kit, "artifact-manifest.json"), "self-hosting manifest");
