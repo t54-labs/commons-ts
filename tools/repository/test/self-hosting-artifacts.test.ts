@@ -15,6 +15,7 @@ import {
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {c as createTar} from "tar";
 import {afterEach, describe, expect, it} from "vitest";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -30,16 +31,87 @@ function sha256(value: Buffer | string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+function sha512Integrity(value: string): string {
+  return `sha512-${createHash("sha512").update(value).digest("base64")}`;
+}
+
+const packageManifest = {
+  name: "agent-commons",
+  version: "0.5.0-alpha.0",
+  license: "Apache-2.0",
+  type: "module",
+  bin: {commons: "dist/cli/commons.js", commonsd: "dist/cli/commonsd.js"},
+  engines: {node: ">=24 <25", npm: ">=11.5.1 <13"},
+  dependencies: {"fixture-a": "1.0.0"},
+  optionalDependencies: {"fixture-optional": "2.0.0"},
+};
+
+function fixtureLock(): Record<string, unknown> {
+  return {
+    name: "fixture-workspace",
+    version: "0.0.0",
+    lockfileVersion: 3,
+    requires: true,
+    packages: {
+      "": {name: "fixture-workspace", version: "0.0.0", workspaces: ["packages/*"]},
+      "node_modules/fixture-a": {
+        version: "1.0.0",
+        resolved: "https://registry.npmjs.org/fixture-a/-/fixture-a-1.0.0.tgz",
+        integrity: sha512Integrity("fixture-a"),
+        dependencies: {"fixture-b": "1.1.0"},
+      },
+      "node_modules/fixture-b": {
+        version: "1.1.0",
+        resolved: "https://registry.npmjs.org/fixture-b/-/fixture-b-1.1.0.tgz",
+        integrity: sha512Integrity("fixture-b"),
+      },
+      "node_modules/fixture-optional": {
+        version: "2.0.0",
+        resolved: "https://registry.npmjs.org/fixture-optional/-/fixture-optional-2.0.0.tgz",
+        integrity: sha512Integrity("fixture-optional"),
+        optional: true,
+      },
+      "node_modules/unrelated-dev-tool": {
+        version: "9.9.9",
+        resolved: "https://registry.npmjs.org/unrelated-dev-tool/-/unrelated-dev-tool-9.9.9.tgz",
+        integrity: sha512Integrity("unrelated-dev-tool"),
+        dev: true,
+      },
+      "packages/agent-commons": {
+        version: packageManifest.version,
+        license: packageManifest.license,
+        dependencies: packageManifest.dependencies,
+        optionalDependencies: packageManifest.optionalDependencies,
+        bin: packageManifest.bin,
+        engines: packageManifest.engines,
+      },
+    },
+  };
+}
+
 interface SourceIdentity {
   commit: string;
   lockfile_sha256: string;
   tree: string;
 }
 
+interface MutablePackageLock {
+  packages: Record<string, Record<string, unknown>>;
+}
+
 function git(root: string, ...argv: string[]): string {
   const result = spawnSync("git", ["-C", root, ...argv], {encoding: "utf8"});
   if (result.status !== 0) throw new Error(result.stderr);
   return result.stdout.trim();
+}
+
+function sourceIdentity(source: string): SourceIdentity {
+  const lockfile = readFileSync(join(source, "package-lock.json"));
+  return {
+    commit: git(source, "rev-parse", "HEAD"),
+    lockfile_sha256: sha256(lockfile),
+    tree: git(source, "rev-parse", "HEAD^{tree}"),
+  };
 }
 
 function sourceRepository(root: string): {identity: SourceIdentity; source: string} {
@@ -55,21 +127,30 @@ function sourceRepository(root: string): {identity: SourceIdentity; source: stri
     mkdirSync(resolve(destination, ".."), {recursive: true});
     copyFileSync(resolve(repositoryRoot, path), destination);
   }
-  const lockfile = "{\"lockfileVersion\":3}\n";
+  const packageRoot = join(source, "packages", "agent-commons");
+  mkdirSync(packageRoot, {recursive: true});
+  writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify(packageManifest, null, 2)}\n`);
+  const lockfile = `${JSON.stringify(fixtureLock(), null, 2)}\n`;
   writeFileSync(join(source, "package-lock.json"), lockfile);
   git(source, "init", "--quiet");
   git(source, "config", "user.email", "fixture@example.invalid");
   git(source, "config", "user.name", "Fixture User");
   git(source, "add", ".");
   git(source, "commit", "--quiet", "-m", "self-hosting fixture");
-  return {
-    identity: {
-      commit: git(source, "rev-parse", "HEAD"),
-      lockfile_sha256: sha256(lockfile),
-      tree: git(source, "rev-parse", "HEAD^{tree}"),
-    },
-    source,
-  };
+  return {identity: sourceIdentity(source), source};
+}
+
+function candidateTarball(root: string): Buffer {
+  const archiveRoot = join(root, "archive");
+  const packageRoot = join(archiveRoot, "package");
+  const tarball = join(root, "candidate.tgz");
+  mkdirSync(packageRoot, {recursive: true});
+  writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify(packageManifest, null, 2)}\n`);
+  createTar(
+    {cwd: archiveRoot, file: tarball, gzip: true, noMtime: true, portable: true, sync: true},
+    ["package/package.json"],
+  );
+  return readFileSync(tarball);
 }
 
 function fixture(root: string): {
@@ -84,7 +165,7 @@ function fixture(root: string): {
   const console = join(root, "console-dist");
   mkdirSync(candidate);
   mkdirSync(join(console, "assets"), {recursive: true});
-  const tarball = Buffer.from("exact-candidate-bytes");
+  const tarball = candidateTarball(root);
   const filename = "agent-commons-0.5.0-alpha.0.tgz";
   writeFileSync(join(candidate, filename), tarball);
   writeFileSync(join(candidate, "SHA256SUMS"), `${sha256(tarball)}  ${filename}\n`);
@@ -106,6 +187,19 @@ function fixture(root: string): {
     sourceIdentity: sourceRepositoryFixture.identity,
     tarball,
   };
+}
+
+function updateCandidateSource(values: ReturnType<typeof fixture>): void {
+  const identity = JSON.parse(
+    readFileSync(join(values.candidate, "RELEASE-CANDIDATE.json"), "utf8"),
+  ) as Record<string, unknown>;
+  const current = sourceIdentity(values.source);
+  identity["source"] = current;
+  writeFileSync(
+    join(values.candidate, "RELEASE-CANDIDATE.json"),
+    `${JSON.stringify(identity)}\n`,
+  );
+  values.sourceIdentity = current;
 }
 
 function prepare(root: string, output: string): {
@@ -266,36 +360,108 @@ describe("self-hosting artifacts", () => {
     expect(result.status, String(result.stderr)).toBe(0);
     const payload = JSON.parse(String(result.stdout)) as Record<string, unknown>;
     expect(payload).toMatchObject({ok: true, output, console_files: 2});
-    expect(readFileSync(join(output, "agent-commons.tgz"))).toEqual(
-      Buffer.from("exact-candidate-bytes"),
-    );
+    expect(readFileSync(join(output, "agent-commons.tgz"))).toEqual(values.tarball);
     expect(readFileSync(join(output, "SHA256SUMS"), "utf8")).toBe(
-      `${sha256("exact-candidate-bytes")}  agent-commons.tgz\n`,
+      `${sha256(values.tarball)}  agent-commons.tgz\n`,
     );
     const manifest = JSON.parse(
       readFileSync(join(output, "artifact-manifest.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(manifest).toMatchObject({
       format: "agent-commons-self-hosting-context",
-      version: 2,
+      version: 3,
       source: values.sourceIdentity,
       package: {
         original_filename: "agent-commons-0.5.0-alpha.0.tgz",
         context_filename: "agent-commons.tgz",
         identity_manifest: "RELEASE-CANDIDATE.json",
-        sha256: sha256("exact-candidate-bytes"),
+        sha256: sha256(values.tarball),
+      },
+      relay_install: {
+        dependency_count: 3,
+        package_json: "relay-package.json",
+        package_lock: "relay-package-lock.json",
       },
     });
+    const relayLock = JSON.parse(
+      readFileSync(join(output, "relay-package-lock.json"), "utf8"),
+    ) as {packages: Record<string, unknown>};
+    expect(Object.keys(relayLock.packages)).toEqual([
+      "",
+      "node_modules/agent-commons",
+      "node_modules/fixture-a",
+      "node_modules/fixture-b",
+      "node_modules/fixture-optional",
+    ]);
+    expect(relayLock.packages).not.toHaveProperty("node_modules/unrelated-dev-tool");
     for (const required of [
       "RELEASE-CANDIDATE.json",
       "relay.Dockerfile",
       "relay-entrypoint.sh",
+      "relay-package.json",
+      "relay-package-lock.json",
       "sqlite-maintenance.mjs",
       "console.Dockerfile",
       "console-server.mjs",
       "console-dist/index.html",
     ]) {
       expect(readFileSync(join(output, required)).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("rejects incomplete, scripted, or off-registry Relay dependency closures", () => {
+    const cases = [
+      {
+        expected: "is missing fixture-a",
+        mutate(lock: MutablePackageLock) {
+          delete lock.packages["node_modules/fixture-a"];
+        },
+      },
+      {
+        expected: "requires an uncontrolled install script",
+        mutate(lock: MutablePackageLock) {
+          const dependency = lock.packages["node_modules/fixture-a"];
+          if (!dependency) throw new Error("fixture dependency is missing");
+          dependency["hasInstallScript"] = true;
+        },
+      },
+      {
+        expected: "uses an unapproved registry URL",
+        mutate(lock: MutablePackageLock) {
+          const dependency = lock.packages["node_modules/fixture-a"];
+          if (!dependency) throw new Error("fixture dependency is missing");
+          dependency["resolved"] =
+            "https://packages.example.invalid/fixture-a-1.0.0.tgz";
+        },
+      },
+    ];
+    for (const [index, selected] of cases.entries()) {
+      const root = temporaryDirectory();
+      const values = fixture(join(root, String(index)));
+      const lockPath = join(values.source, "package-lock.json");
+      const lock = JSON.parse(readFileSync(lockPath, "utf8")) as MutablePackageLock;
+      selected.mutate(lock);
+      writeFileSync(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
+      git(values.source, "add", "package-lock.json");
+      git(values.source, "commit", "--quiet", "-m", "mutate dependency closure");
+      updateCandidateSource(values);
+      const result = spawnSync(
+        process.execPath,
+        [
+          resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+          "--candidate-dir",
+          values.candidate,
+          "--console-dist",
+          values.console,
+          "--output-dir",
+          join(root, "output"),
+          "--source-root",
+          values.source,
+        ],
+        {cwd: repositoryRoot, encoding: "utf8"},
+      );
+      expect(result.status).toBe(1);
+      expect(String(result.stderr)).toContain(selected.expected);
     }
   });
 

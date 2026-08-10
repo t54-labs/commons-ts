@@ -10,17 +10,23 @@ ENV NODE_ENV=production
 ENV COMMONS_HOME=/data
 ENV COMMONS_RELAY_DB=/data/relay/relay.db
 ENV COMMONS_BACKUP_MANIFEST=/data/backups/relay.db
+ENV COMMONS_PACKAGE_ROOT=/opt/commons/install/node_modules/agent-commons
 
-COPY agent-commons.tgz /tmp/agent-commons.tgz
+COPY agent-commons.tgz /opt/commons/install/agent-commons.tgz
+COPY relay-package.json /opt/commons/install/package.json
+COPY relay-package-lock.json /opt/commons/install/package-lock.json
 COPY relay-entrypoint.sh /usr/local/bin/commons-relay-entrypoint
 COPY sqlite-maintenance.mjs /opt/commons/sqlite-maintenance.mjs
 
-RUN npm install --global --omit=dev /tmp/agent-commons.tgz \
+RUN cd /opt/commons/install \
+    && npm ci --omit=dev --ignore-scripts --no-audit --no-fund \
+    && ln -s /opt/commons/install/node_modules/.bin/commons /usr/local/bin/commons \
+    && ln -s /opt/commons/install/node_modules/.bin/commonsd /usr/local/bin/commonsd \
     && npm cache clean --force \
-    && rm -f /tmp/agent-commons.tgz \
     && chmod 0555 /usr/local/bin/commons-relay-entrypoint \
     && chmod 0444 /opt/commons/sqlite-maintenance.mjs \
-    && mkdir -p /data /opt/commons \
+    && chmod -R a-w,go+rX /opt/commons/install \
+    && mkdir -p /data \
     && chown node:node /data
 
 USER node
