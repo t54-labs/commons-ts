@@ -362,6 +362,47 @@ describe("Relay SQLite store migrations", () => {
     );
   });
 
+  it("rejects downgrade of a partially hashed audit history to legacy backfill", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = openRelayStore({paths, requireUserPrefix: false});
+    for (const suffix of ["first", "second", "third", "fourth"]) {
+      store.registerAgent({
+        project_id: "audit",
+        agent_id: `agent_${suffix}`,
+        runtime: "codex",
+        workspace: suffix,
+      });
+    }
+    store.close();
+
+    const tamper = new Database(paths.relayDatabase);
+    const retainedEventId = Number(
+      tamper.prepare("SELECT event_id FROM audit_events ORDER BY event_id ASC LIMIT 1").pluck().get(),
+    );
+    const tamperedEventId = Number(
+      tamper
+        .prepare("SELECT event_id FROM audit_events ORDER BY event_id ASC LIMIT 1 OFFSET 1")
+        .pluck()
+        .get(),
+    );
+    tamper.prepare("DELETE FROM relay_meta WHERE key IN (?, ?)").run(
+      "event_hash_chain_v3",
+      "event_hash_head_v3",
+    );
+    tamper
+      .prepare("DELETE FROM relay_meta WHERE substr(key, 1, ?) = ? AND key <> ?")
+      .run("event_hash_v3:".length, "event_hash_v3:", `event_hash_v3:${String(retainedEventId)}`);
+    tamper
+      .prepare("UPDATE audit_events SET payload = ? WHERE event_id = ?")
+      .run("{\"tampered\":true}", tamperedEventId);
+    tamper.close();
+
+    expect(() => openRelayStore({paths, requireUserPrefix: false})).toThrowError(
+      expect.objectContaining({code: "relay_audit_chain_invalid"}),
+    );
+  });
+
   it("records only verified backup completion and reports current versus stale age", async () => {
     const root = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});

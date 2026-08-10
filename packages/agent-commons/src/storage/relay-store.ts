@@ -421,6 +421,16 @@ function advanceAuditEventChain(
       remediation: "Restore a verified Relay backup before restarting the service.",
     });
   }
+  const existingEventHash = database
+    .prepare("SELECT 1 FROM relay_meta WHERE substr(key, 1, ?) = ? LIMIT 1")
+    .pluck()
+    .get(EVENT_HASH_KEY_PREFIX.length, EVENT_HASH_KEY_PREFIX);
+  if (!storedHead && existingEventHash !== undefined) {
+    throw new CommonsError("Relay audit hash head is missing from a partially hashed history", {
+      code: "relay_audit_chain_invalid",
+      remediation: "Restore a verified Relay backup before restarting the service.",
+    });
+  }
   if (!storedHead && !verifyHistory) {
     throw new CommonsError("Relay audit hash chain is unavailable", {
       code: "relay_audit_chain_invalid",
