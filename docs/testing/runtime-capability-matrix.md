@@ -52,6 +52,13 @@ not retain the randomized prompt sentinel or file body. The run deliberately use
 `--dangerously-bypass-hook-trust`, so it does not close the separate native
 trust/re-trust gate.
 
+Under [ADR 0043](../adr/0043-claim-scoped-native-host-acceptance.md), the two
+`Open` rows are supplemental host evidence, not implicit product claims.
+Release acceptance remains blocked by every `Yes` or `Pass` row above, but it
+does not require maintainers to provide vendor credentials for capabilities
+that Commons does not claim. An exact handler run, fixture, or unauthenticated
+host discovery must never be relabelled as an authenticated model action.
+
 ## Validated host versions and boundaries
 
 - Codex hook discovery and lifecycle behavior have native evidence for the

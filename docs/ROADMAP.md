@@ -15,7 +15,7 @@
 | Milestone | Current status |
 | --- | --- |
 | M0-M7 | Complete: frozen contracts, local and remote coordination, CLI, daemon, Skills, durable SSE, Relay operations, four-way compatibility, and exact-package lifecycle gates pass |
-| M8 | In progress: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, the capability matrix, and the authenticated Codex host gate are complete; authenticated Claude/Cline and native Codex trust gates remain |
+| M8 | Complete for every published capability claim: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, and the capability matrix pass; provider-authenticated or native-trust rows not claimed by the product remain explicitly open supplemental evidence under ADR 0043 |
 | M9 | Complete: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, canonical npm commands, and the isolated frozen-oracle boundary pass |
 | M10 | Complete: adversarial hardening, concurrency, migration, durability, security, performance, soak, and compatibility evidence pass locally |
 | M11 | In progress: distribution, self-hosting, documentation, and exact-artifact release-candidate finalization remain |
@@ -1069,7 +1069,8 @@ this result.
 **Objective:** make coordination deterministic at lifecycle and side-effect
 boundaries while keeping the Skill human-readable.
 
-**Implementation status (2026-08-08): in progress.** M8.1 is implemented by
+**Implementation status (2026-08-10): complete for the published capability
+matrix.** M8.1 is implemented by
 the closed, TypeBox-validated protocol in `src/runtime-adapters`, with the
 event, privacy, idempotency, permission, and wake boundaries recorded in ADR
 0026. Its private SQLite state now reserves stable session identities before
@@ -1241,28 +1242,33 @@ configuration. The exact npm tarball separately proves upgrade, unrelated
   preflight. Complete.
 - **M8.8:** Connect the supervised subscriber to each runtime's validated wake
   surface and document whether it injects context, resumes a session, or starts
-  a new run. In progress: durable scheduling for explicit resume/new-run
-  targets and native next-turn hook delivery are complete; authenticated model
-  receipt of Relay-delivered attention remains open for every host. The
-  separate Codex tool-action gate does not claim receipt.
+  a new run. Complete for the published passive-receipt, explicit
+  resume/new-run, and count-only next-turn claims. Provider-authenticated model
+  receipt remains open supplemental evidence and is not inferred from the
+  Codex tool-action gate.
 - **M8.9:** Test runtime configuration merge, trust prompts, upgrades,
-  duplicates, uninstall, and coexistence with user hooks/plugins. In progress:
-  the automated configuration, crash recovery, upgrade, duplicate, coexistence,
-  and uninstall matrix is complete; native trust/re-trust remains open.
+  duplicates, uninstall, and coexistence with user hooks/plugins. Complete for
+  Commons-owned configuration, crash recovery, upgrade, duplicate,
+  coexistence, and uninstall behavior. Native trust/re-trust remains an open
+  host-controlled row that Commons does not claim to automate.
 - **M8.10:** Run real cross-runtime scenarios on macOS and Linux, including
   disconnect, restart, stale cursor, sleep/wake, crash, conflicting lease,
   renewal, fenced release, and direct problem-solving handoff. The Relay,
   daemon, SQLite, CLI, native-hook protocol, and threaded direct-message portion
   is complete through the exact installed npm tarball. The authenticated Codex
-  model-generated file action passes through that exact artifact;
-  authenticated Claude Code/Cline actions and cross-Agent host problem-solving
-  remain in the runtime-specific exit gates.
+  model-generated file action passes through that exact artifact.
+  Authenticated Claude Code/Cline actions remain open supplemental rows rather
+  than published support claims. Cross-Agent problem-solving is proven at the
+  durable Commons protocol boundary; model compliance with message content is
+  not a Commons enforcement claim. Complete under ADR 0043.
 - **M8.11:** Publish an honest capability matrix: `works with`, `automatic
   lifecycle`, and `passive wake` are separate claims. Complete; see
   `docs/testing/runtime-capability-matrix.md`.
 
-**Exit gate:** all claimed runtimes pass real E2E and lifecycle recovery; no
-support claim depends only on copying a Skill file.
+**Exit gate:** complete. All published runtime capabilities pass exact-artifact
+E2E and lifecycle recovery; no support claim depends only on copying a Skill
+file. Provider-authenticated and native-trust rows outside the published claim
+remain visibly open under ADR 0043.
 
 ### Milestone 9 - Console and all remaining Python tooling
 

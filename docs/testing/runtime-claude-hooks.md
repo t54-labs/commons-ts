@@ -199,8 +199,9 @@ The M8.6 boundary includes:
 The final item proves native discovery, exec-form execution, startup, prompt,
 resume, stable identity, and failure-idle behavior. It does not pretend that a
 real model-generated `PreToolUse` was observed. That authenticated host-tool
-scenario, real compaction, configuration precedence, sleep/wake, and
-cross-runtime handoff remain release gates in M8.9-M8.10.
+scenario remains supplemental host evidence under ADR 0043. Exact-package
+compaction, configuration precedence, sleep/wake, and cross-runtime protocol
+handoff remain release-blocking where the capability matrix claims them.
 
 ## What this does not prove
 
@@ -211,8 +212,8 @@ cross-runtime handoff remain release gates in M8.9-M8.10.
 - Native lifecycle integration does not prove model compliance with the
   Skill's higher-level planning and handoff rules.
 - Recorded and exact-package subagent tests prove identity and lease isolation;
-  a model-generated native subagent run remains part of the authenticated M8.10
-  matrix.
+  a model-generated native subagent run remains supplemental authenticated-host
+  evidence rather than a published Commons enforcement claim.
 - Claude Code versions other than `2.1.221`, managed-settings precedence, and
   authenticated real tool calls are not in the current claim.
 - General availability for independent TypeScript adopters remains gated by

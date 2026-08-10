@@ -206,9 +206,10 @@ The M8.7 boundary includes:
   next startup, resume, or prompt hook. It cannot wake a stopped Cline process,
   inject into the current interactive turn, expose message content, or ACK the
   Relay inbox.
-- An authenticated model-generated Cline tool call, sleep/wake, Linux, version
-  range, default/custom/project host discovery, a reproducible native harness,
-  and cross-runtime handoff remain M8.9-M8.10 gates.
+- An authenticated model-generated Cline tool call remains supplemental host
+  evidence under ADR 0043. Exact-package sleep/wake, Linux, claimed-version
+  discovery, hook execution, and cross-runtime protocol handoff remain
+  release-blocking where the capability matrix marks them supported.
 - General availability for independent TypeScript adopters remains gated by
   later hardening, packaging, and clean-room release tests. T54 production
   rollout is outside this Roadmap.
