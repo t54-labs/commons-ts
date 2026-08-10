@@ -5,17 +5,42 @@ import {describe, expect, it} from "vitest";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 
-describe("Relay container candidate documentation", () => {
-  it("consumes the retained release candidate instead of packing a clean checkout", () => {
+describe("self-hosting documentation", () => {
+  it("uses the retained candidate and prepared Console bytes", () => {
     const documentation = readFileSync(
-      resolve(repositoryRoot, "docs/deployment/relay-container.md"),
+      resolve(repositoryRoot, "docs/deployment/self-hosting.md"),
       "utf8",
     );
 
     expect(documentation).toContain("npm run check:release:candidate");
     expect(documentation).toContain("SHA256SUMS");
-    expect(documentation).toContain("agent-commons-0.5.0-alpha.0.tgz");
-    expect(documentation).toContain("$CONTAINER_CONTEXT/agent-commons.tgz");
+    expect(documentation).toContain("prepare-context.mjs");
+    expect(documentation).toContain("artifact-manifest.json");
     expect(documentation).not.toMatch(/^npm pack\b/mu);
+  });
+
+  it("documents private tokens, TLS, durability, graceful stop, and generation restore", () => {
+    const documentation = readFileSync(
+      resolve(repositoryRoot, "docs/deployment/self-hosting.md"),
+      "utf8",
+    );
+
+    for (const required of [
+      "COMMONS_RELAY_TOKEN_FILE",
+      "COMMONS_CONSOLE_TOKEN_FILE",
+      "127.0.0.1:8080",
+      "proxy_buffering off",
+      "/data/relay/relay.db",
+      "/data/backups/relay.db.generations",
+      "--profile tools run --rm backup",
+      "--profile tools run --rm restore",
+      "stop --timeout 30 console relay",
+      "/home/node/.commons",
+      "--user 1000:1000",
+    ]) {
+      expect(documentation).toContain(required);
+    }
+    expect(documentation).toContain("Never delete a live `-wal` or `-shm`");
+    expect(documentation).toContain("does not push images");
   });
 });
