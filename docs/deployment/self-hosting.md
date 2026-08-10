@@ -24,6 +24,7 @@ The named volume stores:
 
 ```text
 /data/relay/relay.db
+/data/relay/relay.db.maintenance-mutex.db
 /data/backups/relay.db
 /data/backups/relay.db.generations/generation-*.sqlite3
 ```
@@ -182,7 +183,8 @@ signal lets the Relay issue a Secure Console session cookie.
 
 The backup command is online-safe. It asks SQLite for a consistent copy,
 verifies integrity, publishes an immutable generation, then atomically replaces
-the manifest:
+the manifest. The Relay lifetime and online backups hold a shared maintenance
+mutex, so they can run together while excluding restore:
 
 ```bash
 docker compose \
@@ -220,12 +222,62 @@ curl --fail http://127.0.0.1:8080/readyz
 
 The restore command resolves and verifies the generation manifest, checks
 SQLite integrity, rejects a busy destination or live sidecars, and atomically
-publishes the restored database. Never delete a live `-wal` or `-shm` file to
-force restoration.
+publishes the restored database. Restore holds the exclusive maintenance mutex
+for the complete operation. A Relay startup cannot cross that boundary: it
+waits for the mutex or fails closed without opening the destination. The mutex
+is a private SQLite lock, so an exited or crashed process releases ownership
+without leaving a stale lockfile. Never delete a live `-wal` or `-shm` file to
+force restoration. The maintenance containers wait at most five seconds for
+this boundary by default, then fail with an actionable busy error instead of
+racing a live process.
 
 Rehearse this flow on a copied volume before every upgrade. Keep the previous
 image digests, complete backup generation, operator, maintenance window, abort
 thresholds, and observed recovery time with the upgrade record.
+
+## Backup retention and pruning
+
+Commons does not delete backup generations automatically. Automation cannot
+know the team's off-host retention, legal hold, or rollback window. Define a
+host policy that retains at least the generation named by the current manifest,
+the pre-upgrade generation, and one independently copied off-host generation.
+
+Prune only during a recorded maintenance window after all of the following are
+true:
+
+1. the current manifest and every retained generation pass checksum and SQLite
+   integrity verification;
+2. the pre-upgrade generation has been copied to storage outside the Docker
+   volume;
+3. no backup or restore command is running;
+4. the candidate generation is not named by any retained manifest or rollback
+   record; and
+5. a second operator has reviewed the exact generation paths.
+
+Do not prune with an unreviewed wildcard and never delete the current manifest
+generation. Record each removed generation digest, size, timestamp, operator,
+and governing retention rule.
+
+## Rollback procedure
+
+An image rollback and a state rollback are different operations. Never start an
+older image against a database that it has not been proven to understand.
+
+1. Stop Console and Relay and retain failure logs plus the current volume.
+2. Select the exact previously accepted image digests and npm tarball.
+3. If the failed version changed durable state, restore the verified
+   pre-upgrade generation into a copied or stopped destination. Do not attempt
+   to reverse schema changes in place.
+4. Start the previous Relay image against the restored destination, then start
+   Console and verify readiness, audit integrity, Agent discovery, one message,
+   and one fenced lease lifecycle.
+5. Roll clients back to the retained exact tarball only when protocol support
+   requires it. Refresh the bundled Skill and runtime adapters, restart Agent
+   sessions, and verify command resolution.
+6. Preserve the failed volume and evidence until the incident review closes.
+
+Practice both image-only and image-plus-state rollback before the adoption
+window. A successful container restart is not sufficient rollback evidence.
 
 ## Graceful stop and restart
 
