@@ -44,6 +44,9 @@ describe("Linux clean-room acceptance", () => {
     );
     expect(args).toContain("linux/amd64");
     expect(args).toContain(
+      "node:24.14.0-bookworm-slim@sha256:4bd6219054c8bebcd26a66bfd8ca0bd6e1024b4b97474c59bb7ee3bbcbef4fe8",
+    );
+    expect(args).toContain(
       `type=bind,src=${values.candidate.directory},dst=/candidate,readonly`,
     );
     expect(args).toContain(

@@ -10,6 +10,10 @@ type JsonObject = Record<string, unknown>;
 
 const linuxImage =
   "node:24.14.0-bookworm-slim@sha256:d8e448a56fc63242f70026718378bd4b00f8c82e78d20eefb199224a4d8e33d8";
+const platformImages = {
+  "linux/amd64": "node:24.14.0-bookworm-slim@sha256:4bd6219054c8bebcd26a66bfd8ca0bd6e1024b4b97474c59bb7ee3bbcbef4fe8",
+  "linux/arm64": "node:24.14.0-bookworm-slim@sha256:b3e8b37cd3102ef30c77d039f15baffe72c18fa23058c6e18b75a2e2faaad2e3",
+} as const;
 const reportPrefix = "COMMONS_M12_LINUX_REPORT=";
 
 export interface CleanRoomCandidate {
@@ -88,6 +92,7 @@ export function linuxCleanRoomDockerArguments(
   harness: string,
   platform?: "linux/amd64" | "linux/arm64",
 ): string[] {
+  const selectedImage = platform ? platformImages[platform] : linuxImage;
   const script = `
 set -eu
 export HOME=/home/node
@@ -123,7 +128,7 @@ npm_1119 uninstall --global agent-commons --loglevel=error >/dev/null
 test ! -e /home/node/.local/bin/commons
 EXPECTED_VERSION=${JSON.stringify(candidate.version)} \
 EXPECTED_SHA256=${JSON.stringify(candidate.sha256)} \
-IMAGE=${JSON.stringify(linuxImage)} \
+IMAGE=${JSON.stringify(selectedImage)} \
 node --input-type=module <<'NODE'
 import {readFileSync} from "node:fs";
 const read = (name) => JSON.parse(readFileSync("/home/node/evidence/" + name + ".json", "utf8"));
@@ -178,7 +183,7 @@ NODE
     `type=bind,src=${candidate.directory},dst=/candidate,readonly`,
     "--mount",
     `type=bind,src=${harness},dst=/harness/adopter-workflow-runner.mjs,readonly`,
-    linuxImage,
+    selectedImage,
     "sh",
     "-euc",
     script,
