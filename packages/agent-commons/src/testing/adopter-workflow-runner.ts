@@ -14,6 +14,7 @@ import {
 import {createServer as createNetServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
+import {fileURLToPath} from "node:url";
 
 type JsonObject = Record<string, unknown>;
 
@@ -30,7 +31,8 @@ interface CliResult {
   stdout: string;
 }
 
-const cliEntrypoint = process.env["COMMONS_TEST_CLI_ENTRYPOINT"];
+const cliEntrypoint = process.env["COMMONS_TEST_CLI_ENTRYPOINT"]
+  ?? fileURLToPath(new URL("../cli/commons.js", import.meta.url));
 const projectId = "m12-clean-room";
 const remoteName = "clean-room";
 const maximumOutputBytes = 16 * 1024 * 1024;
@@ -247,54 +249,99 @@ function registerRemoteAgent(
   return agent;
 }
 
-function verifyLocalAndDisabled(root: string): JsonObject {
+async function verifyLocalAndDisabled(root: string): Promise<JsonObject> {
   const target = createAgentEnvironment(root, "scope");
   const localWorkspace = join(root, "local-workspace");
   const disabledWorkspace = join(root, "disabled-workspace");
+  const canaryToken = join(root, "scope-canary-token");
   mkdirSync(localWorkspace, {mode: 0o700});
   mkdirSync(disabledWorkspace, {mode: 0o700});
-  runJson(target, ["user", "set", "--name", "Local Adopter"]);
-  const local = runJson(target, [
-    "scope",
-    "enroll",
-    "--workspace",
-    localWorkspace,
-    "--mode",
-    "local",
-    "--scope",
-    "personal",
-  ]);
-  assert.equal(local["mode"], "local");
-  const agent = runJson(target, [
-    "agent",
-    "register",
-    "--runtime",
-    "codex",
-    "--workspace",
-    localWorkspace,
-    "--name",
-    "scope-proof",
-  ]);
-  assert.equal(agent["runtime"], "codex");
-  assert.match(String(agent["name"]), /^Local Adopter-/u);
-  const disabled = runJson(target, [
-    "scope",
-    "enroll",
-    "--workspace",
-    disabledWorkspace,
-    "--mode",
-    "disabled",
-  ]);
-  assert.equal(disabled["mode"], "disabled");
-  const resolvedDisabled = runJson(target, [
-    "scope",
-    "resolve",
-    "--workspace",
-    disabledWorkspace,
-  ]);
-  assert.equal(resolvedDisabled["mode"], "disabled");
-  assert.equal(resolvedDisabled["remote"], null);
-  return {disabled: true, local: true, local_agents: 1};
+  writeFileSync(canaryToken, `${randomBytes(32).toString("hex")}\n`, {mode: 0o600});
+  let networkConnections = 0;
+  const canary = createNetServer((socket) => {
+    networkConnections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    canary.once("error", rejectListen);
+    canary.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  try {
+    const address = canary.address();
+    assert.ok(address !== null && typeof address === "object");
+    runJson(target, ["user", "set", "--name", "Local Adopter"]);
+    runJson(target, [
+      "remote",
+      "add",
+      "network-canary",
+      "--url",
+      `http://127.0.0.1:${String(address.port)}`,
+      "--token-file",
+      canaryToken,
+      "--project",
+      "must-not-be-contacted",
+    ]);
+    const local = runJson(target, [
+      "scope",
+      "enroll",
+      "--workspace",
+      localWorkspace,
+      "--mode",
+      "local",
+      "--scope",
+      "personal",
+    ]);
+    assert.equal(local["mode"], "local");
+    const resolvedLocal = runJson(target, [
+      "scope",
+      "resolve",
+      "--workspace",
+      localWorkspace,
+    ]);
+    assert.equal(resolvedLocal["mode"], "local");
+    const agent = runJson(target, [
+      "agent",
+      "register",
+      "--runtime",
+      "codex",
+      "--workspace",
+      localWorkspace,
+      "--name",
+      "scope-proof",
+    ]);
+    assert.equal(agent["runtime"], "codex");
+    assert.match(String(agent["name"]), /^Local Adopter-/u);
+    JSON.parse(runCli(target, ["inbox", "--agent", String(agent["agent_id"])]).stdout);
+    const disabled = runJson(target, [
+      "scope",
+      "enroll",
+      "--workspace",
+      disabledWorkspace,
+      "--mode",
+      "disabled",
+    ]);
+    assert.equal(disabled["mode"], "disabled");
+    const resolvedDisabled = runJson(target, [
+      "scope",
+      "resolve",
+      "--workspace",
+      disabledWorkspace,
+    ]);
+    assert.equal(resolvedDisabled["mode"], "disabled");
+    assert.equal(resolvedDisabled["remote"], null);
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
+    assert.equal(networkConnections, 0, "local or disabled scope contacted a configured Relay");
+    return {
+      disabled: true,
+      local: true,
+      local_agents: 1,
+      network_canary_connections: networkConnections,
+    };
+  } finally {
+    await new Promise<void>((resolveClose, rejectClose) => {
+      canary.close((error) => error ? rejectClose(error) : resolveClose());
+    });
+  }
 }
 
 async function verifyRemoteCollaboration(root: string): Promise<JsonObject> {
@@ -588,7 +635,7 @@ async function main(): Promise<void> {
   realpathSync(cli);
   const root = mkdtempSync(join(tmpdir(), "commons-adopter-workflow-"));
   try {
-    const scopes = verifyLocalAndDisabled(root);
+    const scopes = await verifyLocalAndDisabled(root);
     const remote = await verifyRemoteCollaboration(root);
     process.stdout.write(`${JSON.stringify({
       ok: true,
