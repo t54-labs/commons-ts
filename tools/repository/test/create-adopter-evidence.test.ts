@@ -1,6 +1,10 @@
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {describe, expect, it} from "vitest";
 import {
   containsPrivateEvidence,
+  readEvidenceReport,
   validateSelfHostingAcceptance,
 } from "../src/create-adopter-evidence.ts";
 
@@ -41,5 +45,25 @@ describe("M12 adopter evidence privacy", () => {
       .toThrow("did not prove a Relay crash restart");
     expect(() => validateSelfHostingAcceptance({...report, tls_proxy: false}))
       .toThrow("did not prove tls_proxy");
+  });
+
+  it("reads pretty JSON reports and compact JSON after command logs", () => {
+    const root = mkdtempSync(join(tmpdir(), "commons-evidence-report-"));
+    try {
+      const pretty = join(root, "pretty.json");
+      const logged = join(root, "logged.txt");
+      writeFileSync(pretty, `${JSON.stringify({ok: true, architecture: "arm64"}, null, 2)}\n`);
+      writeFileSync(logged, `build output\n${JSON.stringify({ok: true, architecture: "x64"})}\n`);
+      expect(readEvidenceReport(pretty, "pretty report")).toMatchObject({
+        ok: true,
+        architecture: "arm64",
+      });
+      expect(readEvidenceReport(logged, "logged report")).toMatchObject({
+        ok: true,
+        architecture: "x64",
+      });
+    } finally {
+      rmSync(root, {force: true, recursive: true});
+    }
   });
 });

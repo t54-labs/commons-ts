@@ -68,8 +68,13 @@ function readJson(path: string, label: string): JsonObject {
   return object(JSON.parse(readFileSync(regularFile(path, label), "utf8")) as unknown, label);
 }
 
-function readReport(path: string, label: string): JsonObject {
+export function readEvidenceReport(path: string, label: string): JsonObject {
   const contents = readFileSync(regularFile(path, label), "utf8");
+  try {
+    return object(JSON.parse(contents) as unknown, label);
+  } catch {
+    // Command logs can precede one final compact JSON report.
+  }
   for (const line of contents.split("\n").reverse()) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
@@ -223,10 +228,10 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
   if (current.package !== `${String(packageJson["name"])}@${String(packageJson["version"])}`) {
     throw new Error("candidate package differs from current source package");
   }
-  const macos = readReport(inputs.macosReport, "macOS report");
-  const linux = inputs.linuxReports.map((path) => readReport(path, "Linux report"));
-  const upgrade = readReport(inputs.upgradeReport, "upgrade report");
-  const selfHosting = readReport(inputs.selfHostingReport, "self-hosting report");
+  const macos = readEvidenceReport(inputs.macosReport, "macOS report");
+  const linux = inputs.linuxReports.map((path) => readEvidenceReport(path, "Linux report"));
+  const upgrade = readEvidenceReport(inputs.upgradeReport, "upgrade report");
+  const selfHosting = readEvidenceReport(inputs.selfHostingReport, "self-hosting report");
   assertReportIdentity(macos, current, "macOS report");
   for (const report of linux) {
     assertReportIdentity(report, current, "Linux report");
