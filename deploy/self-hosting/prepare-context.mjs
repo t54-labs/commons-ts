@@ -1011,6 +1011,14 @@ function main() {
       copyBuildInput(
         repositoryRoot,
         temporary,
+        "deploy/self-hosting/tls-smoke-proxy.mjs",
+        "tls-smoke-proxy.mjs",
+        [],
+        0o755,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
         "deploy/self-hosting/.env.example",
         ".env.example",
         [],

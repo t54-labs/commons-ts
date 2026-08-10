@@ -8,7 +8,7 @@ operator does not need the Commons source checkout to use it.
 ## Requirements
 
 - Docker Engine with Compose v2;
-- Node.js 24 for the host-side preflight and smoke scripts; and
+- Node.js 24 and OpenSSL for the host-side preflight and smoke scripts; and
 - a trusted TLS reverse proxy for every non-local deployment.
 
 The Relay is private inside the Compose network. The Console binds to
@@ -46,8 +46,9 @@ docker compose --env-file ../commons-self-hosting.env -f ./compose.yaml up --det
 ```
 
 The complete destructive smoke test creates an isolated Compose project and
-volume, proves non-root execution, health, login, writes, backup, restore, and
-restart recovery, then removes only its own resources:
+volume, proves non-root execution, health, HTTPS reverse proxying, login,
+`SIGKILL` recovery, writes, backup, restore, and restart recovery, then removes
+only its own resources:
 
 ```bash
 ./smoke.sh

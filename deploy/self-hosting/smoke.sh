@@ -25,6 +25,10 @@ export COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS="86400"
 
 TEMPORARY="$(mktemp -d "${TMPDIR:-/tmp}/commons-m114-smoke.XXXXXX")"
 cleanup() {
+  if [[ -n "${TLS_PROXY_PID:-}" ]]; then
+    kill "$TLS_PROXY_PID" >/dev/null 2>&1 || true
+    wait "$TLS_PROXY_PID" >/dev/null 2>&1 || true
+  fi
   docker compose -f "$COMPOSE_FILE" --profile tools down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TEMPORARY"
 }
@@ -76,6 +80,49 @@ node -e "Promise.all([
   if (!health.ok || !ready.ok || !app.ok || !(await app.text()).includes('<div id=\"root\"></div>')) process.exit(1);
 }).catch(() => process.exit(1))"
 
+export COMMONS_TLS_PROXY_PORT="$(node - <<'NODE'
+const net = require("node:net");
+const server = net.createServer();
+server.listen(0, "127.0.0.1", () => {
+  process.stdout.write(String(server.address().port));
+  server.close();
+});
+NODE
+)"
+export COMMONS_TLS_CERT_FILE="$TEMPORARY/tls-cert.pem"
+export COMMONS_TLS_KEY_FILE="$TEMPORARY/tls-key.pem"
+openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 1 \
+  -subj "/CN=localhost" \
+  -keyout "$COMMONS_TLS_KEY_FILE" \
+  -out "$COMMONS_TLS_CERT_FILE" >/dev/null 2>&1
+chmod 0600 "$COMMONS_TLS_KEY_FILE"
+node "$SELF_HOSTING_DIRECTORY/tls-smoke-proxy.mjs" > "$TEMPORARY/tls-proxy.log" 2>&1 &
+TLS_PROXY_PID=$!
+TLS_PROXY_PORT="$COMMONS_TLS_PROXY_PORT" node - <<'NODE'
+const https = require("node:https");
+const deadline = Date.now() + 15_000;
+const request = () => new Promise((resolve, reject) => {
+  https.get({host: "127.0.0.1", path: "/readyz", port: Number(process.env.TLS_PROXY_PORT), rejectUnauthorized: false}, (response) => {
+    response.resume();
+    response.once("end", () => response.statusCode === 200 ? resolve() : reject(new Error(`TLS proxy returned ${response.statusCode}`)));
+  }).once("error", reject);
+});
+(async () => {
+  for (;;) {
+    try {
+      await request();
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE
+
 CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" node - <<'NODE'
 const {readFileSync} = require("node:fs");
 const token = readFileSync(process.env.CONSOLE_TOKEN_FILE, "utf8").trim();
@@ -116,6 +163,37 @@ async function post(path, body) {
   });
   writeFileSync(process.env.STATE_FILE, JSON.stringify({agent_id: agent.agent_id, before: before.message_id}));
 })().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE
+
+compose kill --signal SIGKILL relay >/dev/null
+wait_ready
+[[ "$(compose ps --format json relay | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).Health))})')" == "healthy" ]]
+
+RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
+const {readFileSync, writeFileSync} = require("node:fs");
+const token = readFileSync(process.env.RELAY_TOKEN_FILE, "utf8").trim();
+const state = JSON.parse(readFileSync(process.env.STATE_FILE, "utf8"));
+fetch(`http://127.0.0.1:${process.env.CONSOLE_PORT}/v1/messages`, {
+  method: "POST",
+  headers: {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+    "X-Commons-Project": "m114-smoke",
+  },
+  body: JSON.stringify({
+    sender_agent_id: state.agent_id,
+    recipient: "broadcast",
+    message_type: "status",
+    body: "after-crash-recovery-marker",
+  }),
+}).then(async (response) => {
+  if (!response.ok) throw new Error(`post-crash write failed with ${response.status}`);
+  const message = await response.json();
+  writeFileSync(process.env.STATE_FILE, JSON.stringify({...state, crash: message.message_id}));
+}).catch((error) => {
   console.error(error.message);
   process.exit(1);
 });
@@ -168,6 +246,11 @@ const archive = (messageId) => fetch(
   const beforeBody = await before.json();
   if (!before.ok || beforeBody.body !== "before-backup-marker") {
     throw new Error("pre-backup message was not restored");
+  }
+  const crash = await archive(state.crash);
+  const crashBody = await crash.json();
+  if (!crash.ok || crashBody.body !== "after-crash-recovery-marker") {
+    throw new Error("post-crash message was not restored");
   }
   const after = await archive(state.after);
   const afterBody = await after.json();

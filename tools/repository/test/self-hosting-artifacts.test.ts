@@ -154,6 +154,7 @@ function sourceRepository(root: string): {identity: SourceIdentity; source: stri
     "deploy/self-hosting/compose.yaml",
     "deploy/self-hosting/preflight.mjs",
     "deploy/self-hosting/smoke.sh",
+    "deploy/self-hosting/tls-smoke-proxy.mjs",
   ]) {
     const destination = join(source, path);
     mkdirSync(resolve(destination, ".."), {recursive: true});
@@ -530,6 +531,7 @@ describe("self-hosting artifacts", () => {
         expect.objectContaining({context_path: "compose.yaml"}),
         expect.objectContaining({context_path: "preflight.mjs"}),
         expect.objectContaining({context_path: "smoke.sh"}),
+        expect.objectContaining({context_path: "tls-smoke-proxy.mjs"}),
         expect.objectContaining({context_path: ".env.example"}),
         expect.objectContaining({context_path: "README.md"}),
       ]),
@@ -561,6 +563,7 @@ describe("self-hosting artifacts", () => {
       "compose.yaml",
       "preflight.mjs",
       "smoke.sh",
+      "tls-smoke-proxy.mjs",
       ".env.example",
       "README.md",
     ]) {
@@ -594,6 +597,7 @@ describe("self-hosting artifacts", () => {
     );
     expect(statSync(join(output, "preflight.mjs")).mode & 0o111).not.toBe(0);
     expect(statSync(join(output, "smoke.sh")).mode & 0o111).not.toBe(0);
+    expect(statSync(join(output, "tls-smoke-proxy.mjs")).mode & 0o111).not.toBe(0);
     const consoleDockerfile = readFileSync(join(output, "console.Dockerfile"), "utf8");
     expect(consoleDockerfile).toContain("COPY console-dist/ /srv/console/");
     expect(consoleDockerfile).toContain(
@@ -1023,6 +1027,10 @@ describe("self-hosting artifacts", () => {
     expect(smoke).toContain("pre-backup message was not restored");
     expect(smoke).toContain("post-backup message survived restore");
     expect(smoke).toContain('afterBody.error_code !== "message_not_found"');
+    expect(smoke).toContain("openssl req -x509");
+    expect(smoke).toContain("compose kill --signal SIGKILL relay");
+    expect(smoke).toContain("after-crash-recovery-marker");
+    expect(smoke).toContain("post-crash message was not restored");
     expect(smoke).toContain('COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"');
     expect(smoke).toContain('CONTEXT_ARGUMENT="${1:-$SELF_HOSTING_DIRECTORY}"');
   });
