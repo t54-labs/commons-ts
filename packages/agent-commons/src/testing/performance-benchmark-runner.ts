@@ -814,6 +814,50 @@ function runCommand(
   return result.stdout.trim();
 }
 
+function prepareContainerBuildContext(
+  temporaryRoots: string[],
+  releaseCandidate: VerifiedReleaseCandidate,
+): string {
+  const root = mkdtempSync(join(tmpdir(), "commons-performance-container-"));
+  temporaryRoots.push(root);
+  const consoleArtifact = join(root, "console-artifact");
+  const context = join(root, "build-context");
+  const npmExecPath = process.env["npm_execpath"];
+  if (!npmExecPath || !existsSync(npmExecPath)) {
+    throw new Error("npm_execpath is required to build the provenance-bound performance image");
+  }
+  const assembler = join(repositoryRoot, "deploy", "self-hosting", "prepare-context.mjs");
+  const consoleBundle = join(repositoryRoot, "apps", "console", "dist");
+  runCommand(process.execPath, [npmExecPath, "run", "build:console"], {
+    cwd: repositoryRoot,
+    environmentHome: root,
+  });
+  runCommand(process.execPath, [
+    assembler,
+    "--prepare-console",
+    "--console-dist",
+    consoleBundle,
+    "--output-dir",
+    consoleArtifact,
+  ], {
+    cwd: repositoryRoot,
+    environmentHome: root,
+  });
+  runCommand(process.execPath, [
+    assembler,
+    "--candidate-dir",
+    dirname(releaseCandidate.path),
+    "--console-dist",
+    consoleArtifact,
+    "--output-dir",
+    context,
+  ], {
+    cwd: repositoryRoot,
+    environmentHome: root,
+  });
+  return context;
+}
+
 function benchmarkContainer(
   temporaryRoots: string[],
   imageTags: string[],
@@ -827,14 +871,11 @@ function benchmarkContainer(
   if (dockerProbe.error || dockerProbe.status !== 0) {
     throw new Error("Docker is required for the M10.7 container benchmark");
   }
-  const context = mkdtempSync(join(tmpdir(), "commons-performance-container-"));
-  temporaryRoots.push(context);
+  const context = prepareContainerBuildContext(temporaryRoots, releaseCandidate);
   const canonicalTarball = join(context, "agent-commons.tgz");
-  copyFileSync(releaseCandidate.path, canonicalTarball);
   if (sha256File(canonicalTarball) !== releaseCandidate.evidence.sha256) {
-    throw new Error("copied release candidate digest differs from the verified artifact");
+    throw new Error("prepared release candidate digest differs from the verified artifact");
   }
-  copyFileSync(join(repositoryRoot, "deploy", "container", "Dockerfile"), join(context, "Dockerfile"));
 
   const tag = `agent-commons-performance:${String(process.pid)}-${String(Date.now())}`;
   imageTags.push(tag);
@@ -851,7 +892,7 @@ function benchmarkContainer(
     "--build-arg",
     `NODE_IMAGE=${containerBaseImage}`,
     "--file",
-    "Dockerfile",
+    "relay.Dockerfile",
     "--tag",
     tag,
     ".",

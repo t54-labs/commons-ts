@@ -110,6 +110,19 @@ describe("Relay container runtime artifacts", () => {
     expect(dockerfile).toContain('ENTRYPOINT ["commons-relay-entrypoint"]');
   });
 
+  it("benchmarks the provenance-bound self-hosting image context", () => {
+    const runner = readFileSync(
+      resolve(repositoryRoot, "packages/agent-commons/src/testing/performance-benchmark-runner.ts"),
+      "utf8",
+    );
+    expect(runner).toContain('"deploy", "self-hosting", "prepare-context.mjs"');
+    expect(runner).toContain('"--prepare-console"');
+    expect(runner).toContain('"relay.Dockerfile"');
+    expect(runner).not.toContain(
+      'copyFileSync(join(repositoryRoot, "deploy", "container", "Dockerfile")',
+    );
+  });
+
   it("loads distinct Relay and Console secrets without exposing them", () => {
     const root = temporaryDirectory();
     const bin = join(root, "bin");

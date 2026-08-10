@@ -3,11 +3,12 @@
 ## Purpose
 
 The M10.7 gate measures the TypeScript CLI and Relay against explicit absolute
-budgets and the frozen Python 0.4 baseline. It also installs the retained,
-verified npm release candidate into the non-root container. The gate fails on
-a dirty worktree, source/candidate identity mismatch, checksum mismatch,
-missing oracle, missing Docker daemon, command error, container mismatch, or
-budget violation.
+budgets and the frozen Python 0.4 baseline. It also assembles the same
+provenance-bound self-hosting context used by operators and installs the
+retained, verified npm release candidate into the non-root Relay container. The
+gate fails on a dirty worktree, source/candidate identity mismatch, checksum
+mismatch, non-reproducible Console bytes, missing oracle, missing Docker daemon,
+command error, container mismatch, or budget violation.
 
 Run it from the repository root with Node.js 24.14.0, npm 11.19.0, Docker, and
 the verified Python oracle:
@@ -44,9 +45,11 @@ The runner exercises:
   active;
 - process RSS growth and final SQLite size; and
 - the retained release-candidate tarball, verified against `SHA256SUMS` and
-  `RELEASE-CANDIDATE.json`, installed into the pinned Node 24 slim image,
-  followed by image-size, image-ID, non-root-user, and
-  `commons version --json` checks.
+  `RELEASE-CANDIDATE.json`, combined with an independently rebuilt and sealed
+  Console artifact through `deploy/self-hosting/prepare-context.mjs`, then
+  installed from that exact context into the pinned Node 24 slim image,
+  followed by image-size, image-ID, non-root-user, and `commons version --json`
+  checks.
 
 TypeScript and Python external Relays receive independent byte copies of the
 closed fixture database. This prevents one implementation's startup writes
