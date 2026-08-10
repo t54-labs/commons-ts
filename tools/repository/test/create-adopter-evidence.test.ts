@@ -5,6 +5,7 @@ import {describe, expect, it} from "vitest";
 import {
   containsPrivateEvidence,
   readEvidenceReport,
+  validateMacosAcceptance,
   validateSelfHostingAcceptance,
 } from "../src/create-adopter-evidence.ts";
 
@@ -52,7 +53,10 @@ describe("M12 adopter evidence privacy", () => {
     try {
       const pretty = join(root, "pretty.json");
       const logged = join(root, "logged.txt");
-      writeFileSync(pretty, `${JSON.stringify({ok: true, architecture: "arm64"}, null, 2)}\n`);
+      writeFileSync(
+        pretty,
+        `build output\n${JSON.stringify({ok: true, architecture: "arm64"}, null, 2)}\n`,
+      );
       writeFileSync(logged, `build output\n${JSON.stringify({ok: true, architecture: "x64"})}\n`);
       expect(readEvidenceReport(pretty, "pretty report")).toMatchObject({
         ok: true,
@@ -65,5 +69,35 @@ describe("M12 adopter evidence privacy", () => {
     } finally {
       rmSync(root, {force: true, recursive: true});
     }
+  });
+
+  it("validates the nested exact-package macOS report", () => {
+    const report = {
+      exact_tarball: true,
+      retained_release_candidate: true,
+      matrix: {
+        ok: true,
+        platform: "exact-package-darwin",
+        architecture: "arm64",
+        node: "v24.14.0",
+        runtimes: ["codex", "claude-code", "cline"],
+      },
+      adopter_workflow: {
+        ok: true,
+        scopes: {
+          local: true,
+          disabled: true,
+          network_canary_connections: 0,
+        },
+      },
+    };
+    expect(validateMacosAcceptance(report)).toMatchObject({
+      platform: "exact-package-darwin",
+      architecture: "arm64",
+    });
+    expect(() => validateMacosAcceptance({
+      ...report,
+      matrix: {...report.matrix, runtimes: ["codex", "cline"]},
+    })).toThrow("omitted a claimed runtime");
   });
 });

@@ -75,7 +75,16 @@ export function readEvidenceReport(path: string, label: string): JsonObject {
   } catch {
     // Command logs can precede one final compact JSON report.
   }
-  for (const line of contents.split("\n").reverse()) {
+  const lines = contents.trimEnd().split("\n");
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index] ?? "";
+    if (line.trimStart().startsWith("{")) {
+      try {
+        return object(JSON.parse(lines.slice(index).join("\n")) as unknown, label);
+      } catch {
+        // A compact report can be followed by an ordinary human summary line.
+      }
+    }
     const trimmed = line.trim();
     if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) continue;
     try {
@@ -214,6 +223,34 @@ function markdownSupportMatrix(macos: JsonObject, linux: JsonObject[]): string {
   ].join("\n");
 }
 
+export function validateMacosAcceptance(report: Record<string, unknown>): JsonObject {
+  if (report["exact_tarball"] !== true || report["retained_release_candidate"] !== true) {
+    throw new Error("macOS report did not use the retained exact tarball");
+  }
+  const matrix = object(report["matrix"], "macOS runtime matrix");
+  if (
+    matrix["ok"] !== true
+    || matrix["platform"] !== "exact-package-darwin"
+    || matrix["architecture"] !== "arm64"
+  ) throw new Error("macOS report has an unexpected runtime matrix");
+  const runtimes = array(matrix["runtimes"], "macOS runtimes").map(String);
+  if (
+    runtimes.length !== 3
+    || !runtimes.includes("codex")
+    || !runtimes.includes("claude-code")
+    || !runtimes.includes("cline")
+  ) throw new Error("macOS report omitted a claimed runtime");
+  const adopter = object(report["adopter_workflow"], "macOS adopter workflow");
+  const scopes = object(adopter["scopes"], "macOS scope evidence");
+  if (
+    adopter["ok"] !== true
+    || scopes["local"] !== true
+    || scopes["disabled"] !== true
+    || scopes["network_canary_connections"] !== 0
+  ) throw new Error("macOS report omitted collaboration or zero-network scope evidence");
+  return matrix;
+}
+
 export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject {
   const repositoryRoot = realDirectory(inputs.repositoryRoot, "repository root");
   const current = candidate(inputs.candidateDirectory);
@@ -233,6 +270,7 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
   const upgrade = readEvidenceReport(inputs.upgradeReport, "upgrade report");
   const selfHosting = readEvidenceReport(inputs.selfHostingReport, "self-hosting report");
   assertReportIdentity(macos, current, "macOS report");
+  const macosMatrix = validateMacosAcceptance(macos);
   for (const report of linux) {
     assertReportIdentity(report, current, "Linux report");
     if (report["source_checkout_mounted"] !== false) {
@@ -246,9 +284,6 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
     upgrade["baseline"] !== baseline.package
     || upgrade["baseline_sha256"] !== baseline.digest
   ) throw new Error("upgrade report differs from baseline candidate");
-  if (String(macos["platform"]) !== "exact-package-darwin") {
-    throw new Error("macOS report has an unexpected platform");
-  }
   if (linux.some((report) => report["platform"] !== "linux")) {
     throw new Error("Linux clean-room reports must identify Linux");
   }
@@ -326,7 +361,7 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
     copyFileSync(join(kit, "CONSOLE-ARTIFACT.json"), join(reservation.temporary, "CONSOLE-ARTIFACT.json"));
     writeFileSync(
       join(reservation.temporary, "SUPPORT-MATRIX.md"),
-      markdownSupportMatrix(macos, linux),
+      markdownSupportMatrix(macosMatrix, linux),
       {mode: 0o644},
     );
     writeFileSync(
