@@ -40,11 +40,11 @@ import {relative, resolve, sep} from "node:path";
 
 const root = resolve(process.cwd());
 const mode = process.argv[2];
-const expectedRevision = process.argv[3];
-const expectedVersion = process.argv[4];
-const expectedSource = process.argv[5];
+const requestedRevision = process.argv[3];
+const requestedVersion = process.argv[4];
+const requestedSource = process.argv[5];
 const consoleDirectory = process.argv[6] ?? "console-dist";
-if (!new Set(["relay", "console"]).has(mode)) throw new Error("invalid image verification mode");
+if (!new Set(["kit", "relay", "console"]).has(mode)) throw new Error("invalid artifact verification mode");
 if (!new Set(["console", "console-dist"]).has(consoleDirectory)) {
   throw new Error("invalid Console context directory");
 }
@@ -85,6 +85,11 @@ if (manifest.format !== "agent-commons-self-hosting-context" || manifest.version
 const source = object(manifest.source, "source identity");
 const packageSection = object(manifest.package, "package manifest");
 const packageIdentity = object(packageSection.identity, "release candidate identity");
+const packageMatch = /^agent-commons@(.+)$/u.exec(packageIdentity.package);
+if (!packageMatch) throw new Error("release candidate package identity is invalid");
+const expectedRevision = mode === "kit" ? source.commit : requestedRevision;
+const expectedVersion = mode === "kit" ? packageMatch[1] : requestedVersion;
+const expectedSource = mode === "kit" ? manifest.source_repository : requestedSource;
 if (
   source.commit !== expectedRevision
   || packageIdentity.package !== "agent-commons@" + expectedVersion
@@ -112,15 +117,16 @@ if (
 for (const input of manifest.build_inputs) {
   if (input.images.includes(mode)) verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
 }
-for (const input of manifest.operator_files) {
-  verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
-}
-if (mode === "relay") {
+if (mode === "kit") {
+  for (const input of manifest.operator_files) {
+    verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
+  }
+} else if (mode === "relay") {
   verifyFile({path: packageSection.context_filename, sha256: packageSection.sha256, size_bytes: packageSection.bytes});
   const install = object(manifest.relay_install, "Relay install manifest");
   verifyFile({path: install.package_json, sha256: install.package_json_sha256, size_bytes: install.package_json_bytes});
   verifyFile({path: install.package_lock, sha256: install.package_lock_sha256, size_bytes: install.package_lock_bytes});
-} else {
+} else if (mode === "console") {
   for (const entry of manifest.console.files) verifyFile({...entry, path: consoleDirectory + "/" + entry.path});
 }
 process.stdout.write(JSON.stringify({ok: true, mode, revision: expectedRevision, version: expectedVersion}) + "\\n");

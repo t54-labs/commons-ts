@@ -31,6 +31,7 @@ placeholder, and keep the resulting file at mode `0600`. `COMMONS_BUILD_CONTEXT`
 must be the absolute path to this directory.
 
 ```bash
+node ./verify-build-context.mjs kit
 cp .env.example ../commons-self-hosting.env
 chmod 0600 ../commons-self-hosting.env
 node ./preflight.mjs --env-file "$(cd .. && pwd)/commons-self-hosting.env"

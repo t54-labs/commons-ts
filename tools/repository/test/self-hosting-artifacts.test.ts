@@ -580,6 +580,12 @@ describe("self-hosting artifacts", () => {
       );
       expect(verified.status, String(verified.stderr)).toBe(0);
     }
+    const kitVerification = spawnSync(
+      process.execPath,
+      [join(output, "verify-build-context.mjs"), "kit"],
+      {cwd: output, encoding: "utf8"},
+    );
+    expect(kitVerification.status, String(kitVerification.stderr)).toBe(0);
     expect(readFileSync(join(output, "relay.Dockerfile"), "utf8")).toContain(
       `ARG COMMONS_SOURCE_REVISION=\"${values.sourceIdentity.commit}\"`,
     );
@@ -717,10 +723,7 @@ describe("self-hosting artifacts", () => {
       process.execPath,
       [
         join(operatorOutput, "verify-build-context.mjs"),
-        "relay",
-        operatorPrepared.values.sourceIdentity.commit,
-        packageManifest.version,
-        "https://github.com/t54-labs/commons-ts",
+        "kit",
       ],
       {cwd: operatorOutput, encoding: "utf8"},
     );
