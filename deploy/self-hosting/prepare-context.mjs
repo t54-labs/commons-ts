@@ -112,6 +112,9 @@ if (
 for (const input of manifest.build_inputs) {
   if (input.images.includes(mode)) verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
 }
+for (const input of manifest.operator_files) {
+  verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
+}
 if (mode === "relay") {
   verifyFile({path: packageSection.context_filename, sha256: packageSection.sha256, size_bytes: packageSection.bytes});
   const install = object(manifest.relay_install, "Relay install manifest");
@@ -975,6 +978,45 @@ function main() {
         ["console"],
       ),
     ];
+    const operatorFiles = [
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/self-hosting/compose.yaml",
+        "compose.yaml",
+        [],
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/self-hosting/preflight.mjs",
+        "preflight.mjs",
+        [],
+        0o755,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/self-hosting/smoke.sh",
+        "smoke.sh",
+        [],
+        0o755,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/self-hosting/.env.example",
+        ".env.example",
+        [],
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/self-hosting/README.md",
+        "README.md",
+        [],
+      ),
+    ];
     copyConsole(
       consoleDirectory,
       join(temporary, "console-dist"),
@@ -1027,6 +1069,7 @@ function main() {
         },
       },
       build_inputs: buildInputs,
+      operator_files: operatorFiles,
       build_context: {
         verifier: {
           path: "verify-build-context.mjs",

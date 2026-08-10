@@ -149,6 +149,11 @@ function sourceRepository(root: string): {identity: SourceIdentity; source: stri
     "deploy/container/sqlite-maintenance.mjs",
     "deploy/console/Dockerfile",
     "deploy/console/console-server.mjs",
+    "deploy/self-hosting/.env.example",
+    "deploy/self-hosting/README.md",
+    "deploy/self-hosting/compose.yaml",
+    "deploy/self-hosting/preflight.mjs",
+    "deploy/self-hosting/smoke.sh",
   ]) {
     const destination = join(source, path);
     mkdirSync(resolve(destination, ".."), {recursive: true});
@@ -521,6 +526,13 @@ describe("self-hosting artifacts", () => {
         artifact_manifest: "CONSOLE-ARTIFACT.json",
         package: "@agent-commons/console@0.5.0-alpha.0",
       },
+      operator_files: expect.arrayContaining([
+        expect.objectContaining({context_path: "compose.yaml"}),
+        expect.objectContaining({context_path: "preflight.mjs"}),
+        expect.objectContaining({context_path: "smoke.sh"}),
+        expect.objectContaining({context_path: ".env.example"}),
+        expect.objectContaining({context_path: "README.md"}),
+      ]),
     });
     const relayLock = JSON.parse(
       readFileSync(join(output, "relay-package-lock.json"), "utf8"),
@@ -546,6 +558,11 @@ describe("self-hosting artifacts", () => {
       "console.Dockerfile",
       "console-server.mjs",
       "console-dist/index.html",
+      "compose.yaml",
+      "preflight.mjs",
+      "smoke.sh",
+      ".env.example",
+      "README.md",
     ]) {
       expect(readFileSync(join(output, required)).length).toBeGreaterThan(0);
     }
@@ -569,6 +586,8 @@ describe("self-hosting artifacts", () => {
     expect(readFileSync(join(output, "console.Dockerfile"), "utf8")).toContain(
       'org.opencontainers.image.version="${COMMONS_PACKAGE_VERSION}"',
     );
+    expect(statSync(join(output, "preflight.mjs")).mode & 0o111).not.toBe(0);
+    expect(statSync(join(output, "smoke.sh")).mode & 0o111).not.toBe(0);
     const consoleDockerfile = readFileSync(join(output, "console.Dockerfile"), "utf8");
     expect(consoleDockerfile).toContain("COPY console-dist/ /srv/console/");
     expect(consoleDockerfile).toContain(
@@ -688,6 +707,25 @@ describe("self-hosting artifacts", () => {
     );
     expect(relayVerification.status).toBe(1);
     expect(String(relayVerification.stderr)).toContain("manifest file digest differs");
+
+    const operatorRoot = temporaryDirectory();
+    const operatorOutput = join(operatorRoot, "output");
+    const operatorPrepared = prepare(operatorRoot, operatorOutput);
+    expect(operatorPrepared.result.status, String(operatorPrepared.result.stderr)).toBe(0);
+    writeFileSync(join(operatorOutput, "compose.yaml"), "services: {}\n");
+    const operatorVerification = spawnSync(
+      process.execPath,
+      [
+        join(operatorOutput, "verify-build-context.mjs"),
+        "relay",
+        operatorPrepared.values.sourceIdentity.commit,
+        packageManifest.version,
+        "https://github.com/t54-labs/commons-ts",
+      ],
+      {cwd: operatorOutput, encoding: "utf8"},
+    );
+    expect(operatorVerification.status).toBe(1);
+    expect(String(operatorVerification.stderr)).toContain("manifest file digest differs");
   });
 
   it("rejects incomplete, scripted, or off-registry Relay dependency closures", () => {
@@ -982,5 +1020,7 @@ describe("self-hosting artifacts", () => {
     expect(smoke).toContain("pre-backup message was not restored");
     expect(smoke).toContain("post-backup message survived restore");
     expect(smoke).toContain('afterBody.error_code !== "message_not_found"');
+    expect(smoke).toContain('COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"');
+    expect(smoke).toContain('CONTEXT_ARGUMENT="${1:-$SELF_HOSTING_DIRECTORY}"');
   });
 });

@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-COMPOSE_FILE="$ROOT/deploy/self-hosting/compose.yaml"
+SELF_HOSTING_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"
 
-if [[ $# -ne 1 || ! -d "$1" ]]; then
-  printf '%s\n' "usage: deploy/self-hosting/smoke.sh PREPARED_BUILD_CONTEXT" >&2
+if [[ $# -gt 1 ]]; then
+  printf '%s\n' "usage: smoke.sh [PREPARED_BUILD_CONTEXT]" >&2
   exit 64
 fi
 
-export COMMONS_BUILD_CONTEXT="$(cd "$1" && pwd)"
+CONTEXT_ARGUMENT="${1:-$SELF_HOSTING_DIRECTORY}"
+if [[ ! -d "$CONTEXT_ARGUMENT" ]]; then
+  printf '%s\n' "prepared build context does not exist: $CONTEXT_ARGUMENT" >&2
+  exit 64
+fi
+
+export COMMONS_BUILD_CONTEXT="$(cd "$CONTEXT_ARGUMENT" && pwd)"
 export COMMONS_RELAY_IMAGE="${COMMONS_RELAY_IMAGE:-agent-commons-relay:m114-smoke}"
 export COMMONS_CONSOLE_IMAGE="${COMMONS_CONSOLE_IMAGE:-agent-commons-console:m114-smoke}"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-commons-m114-smoke-$$}"
