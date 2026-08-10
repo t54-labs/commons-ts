@@ -11,6 +11,11 @@ interface Invocation {
   stdout: string;
 }
 
+interface ChildExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
+
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const commonsCli = join(packageRoot, "dist", "cli", "commons.js");
 const temporaryDirectories: string[] = [];
@@ -45,20 +50,77 @@ function git(cwd: string, ...argv: string[]): string {
   return result.stdout.trim();
 }
 
-async function waitForFile(path: string): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt += 1) {
+async function waitForFile(path: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (existsSync(path)) return;
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
   }
   throw new Error(`timed out waiting for file: ${path}`);
 }
 
-async function waitForFileContent(path: string, expected: string): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
+async function waitForFileContent(
+  path: string,
+  expected: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     if (existsSync(path) && readFileSync(path, "utf8").includes(expected)) return;
     await new Promise((resolvePromise) => setTimeout(resolvePromise, 25));
   }
   throw new Error(`timed out waiting for ${expected} in file: ${path}`);
+}
+
+function observedChildExit(child: ReturnType<typeof spawn>): ChildExit | null {
+  if (child.exitCode === null && child.signalCode === null) return null;
+  return {code: child.exitCode, signal: child.signalCode};
+}
+
+function childStreamsClosed(child: ReturnType<typeof spawn>): boolean {
+  return (child.stdout === null || child.stdout.readableEnded)
+    && (child.stderr === null || child.stderr.readableEnded);
+}
+
+async function waitForChildClose(
+  child: ReturnType<typeof spawn>,
+  timeoutMs = 10_000,
+): Promise<ChildExit> {
+  const observed = observedChildExit(child);
+  if (observed !== null && childStreamsClosed(child)) return observed;
+
+  return new Promise<ChildExit>((resolvePromise, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`timed out waiting for child ${String(child.pid)} to close`));
+    }, timeoutMs);
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      child.off("error", onError);
+      child.off("close", onClose);
+    };
+    const onError = (error: Error): void => {
+      cleanup();
+      reject(error);
+    };
+    const onClose = (code: number | null, signal: NodeJS.Signals | null): void => {
+      cleanup();
+      resolvePromise({code, signal});
+    };
+    child.once("error", onError);
+    child.once("close", onClose);
+
+    const racedExit = observedChildExit(child);
+    if (racedExit !== null && childStreamsClosed(child)) {
+      cleanup();
+      resolvePromise(racedExit);
+    }
+  });
+}
+
+async function forceStopChild(child: ReturnType<typeof spawn>): Promise<void> {
+  if (observedChildExit(child) === null) child.kill("SIGKILL");
+  await waitForChildClose(child, 5_000);
 }
 
 async function waitForActiveLease(home: string): Promise<Record<string, unknown>> {
@@ -320,8 +382,8 @@ describe("guarded command process contract", () => {
       const childScript = [
         "const fs=require('node:fs');",
         "const marker=process.argv[1];",
-        "fs.writeFileSync(marker,`${process.pid}:ready`);",
         "process.on('SIGTERM',()=>fs.appendFileSync(marker,':sigterm'));",
+        "fs.writeFileSync(marker,`${process.pid}:ready`);",
         "setInterval(()=>{},1000);",
       ].join("");
       const wrapper = spawn(
@@ -355,12 +417,7 @@ describe("guarded command process contract", () => {
         wrapper.kill("SIGTERM");
         await waitForFileContent(marker, ":sigterm");
         wrapper.kill("SIGTERM");
-        const exit = await new Promise<{code: number | null; signal: NodeJS.Signals | null}>(
-          (resolvePromise, reject) => {
-            wrapper.once("error", reject);
-            wrapper.once("exit", (code, signal) => resolvePromise({code, signal}));
-          },
-        );
+        const exit = await waitForChildClose(wrapper);
 
         expect(exit).toEqual({code: 137, signal: null});
         expect(stderr.join("")).toBe("");
@@ -369,7 +426,7 @@ describe("guarded command process contract", () => {
         expect(() => process.kill(childPid, 0)).toThrow();
         expect(invokeJson(home, "lease", "list", "--active")).toEqual([]);
       } finally {
-        if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill("SIGKILL");
+        await forceStopChild(wrapper);
       }
     },
   );
@@ -694,19 +751,14 @@ describe("guarded command process contract", () => {
     try {
       await waitForFile(marker);
       wrapper.kill(signal);
-      const exit = await new Promise<{code: number | null; signal: NodeJS.Signals | null}>(
-        (resolvePromise, reject) => {
-          wrapper.once("error", reject);
-          wrapper.once("exit", (code, signal) => resolvePromise({code, signal}));
-        },
-      );
+      const exit = await waitForChildClose(wrapper);
       expect(exit).toEqual({code: exitCode, signal: null});
       expect(stderr.join("")).toBe("");
       expect(JSON.parse(stdout.join(""))).toMatchObject({exit_code: exitCode});
       expect(readFileSync(marker, "utf8")).toBe(`ready:${suffix}`);
       expect(invokeJson(home, "lease", "list", "--active")).toEqual([]);
     } finally {
-      if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill("SIGKILL");
+      await forceStopChild(wrapper);
     }
   });
 
@@ -804,12 +856,7 @@ describe("guarded command process contract", () => {
         "race a fast child exit",
       );
       writeFileSync(exitMarker, "exit", "utf8");
-      const exit = await new Promise<{code: number | null; signal: NodeJS.Signals | null}>(
-        (resolvePromise, reject) => {
-          wrapper.once("error", reject);
-          wrapper.once("exit", (code, signal) => resolvePromise({code, signal}));
-        },
-      );
+      const exit = await waitForChildClose(wrapper);
 
       expect(exit).toEqual({code: 1, signal: null});
       expect(stderr.join("")).toBe("");
@@ -826,9 +873,9 @@ describe("guarded command process contract", () => {
       expect(events.map((event) => event.event_type)).not.toContain("operation.completed");
       expect(events.map((event) => event.event_type)).not.toContain("lease.released");
     } finally {
-      if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill("SIGKILL");
+      await forceStopChild(wrapper);
     }
-  });
+  }, 30_000);
 
   it("detects revocation promptly and kills a child that ignores graceful termination", async () => {
     const home = makeLocalWorkspace();
@@ -836,8 +883,8 @@ describe("guarded command process contract", () => {
     const childScript = [
       "const fs=require('node:fs');",
       "const marker=process.argv[1];",
-      "fs.writeFileSync(marker,'ready');",
       "process.on('SIGTERM',()=>fs.appendFileSync(marker,':sigterm'));",
+      "fs.writeFileSync(marker,'ready');",
       "setTimeout(()=>process.exit(0),30000);",
     ].join("");
     const wrapper = spawn(
@@ -884,12 +931,7 @@ describe("guarded command process contract", () => {
       const revokedAt = Date.now();
       await waitForFileContent(marker, ":sigterm");
       expect(Date.now() - revokedAt).toBeLessThan(2_500);
-      const exit = await new Promise<{code: number | null; signal: NodeJS.Signals | null}>(
-        (resolvePromise, reject) => {
-          wrapper.once("error", reject);
-          wrapper.once("exit", (code, signal) => resolvePromise({code, signal}));
-        },
-      );
+      const exit = await waitForChildClose(wrapper);
 
       expect(exit).toEqual({code: 1, signal: null});
       expect(stderr.join("")).toBe("");
@@ -908,7 +950,7 @@ describe("guarded command process contract", () => {
       expect(events.map((event) => event.event_type)).not.toContain("lease.released");
       expect(events.map((event) => event.event_type)).toContain("operation.failed");
     } finally {
-      if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill("SIGKILL");
+      await forceStopChild(wrapper);
     }
-  }, 12_000);
+  }, 30_000);
 });

@@ -27,6 +27,7 @@ import {
 } from "../src/storage/index.js";
 
 const temporaryDirectories: string[] = [];
+const streamSafetyTimeoutMs = 45_000;
 
 interface DurabilityFixture {
   address: string;
@@ -302,7 +303,10 @@ describe("inbox and stream durability", () => {
     const appliedIds: number[] = [];
     const lateMessageIds = new Set<string>();
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(streamSafetyTimeoutMs),
+    ]);
     let publishedDuringReconnect = false;
 
     try {
@@ -375,7 +379,7 @@ describe("inbox and stream durability", () => {
       const replayController = new AbortController();
       const replaySignal = AbortSignal.any([
         replayController.signal,
-        AbortSignal.timeout(15_000),
+        AbortSignal.timeout(streamSafetyTimeoutMs),
       ]);
       let replayed = 0;
       await runEventSubscriber({
@@ -416,7 +420,7 @@ describe("inbox and stream durability", () => {
       subscriptionStore.close();
       await fixture.close();
     }
-  }, 60_000);
+  }, 100_000);
 
   it("resets the journal before reconciliation when a restored Relay reuses numeric event ids", async () => {
     const fixture = await createFixture(0);

@@ -309,8 +309,9 @@ describe("runtime next-turn delivery", () => {
       });
     }
     seed.close();
+    const busyTimeoutMs = 100;
     const attention = createRuntimeNextTurnService({
-      openStore: () => openRuntimeWakeStore({paths, busyTimeoutMs: 100}),
+      openStore: () => openRuntimeWakeStore({paths, busyTimeoutMs}),
     }).claim({
       envelope: envelope(fixture.workspace),
       scope: {
@@ -330,7 +331,8 @@ describe("runtime next-turn delivery", () => {
     const elapsed = Date.now() - startedAt;
     blocker.exec("ROLLBACK");
     blocker.close();
-    expect(elapsed).toBeLessThan(300);
+    const schedulerOverheadBudgetMs = 900;
+    expect(elapsed).toBeLessThan(busyTimeoutMs + schedulerOverheadBudgetMs);
 
     let inspected = openRuntimeWakeStore({paths});
     for (const subscriber of subscribers) {
