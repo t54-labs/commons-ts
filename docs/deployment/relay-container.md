@@ -11,19 +11,31 @@ Dockerfile.
 
 ## Build from a candidate tarball
 
-Create a minimal build context containing exactly the Dockerfile and the npm
-candidate renamed to `agent-commons.tgz`:
+First retain the byte-for-byte reproducible release candidate outside the
+source repository. Then create a minimal build context containing exactly the
+Dockerfile and that verified tarball renamed to `agent-commons.tgz`:
 
 ```bash
-mkdir -p .cache/container
-npm pack --workspace agent-commons --pack-destination .cache/container
-cp deploy/container/Dockerfile .cache/container/Dockerfile
-mv .cache/container/agent-commons-*.tgz .cache/container/agent-commons.tgz
-docker build -f .cache/container/Dockerfile -t agent-commons-relay:0.5.0-alpha.0 .cache/container
+RC_DIRECTORY="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-rc.XXXXXX")"
+CONTAINER_CONTEXT="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-container.XXXXXX")"
+npm run check:release:candidate \
+  --workspace @agent-commons/repository-tools -- \
+  --output-dir "$RC_DIRECTORY" --json
+(cd "$RC_DIRECTORY" && shasum -a 256 --check SHA256SUMS)
+cp deploy/container/Dockerfile "$CONTAINER_CONTEXT/Dockerfile"
+cp "$RC_DIRECTORY/agent-commons-0.5.0-alpha.0.tgz" \
+  "$CONTAINER_CONTEXT/agent-commons.tgz"
+docker build \
+  -f "$CONTAINER_CONTEXT/Dockerfile" \
+  -t agent-commons-relay:0.5.0-alpha.0 \
+  "$CONTAINER_CONTEXT"
 ```
 
-Release automation must use the already verified candidate tarball rather
-than running a second source build.
+Do not replace the candidate command with `npm pack` in the source checkout.
+The repository does not track `dist`, so an unbuilt clean checkout would
+produce an archive without the `commons` and `commonsd` bins. Release
+automation, containers, performance tests, and clean-room adoption must all
+consume the same retained candidate bytes rather than running a second pack.
 
 ## Run
 
