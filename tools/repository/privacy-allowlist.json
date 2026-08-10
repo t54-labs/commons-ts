@@ -17,6 +17,13 @@
     },
     {
       "scope": "all",
+      "path": "tools/repository/test/console-container-runtime.test.ts",
+      "rule": "credential-url",
+      "matchSha256": "ec25b8fa54a9d7a878a86e6f38233af24d5d27d184b396136d6d7f0251d33c19",
+      "reason": "Synthetic Console public-origin credential rejection vector"
+    },
+    {
+      "scope": "all",
       "path": "packages/agent-commons/test/cli-local-context.test.ts",
       "rule": "assigned-credential",
       "matchSha256": "cf7de1bfd8302845b92852e0c55c2df83e1c2798abc7c5ed2a461c22cc31b3e9",
