@@ -9,7 +9,7 @@ import {
   prepareRuntimeSmoke,
   runBuiltinE2E,
   verifyRuntimeSmoke,
-} from "../testing/index.js";
+} from "../self-test/index.js";
 import {parseOptions} from "./argv.js";
 import {localCommand, localPositional, localUsage} from "./local-command-support.js";
 import type {LocalCommandResult} from "./local-command-support.js";

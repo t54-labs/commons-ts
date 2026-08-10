@@ -21,7 +21,17 @@ import type {ReadEntry} from "tar";
 import {defaultRepositoryRoot, git, repositoryPath, sha256} from "./repository.ts";
 
 const canonicalRepository = "https://github.com/t54-labs/commons-ts";
-const expectedPackageFiles = ["LICENSE", "NOTICE", "README.md", "dist", "protocol", "skill"];
+const expectedPackageFiles = [
+  "!dist/testing/**",
+  "LICENSE",
+  "NOTICE",
+  "README.md",
+  "dist/**/*.d.ts",
+  "dist/**/*.js",
+  "dist/**/*.json",
+  "protocol",
+  "skill",
+];
 const expectedBins = {
   commons: "./dist/cli/commons.js",
   commonsd: "./dist/cli/commonsd.js",

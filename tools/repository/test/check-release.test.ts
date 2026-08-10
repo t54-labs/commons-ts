@@ -52,7 +52,17 @@ function packageJson(version = "0.5.0-alpha.0"): Record<string, unknown> {
     engines: {node: ">=24 <25", npm: ">=11.5.1 <13"},
     bin: {commons: "./dist/cli/commons.js", commonsd: "./dist/cli/commonsd.js"},
     exports: {".": {types: "./dist/index.d.ts", import: "./dist/index.js"}},
-    files: ["dist", "protocol", "skill", "README.md", "LICENSE", "NOTICE"],
+    files: [
+      "dist/**/*.d.ts",
+      "dist/**/*.js",
+      "dist/**/*.json",
+      "!dist/testing/**",
+      "protocol",
+      "skill",
+      "README.md",
+      "LICENSE",
+      "NOTICE",
+    ],
     publishConfig: {access: "public", provenance: true},
     dependencies: {fixture: "1.2.3"},
   };
@@ -91,6 +101,7 @@ async function tarballFixture(
   root: string,
   includePrivateState = false,
   corruptPackage = false,
+  includeReleaseInternals = false,
 ): Promise<string> {
   const staging = temporaryRoot("commons-release-tar-");
   const packageRoot = join(staging, "package");
@@ -115,6 +126,10 @@ async function tarballFixture(
   write(join(packageRoot, "skill", "SKILL.md"), "fixture\n");
   write(join(packageRoot, "skill", "cline-rule.md"), "fixture\n");
   if (includePrivateState) write(join(packageRoot, ".env"), "fixture=true\n");
+  if (includeReleaseInternals) {
+    write(join(packageRoot, "dist", "testing", "runner.js"), "export {};\n");
+    write(join(packageRoot, "dist", "index.js.map"), "{}\n");
+  }
   expect(sourcePackage).toContain("packages/agent-commons");
   const tarball = join(staging, "agent-commons-0.5.0-alpha.0.tgz");
   await createTar({cwd: staging, file: tarball, gzip: true, portable: true}, ["package"]);
@@ -285,6 +300,15 @@ describe("TypeScript release artifact checks", () => {
     const clean = await inspectNpmTarball(root, await tarballFixture(root), source);
     expect(clean.failures).toEqual([]);
     expect(clean.entry_count).toBeGreaterThanOrEqual(10);
+
+    const internal = await tarballFixture(root, false, false, true);
+    expect((await inspectNpmTarball(root, internal, source)).failures).toEqual([]);
+    expect((await inspectNpmTarball(root, internal, source, true)).failures).toEqual(
+      expect.arrayContaining([
+        {code: "release_source_map", path: "package/dist/index.js.map"},
+        {code: "release_test_runtime", path: "package/dist/testing/runner.js"},
+      ]),
+    );
 
     const unsafe = await inspectNpmTarball(
       root,

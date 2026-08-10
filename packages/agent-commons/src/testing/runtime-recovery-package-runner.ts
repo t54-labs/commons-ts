@@ -518,26 +518,32 @@ try {
 
   const installed = installedPackagePath();
   const cliEntrypoint = realpathSync(join(installed, "dist", "cli", "commons.js"));
-  const runner = join(installed, "dist", "testing", "runtime-recovery-runner.js");
+  const installedTestingDirectory = join(installed, "dist", "testing");
+  assert.equal(
+    existsSync(installedTestingDirectory),
+    false,
+    "release candidate must omit internal testing runners",
+  );
+  const runner = join(packageRoot, "dist", "testing", "runtime-recovery-runner.js");
   const adopterWorkflowRunner = join(
-    installed,
+    packageRoot,
     "dist",
     "testing",
     "adopter-workflow-runner.js",
   );
   const authenticatedCodexRunner = join(
-    installed,
+    packageRoot,
     "dist",
     "testing",
     "authenticated-codex-host-runner.js",
   );
   assert.ok(existsSync(cliEntrypoint), "installed package omitted the Commons CLI entrypoint");
-  assert.ok(existsSync(runner), "installed package omitted the runtime recovery runner");
-  assert.ok(existsSync(adopterWorkflowRunner), "installed package omitted the adopter workflow runner");
+  assert.ok(existsSync(runner), "source checkout omitted the runtime recovery runner");
+  assert.ok(existsSync(adopterWorkflowRunner), "source checkout omitted the adopter workflow runner");
   if (runAuthenticatedCodex) {
     assert.ok(
       existsSync(authenticatedCodexRunner),
-      "installed package omitted the authenticated Codex host runner",
+      "source checkout omitted the authenticated Codex host runner",
     );
   }
   const recoveryEnvironment: NodeJS.ProcessEnv = {

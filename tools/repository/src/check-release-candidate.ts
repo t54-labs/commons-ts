@@ -241,7 +241,7 @@ async function main(): Promise<void> {
     );
     const inspections = [];
     for (const tarball of tarballs) {
-      inspections.push(await inspectNpmTarball(root, tarball, source, values.tag !== undefined));
+      inspections.push(await inspectNpmTarball(root, tarball, source, true));
     }
     const failures = inspections.flatMap((inspection) => inspection.failures);
     if (inspections[0]?.sha256 !== inspections[1]?.sha256) {

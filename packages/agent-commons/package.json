@@ -30,7 +30,10 @@
     "commonsd": "./dist/cli/commonsd.js"
   },
   "files": [
-    "dist",
+    "dist/**/*.d.ts",
+    "dist/**/*.js",
+    "dist/**/*.json",
+    "!dist/testing/**",
     "protocol",
     "skill",
     "README.md",
