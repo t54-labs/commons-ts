@@ -6,6 +6,7 @@ import type {LocalAuditEvent} from "./local-store.js";
 import type {MigrationStatementRunner} from "./migration-runner.js";
 
 const LOCAL_INBOX_SERVER_LIMIT = 200;
+const LOCAL_MESSAGE_RECONCILIATION_MARKER = "local_message_extensions_backfill_v1";
 
 interface LocalMessageRow {
   message_id: string;
@@ -201,12 +202,20 @@ const LOCAL_MESSAGE_RECONCILIATION_SQL = `
     FROM messages
     JOIN message_audience AS audience ON audience.message_id = messages.message_id
     WHERE messages.recipient_agent_id IS NULL AND messages.acked_at IS NOT NULL;
+
+    INSERT OR REPLACE INTO schema_meta(key, value)
+    VALUES('${LOCAL_MESSAGE_RECONCILIATION_MARKER}', 'complete');
   `;
 
 export function reconcileLocalMessageExtensions(
   database: Database.Database,
   migration?: MigrationStatementRunner,
 ): void {
+  const completed = database
+    .prepare("SELECT value FROM schema_meta WHERE key = ?")
+    .pluck()
+    .get(LOCAL_MESSAGE_RECONCILIATION_MARKER);
+  if (completed === "complete") return;
   if (migration) {
     migration.execScript("message-extension-reconciliation", LOCAL_MESSAGE_RECONCILIATION_SQL);
   } else {
@@ -243,14 +252,6 @@ function activeAudience(
 export function createLocalMessageOperations(
   options: CreateLocalMessageOperationsOptions,
 ): LocalMessageOperations {
-  const reconcile = options.database.transaction(() => {
-    reconcileLocalMessageExtensions(options.database);
-  });
-
-  function reconcileNow(): void {
-    reconcile.immediate();
-  }
-
   function findMessage(messageId: string): LocalMessageRecord | null {
     const row = options.database
       .prepare("SELECT * FROM messages WHERE message_id = ?")
@@ -296,7 +297,6 @@ export function createLocalMessageOperations(
   }
 
   const sendMessage = options.database.transaction((input: LocalMessageSendInput) => {
-    reconcileLocalMessageExtensions(options.database);
     const timestamp = options.now();
     const messageId = options.makeId("msg");
     const redaction = redactSecrets(input.body);
@@ -364,7 +364,6 @@ export function createLocalMessageOperations(
 
   const acknowledgeMessage = options.database.transaction(
     (messageId: string, agentId: string | null): LocalMessageAckMutation => {
-      reconcileLocalMessageExtensions(options.database);
       const timestamp = options.now();
       const message = findMessage(messageId);
       if (agentId === null) {
@@ -462,7 +461,6 @@ export function createLocalMessageOperations(
       return rows.map(messageRecord);
     },
     fetchInbox: (agentId = null, inboxOptions = {}) => {
-      reconcileNow();
       if (inboxOptions.cursor && inboxOptions.beforeMessageId) {
         throw new CommonsError("cursor and before cannot be used together", {
           code: "invalid_pagination",
@@ -584,7 +582,6 @@ export function createLocalMessageOperations(
       return message;
     },
     getMessageArchive: (messageId) => {
-      reconcileNow();
       return messageArchive(messageId);
     },
     ackMessage: (messageId, agentId = null) => acknowledgeMessage.immediate(messageId, agentId),

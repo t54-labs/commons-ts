@@ -258,6 +258,10 @@ const localScenario: MigrationScenario = {
       expect(database.prepare("SELECT COUNT(*) FROM message_policies").pluck().get()).toBe(2);
       expect(database.prepare("SELECT COUNT(*) FROM message_audience").pluck().get()).toBe(2);
       expect(database.prepare("SELECT COUNT(*) FROM message_receipts").pluck().get()).toBe(2);
+      expect(
+        database.prepare("SELECT value FROM schema_meta WHERE key = ?").pluck()
+          .get("local_message_extensions_backfill_v1"),
+      ).toBe("complete");
     } finally {
       database.close();
     }
@@ -547,7 +551,7 @@ describe("migration statement fault injection", () => {
 
   it("rolls back and recovers the Python local database at every statement boundary", async () => {
     const boundaries = await exerciseFaultMatrix(localScenario);
-    expect(boundaries).toHaveLength(30);
+    expect(boundaries).toHaveLength(31);
   }, 60_000);
 
   it("rolls back and recovers the legacy Relay database at every statement boundary", async () => {

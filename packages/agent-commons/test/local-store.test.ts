@@ -399,6 +399,144 @@ describe("local SQLite store", () => {
     verification.close();
   });
 
+  it("does not rescan a completed Cartesian broadcast backfill and keeps later Python writes live", () => {
+    const home = makeTemporaryHome();
+    const paths = createCommonsPaths({COMMONS_HOME: home});
+    ensureBaseDirectories(paths);
+    const setup = new Database(paths.localDatabase);
+    setup.exec(readFileSync(fixturePath, "utf8"));
+    setup.prepare("INSERT INTO schema_meta(key, value) VALUES('schema_version', '1')").run();
+    const insertAgent = setup.prepare(
+      `INSERT INTO agents(agent_id, runtime, status, registered_at, heartbeat_at)
+       VALUES(?, 'codex', 'online', ?, ?)`,
+    );
+    insertAgent.run("sender", "2026-08-05T00:00:00Z", "2026-08-05T00:00:00Z");
+    for (let index = 1; index <= 24; index += 1) {
+      const agentId = `reader_${String(index).padStart(2, "0")}`;
+      insertAgent.run(agentId, "2026-08-05T00:00:00Z", "2026-08-05T00:00:00Z");
+    }
+    setup
+      .prepare(
+        "INSERT INTO message_threads(thread_id, subject, created_at) VALUES(?, ?, ?)",
+      )
+      .run("thread_history", "history", "2026-08-05T00:01:00Z");
+    const insertBroadcast = setup.prepare(
+      `INSERT INTO messages(
+         message_id, thread_id, sender_agent_id, recipient_agent_id, body, created_at
+       ) VALUES(?, 'thread_history', 'sender', NULL, ?, '2026-08-05T00:01:00Z')`,
+    );
+    for (let index = 1; index <= 32; index += 1) {
+      const suffix = String(index).padStart(2, "0");
+      insertBroadcast.run(`msg_history_${suffix}`, `history ${suffix}`);
+    }
+    setup.close();
+
+    const first = openLocalStore({paths});
+    first.close();
+
+    const guarded = new Database(paths.localDatabase);
+    expect(
+      guarded
+        .prepare("SELECT value FROM schema_meta WHERE key = ?")
+        .pluck()
+        .get("local_message_extensions_backfill_v1"),
+    ).toBe("complete");
+    expect(guarded.prepare("SELECT COUNT(*) FROM message_audience").pluck().get()).toBe(768);
+    guarded.exec(`
+      CREATE TRIGGER commons_test_reject_redundant_audience
+      BEFORE INSERT ON message_audience
+      WHEN EXISTS(
+        SELECT 1 FROM message_audience
+        WHERE message_id = NEW.message_id AND agent_id = NEW.agent_id
+      )
+      BEGIN
+        SELECT RAISE(ABORT, 'redundant audience rewrite');
+      END;
+    `);
+    guarded.close();
+
+    const reopenBoundaries: string[] = [];
+    const second = openLocalStore({
+      paths,
+      migrationFaultInjector: (boundary) => reopenBoundaries.push(boundary.label),
+    });
+    expect(second.fetchInbox("reader_01", {limit: 1}).messages).toHaveLength(1);
+    second.close();
+    expect(
+      reopenBoundaries.filter((label) => label.startsWith("message-extension-reconciliation")),
+    ).toEqual([]);
+
+    const python = new Database(paths.localDatabase);
+    python
+      .prepare(
+        `INSERT INTO agents(agent_id, runtime, status, registered_at, heartbeat_at)
+         VALUES(?, 'codex', 'online', ?, ?)`,
+      )
+      .run(
+        "reader_python_after",
+        "2026-08-05T00:02:00Z",
+        "2026-08-05T00:02:00Z",
+      );
+    python
+      .prepare(
+        "INSERT INTO message_threads(thread_id, subject, created_at) VALUES(?, ?, ?)",
+      )
+      .run("thread_python_after", "python after", "2026-08-05T00:03:00Z");
+    python
+      .prepare(
+        `INSERT INTO messages(
+           message_id, thread_id, sender_agent_id, recipient_agent_id, body, created_at
+         ) VALUES(?, ?, ?, NULL, ?, ?)`,
+      )
+      .run(
+        "msg_python_after",
+        "thread_python_after",
+        "sender",
+        "python after",
+        "2026-08-05T00:03:00Z",
+      );
+    python
+      .prepare("UPDATE messages SET acked_at = ? WHERE message_id = ?")
+      .run("2026-08-05T00:04:00Z", "msg_python_after");
+    expect(
+      python
+        .prepare("SELECT audience_policy FROM message_policies WHERE message_id = ?")
+        .pluck()
+        .get("msg_python_after"),
+    ).toBe("legacy_registered_at_send");
+    expect(
+      python
+        .prepare("SELECT COUNT(*) FROM message_audience WHERE message_id = ?")
+        .pluck()
+        .get("msg_python_after"),
+    ).toBe(25);
+    expect(
+      python
+        .prepare("SELECT COUNT(*) FROM message_receipts WHERE message_id = ?")
+        .pluck()
+        .get("msg_python_after"),
+    ).toBe(25);
+    python.close();
+
+    const finalBoundaries: string[] = [];
+    const final = openLocalStore({
+      paths,
+      migrationFaultInjector: (boundary) => finalBoundaries.push(boundary.label),
+    });
+    expect(
+      final.fetchInbox("reader_python_after", {limit: 10}).messages,
+    ).toEqual([
+      expect.objectContaining({
+        message_id: "msg_python_after",
+        acknowledged_by_agent: true,
+      }),
+    ]);
+    final.close();
+    expect(
+      finalBoundaries.filter((label) => label.startsWith("message-extension-reconciliation")),
+    ).toEqual([]);
+  });
+
   it("backs up to a separately reopenable database", async () => {
     const home = makeTemporaryHome();
     const paths = createCommonsPaths({COMMONS_HOME: home});

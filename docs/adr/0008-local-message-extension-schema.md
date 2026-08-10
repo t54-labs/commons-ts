@@ -59,10 +59,14 @@ therefore leave an open interval in which message delivery evidence is absent.
    for every frozen recipient. This is intentionally less precise than the new
    command but prevents an old client from producing a message that appears
    acknowledged in Python and unread in TypeScript.
-9. Reconcile missing extension rows on every TypeScript store open and before
-   message reads or writes. This repairs pre-migration rows, databases copied
-   without triggers, and writes made while triggers were temporarily absent.
-   Reconciliation is insert-only and idempotent.
+9. Reconcile all pre-migration rows once, in the same transaction that records
+   `local_message_extensions_backfill_v1=complete` in `schema_meta`. A database
+   without that marker receives the idempotent compatibility backfill; a
+   database with the marker never rescans the historical
+   `messages x agents` audience set during open, send, inbox, archive, or ACK.
+   The persistent insert and ACK triggers maintain extension rows for later
+   Python and TypeScript writes, including writes made while no TypeScript
+   process is running.
 10. Preserve the legacy array returned by local inbox commands when no new
     pagination options are present. Paginated envelopes use frozen audience and
     per-Agent receipt state. Archive and receipt-summary access is additive.
@@ -76,8 +80,9 @@ therefore leave an open interval in which message delivery evidence is absent.
   later or comes back online.
 - One Agent acknowledging a broadcast does not hide it from another eligible
   Agent.
-- Reopening or reconciling the database never duplicates audience or receipt
-  rows and never changes an active-at-send policy into a legacy policy.
+- Reopening a completed database does not revisit historical audience rows.
+  The one-time reconciliation never duplicates audience or receipt rows and
+  never changes an active-at-send policy into a legacy policy.
 - The Python schema fingerprint remains byte-for-byte equivalent at the table,
   column, default, index, and foreign-key level.
 
@@ -107,6 +112,10 @@ The migration gate must prove all of the following against real SQLite files:
    summaries, and unread filtering.
 7. Alternating real Python 0.4 and TypeScript CLI processes against one database
    and filesystem Board.
+8. A predecessor-red guard proving a completed compatibility backfill does not
+   attempt another insert into the historical Cartesian audience, while later
+   Python Agent, broadcast, and ACK writes still populate extension state
+   through the persistent triggers.
 
 ## Alternatives considered
 
@@ -140,7 +149,7 @@ with Python 0.4. Python ignores the extension metadata, tables, indexes, and
 triggers while preserving them for a later TypeScript return.
 
 Physical removal is optional and must be offline. Back up the database, drop
-the two namespaced triggers, drop the three extension tables, and delete only
-the `typescript_schema_version` key. This discards per-Agent receipt evidence
-that Python cannot represent, so normal rollback leaves the extension state in
-place.
+the two namespaced triggers, drop the three extension tables, and delete the
+`typescript_schema_version` and `local_message_extensions_backfill_v1` keys.
+This discards per-Agent receipt evidence that Python cannot represent, so
+normal rollback leaves the extension state in place.
