@@ -184,21 +184,31 @@ export function createRelayGuardedCoordination(
       if (!operationStarted || !activeAgentId || !activeLease) return;
       const renderedExitCode = input.exitCode === null ? "unknown" : String(input.exitCode);
       const reason = activeReason ? `; reason=${redactSecrets(activeReason).value}` : "";
-      await client.sendMessage(
-        {
-          sender_agent_id: activeAgentId,
-          recipient_agent_id: null,
-          message_type: "status",
-          body:
-            `GUARDED ${input.state.toUpperCase()} [${activeLease.lease_id}]: `
-            + `${activeLease.resource_id}; mode=${activeLease.mode}; `
-            + `fencing_epoch=${String(activeLease.fencing_epoch)}; `
-            + `exit_code=${renderedExitCode}${reason}`,
-        },
-        project,
-      );
       operationStarted = false;
-      await reportIdle();
+      try {
+        await client.sendMessage(
+          {
+            sender_agent_id: activeAgentId,
+            recipient_agent_id: null,
+            message_type: "status",
+            body:
+              `GUARDED ${input.state.toUpperCase()} [${activeLease.lease_id}]: `
+              + `${activeLease.resource_id}; mode=${activeLease.mode}; `
+              + `fencing_epoch=${String(activeLease.fencing_epoch)}; `
+              + `exit_code=${renderedExitCode}${reason}`,
+          },
+          project,
+        );
+      } catch {
+        // The lease and wrapped command are authoritative; a status broadcast
+        // must not replace their result or prevent presence cleanup.
+      } finally {
+        try {
+          await reportIdle();
+        } catch {
+          // Presence is advisory and close() retries the idle heartbeat.
+        }
+      }
     },
     close: async () => {
       if (busy) {
