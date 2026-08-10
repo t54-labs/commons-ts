@@ -1473,6 +1473,10 @@ dependency is the frozen external oracle used by compatibility CI.
   PID-bound identity challenge, so a forged marker cannot authorize signals to
   a harmless process. ADR 0039 also applies no-follow descriptor binding to the
   daemon log append path before the descriptor is inherited by a child.
+  ADR 0041 serializes the complete local database open, WAL negotiation,
+  migration, extension reconciliation, and schema verification sequence; a
+  repeated 12-Worker fresh-start barrier proves deterministic initialization
+  for concurrent Codex, Claude Code, and Cline sessions.
 - **M10.10:** Generate the final compatibility report with every accepted
   difference linked to an approved ADR and migration note.
 

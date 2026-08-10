@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import {mkdtempSync, readFileSync, rmSync, statSync, symlinkSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {Worker} from "node:worker_threads";
 import {afterEach, describe, expect, it} from "vitest";
 import {createCommonsPaths, ensureBaseDirectories} from "../src/config/index.js";
 import {openLocalStore} from "../src/storage/index.js";
@@ -12,6 +13,76 @@ const localMessageSeedPath = new URL(
   import.meta.url,
 );
 const temporaryDirectories: string[] = [];
+const storageModuleUrl = new URL("../dist/storage/index.js", import.meta.url).href;
+const configModuleUrl = new URL("../dist/config/index.js", import.meta.url).href;
+
+interface LocalInitWorker {
+  ready: Promise<void>;
+  result: Promise<void>;
+  worker: Worker;
+}
+
+function startLocalInitWorker(home: string): LocalInitWorker {
+  const source = String.raw`
+    const {parentPort, workerData} = require("node:worker_threads");
+    Promise.all([import(workerData.storage), import(workerData.config)]).then(
+      ([{openLocalStore}, {createCommonsPaths}]) => {
+        parentPort.postMessage({type: "ready"});
+        parentPort.once("message", (message) => {
+          if (!message || message.type !== "start") return;
+          try {
+            const store = openLocalStore({
+              paths: createCommonsPaths({COMMONS_HOME: workerData.home}),
+            });
+            store.close();
+            parentPort.postMessage({type: "result"});
+          } catch (error) {
+            parentPort.postMessage({
+              type: "failure",
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        });
+      },
+      (error) => parentPort.postMessage({
+        type: "failure",
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  `;
+  const worker = new Worker(source, {
+    eval: true,
+    workerData: {home, storage: storageModuleUrl, config: configModuleUrl},
+  });
+  let resolveReady!: () => void;
+  let rejectReady!: (error: Error) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const result = new Promise<void>((resolve, reject) => {
+    worker.on("message", (message: unknown) => {
+      if (!message || typeof message !== "object") return;
+      const payload = message as {type?: unknown; message?: unknown};
+      if (payload.type === "ready") resolveReady();
+      if (payload.type === "result") resolve();
+      if (payload.type === "failure") reject(new Error(String(payload.message)));
+    });
+    worker.once("error", (error) => {
+      rejectReady(error);
+      reject(error);
+    });
+    worker.once("exit", (code) => {
+      if (code === 0) return;
+      const error = new Error(`local initialization worker exited with ${String(code)}`);
+      rejectReady(error);
+      reject(error);
+    });
+  });
+  void ready.catch(() => undefined);
+  void result.catch(() => undefined);
+  return {ready, result, worker};
+}
 
 function makeTemporaryHome(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-local-store-test-"));
@@ -178,6 +249,46 @@ describe("local SQLite store", () => {
       preserved.close();
     },
   );
+
+  it("serializes concurrent first opens into one complete local migration", async () => {
+    const root = makeTemporaryHome();
+    for (let cycle = 0; cycle < 8; cycle += 1) {
+      const home = join(root, `concurrent-${String(cycle)}`);
+      const paths = createCommonsPaths({COMMONS_HOME: home});
+      const workers = Array.from({length: 12}, () => startLocalInitWorker(home));
+      try {
+        await Promise.all(workers.map((worker) => worker.ready));
+        for (const worker of workers) worker.worker.postMessage({type: "start"});
+        await Promise.all(workers.map((worker) => worker.result));
+        await Promise.all(workers.map((worker) => worker.worker.terminate()));
+
+        const database = new Database(paths.localDatabase, {readonly: true});
+        expect(database.pragma("integrity_check", {simple: true})).toBe("ok");
+        expect(
+          database
+            .prepare(
+              `SELECT key, COUNT(*) AS count FROM schema_meta
+               WHERE key IN ('schema_version', 'typescript_schema_version')
+               GROUP BY key ORDER BY key`,
+            )
+            .all(),
+        ).toEqual([
+          {key: "schema_version", count: 1},
+          {key: "typescript_schema_version", count: 1},
+        ]);
+        expect(
+          database
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+            .pluck()
+            .all(),
+        ).toEqual(["commons_ts_message_ack", "commons_ts_message_insert"]);
+        database.close();
+        expect(statSync(`${paths.localDatabase}.startup-mutex.db`).mode & 0o777).toBe(0o600);
+      } finally {
+        await Promise.allSettled(workers.map((worker) => worker.worker.terminate()));
+      }
+    }
+  }, 60_000);
 
   it("opens a Python-created database without losing existing rows", () => {
     const home = makeTemporaryHome();

@@ -4,6 +4,7 @@ import {ensureBaseDirectories} from "../config/index.js";
 import {CommonsError} from "../contracts/index.js";
 import {canonicalJson, hashAuditEvent, makeCommonsId, utcTimestamp} from "../core/index.js";
 import type {CommonsIdPrefix} from "../core/index.js";
+import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {createLocalAuditOperations} from "./local-audit.js";
 import type {LocalAuditOperations} from "./local-audit.js";
@@ -285,70 +286,93 @@ function appendAuditEvent(
 
 export function openLocalStore(options: OpenLocalStoreOptions): LocalStore {
   ensureBaseDirectories(options.paths);
-  const guarded = openPrivateSqliteDatabase(
-    options.paths.localDatabase,
-    {timeout: 30_000},
-    "Commons local database",
+  let openedDatabase: ReturnType<typeof openPrivateSqliteDatabase> | null = null;
+  withFileLockAcquisitionMutex(
+    `${options.paths.localDatabase}.startup-mutex.db`,
+    () => {
+      const guarded = openPrivateSqliteDatabase(
+        options.paths.localDatabase,
+        {timeout: 30_000},
+        "Commons local database",
+      );
+      const database = guarded.database;
+      try {
+        guarded.verify();
+        const existingVersion = readSchemaVersion(database);
+        const existingExtensionVersion = readExtensionSchemaVersion(database);
+        if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
+          throw new CommonsError(
+            `Commons database schema ${existingVersion} is newer than supported schema ${LOCAL_SCHEMA_VERSION}`,
+            {
+              code: "unsupported_schema_version",
+              details: {
+                database: options.paths.localDatabase,
+                supported: LOCAL_SCHEMA_VERSION,
+                actual: existingVersion,
+              },
+              remediation: "Upgrade agent-commons before opening this database.",
+            },
+          );
+        }
+        if (
+          existingExtensionVersion !== null
+          && existingExtensionVersion > LOCAL_EXTENSION_SCHEMA_VERSION
+        ) {
+          throw new CommonsError(
+            `TypeScript extension schema ${existingExtensionVersion} is newer than supported schema ${LOCAL_EXTENSION_SCHEMA_VERSION}`,
+            {
+              code: "unsupported_typescript_schema_version",
+              details: {
+                database: options.paths.localDatabase,
+                supported: LOCAL_EXTENSION_SCHEMA_VERSION,
+                actual: existingExtensionVersion,
+              },
+              remediation: "Upgrade agent-commons before opening this database.",
+            },
+          );
+        }
+        database.pragma("foreign_keys = ON");
+        database.pragma("journal_mode = WAL");
+        database.pragma("busy_timeout = 5000");
+        guarded.verify();
+        const migrationRunner = createMigrationStatementRunner({
+          database,
+          store: "local",
+          faultInjector: options.migrationFaultInjector,
+        });
+        database
+          .transaction(() => {
+            migrationRunner.execScript("base-schema", LOCAL_SCHEMA);
+            migrationRunner.run("base-schema.schema-version", () =>
+              database
+                .prepare(
+                  "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
+                )
+                .run(String(LOCAL_SCHEMA_VERSION)),
+            );
+            applyExtensionMigrations(database, existingExtensionVersion, migrationRunner);
+            verifySchema(database);
+            reconcileLocalMessageExtensions(database, migrationRunner);
+          })
+          .immediate();
+        guarded.verify();
+        openedDatabase = guarded;
+      } catch (error: unknown) {
+        database.close();
+        throw error;
+      }
+    },
+    30_000,
   );
-  const database = guarded.database;
-  try {
-    guarded.verify();
-    const existingVersion = readSchemaVersion(database);
-    const existingExtensionVersion = readExtensionSchemaVersion(database);
-    if (existingVersion !== null && existingVersion > LOCAL_SCHEMA_VERSION) {
-      throw new CommonsError(
-        `Commons database schema ${existingVersion} is newer than supported schema ${LOCAL_SCHEMA_VERSION}`,
-        {
-          code: "unsupported_schema_version",
-          details: {database: options.paths.localDatabase, supported: LOCAL_SCHEMA_VERSION, actual: existingVersion},
-          remediation: "Upgrade agent-commons before opening this database.",
-        },
-      );
-    }
-    if (
-      existingExtensionVersion !== null &&
-      existingExtensionVersion > LOCAL_EXTENSION_SCHEMA_VERSION
-    ) {
-      throw new CommonsError(
-        `TypeScript extension schema ${existingExtensionVersion} is newer than supported schema ${LOCAL_EXTENSION_SCHEMA_VERSION}`,
-        {
-          code: "unsupported_typescript_schema_version",
-          details: {
-            database: options.paths.localDatabase,
-            supported: LOCAL_EXTENSION_SCHEMA_VERSION,
-            actual: existingExtensionVersion,
-          },
-          remediation: "Upgrade agent-commons before opening this database.",
-        },
-      );
-    }
-    database.pragma("foreign_keys = ON");
-    database.pragma("journal_mode = WAL");
-    database.pragma("busy_timeout = 5000");
-    guarded.verify();
-    const migrationRunner = createMigrationStatementRunner({
-      database,
-      store: "local",
-      faultInjector: options.migrationFaultInjector,
+  const initializedDatabase = openedDatabase as ReturnType<
+    typeof openPrivateSqliteDatabase
+  > | null;
+  if (initializedDatabase === null) {
+    throw new CommonsError("Commons local database initialization did not complete", {
+      code: "local_database_initialization_failed",
     });
-    database
-      .transaction(() => {
-        migrationRunner.execScript("base-schema", LOCAL_SCHEMA);
-        migrationRunner.run("base-schema.schema-version", () =>
-          database
-            .prepare("INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)")
-            .run(String(LOCAL_SCHEMA_VERSION)),
-        );
-        applyExtensionMigrations(database, existingExtensionVersion, migrationRunner);
-        verifySchema(database);
-        reconcileLocalMessageExtensions(database, migrationRunner);
-      })
-      .immediate();
-    guarded.verify();
-  } catch (error: unknown) {
-    database.close();
-    throw error;
   }
+  const database = initializedDatabase.database;
 
   const now = options.now ?? (() => new Date());
   const nowSeconds = options.nowSeconds;
