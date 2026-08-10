@@ -29,6 +29,11 @@ import {
 
 type JsonObject = Record<string, unknown>;
 
+function object(value: unknown, label = "value"): JsonObject {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object`);
+  return value as JsonObject;
+}
+
 const packageRoot = realpathSync(resolve(fileURLToPath(new URL("../..", import.meta.url))));
 const repositoryRoot = realpathSync(resolve(packageRoot, "../.."));
 const canonicalTemporaryDirectory = realpathSync(tmpdir());
@@ -514,6 +519,12 @@ try {
   const installed = installedPackagePath();
   const cliEntrypoint = realpathSync(join(installed, "dist", "cli", "commons.js"));
   const runner = join(installed, "dist", "testing", "runtime-recovery-runner.js");
+  const adopterWorkflowRunner = join(
+    installed,
+    "dist",
+    "testing",
+    "adopter-workflow-runner.js",
+  );
   const authenticatedCodexRunner = join(
     installed,
     "dist",
@@ -522,6 +533,7 @@ try {
   );
   assert.ok(existsSync(cliEntrypoint), "installed package omitted the Commons CLI entrypoint");
   assert.ok(existsSync(runner), "installed package omitted the runtime recovery runner");
+  assert.ok(existsSync(adopterWorkflowRunner), "installed package omitted the adopter workflow runner");
   if (runAuthenticatedCodex) {
     assert.ok(
       existsSync(authenticatedCodexRunner),
@@ -547,6 +559,16 @@ try {
   })) as JsonObject;
   assert.equal(matrix["ok"], true);
   assert.equal(matrix["package_version"], manifest["version"]);
+  const adopterWorkflow = JSON.parse(await runRecovery(process.execPath, [adopterWorkflowRunner], {
+    cwd: temporaryRoot,
+    environment: recoveryEnvironment,
+    timeout: recoveryTimeout,
+  })) as JsonObject;
+  assert.equal(adopterWorkflow["ok"], true);
+  assert.deepEqual(
+    object(adopterWorkflow["remote"])["runtimes"],
+    ["codex", "claude-code", "cline"],
+  );
   let authenticatedCodex: JsonObject | null = null;
   if (runAuthenticatedCodex) {
     const codexExecutable = process.env["COMMONS_TEST_CODEX_BIN"];
@@ -598,6 +620,7 @@ try {
     tarball_sha256: sha256,
     npm: "11.19.0",
     matrix,
+    adopter_workflow: adopterWorkflow,
     ...(authenticatedCodex === null ? {} : {authenticated_codex: authenticatedCodex}),
   })}\n`);
 } catch (error: unknown) {
