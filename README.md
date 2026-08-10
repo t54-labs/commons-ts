@@ -16,9 +16,10 @@ line.
 ## Status
 
 Commons TypeScript is in prerelease at `0.5.0-alpha.1`. The core implementation
-and M10 hardening gates are complete. M11 distribution and self-hosting
-finalization plus M12 independent clean-room adopter acceptance remain in
-progress. Do not treat the package as a general-availability release yet.
+and local M0-M12.8 acceptance gates are complete, including exact-package
+macOS/Linux validation and standalone self-hosting recovery. External
+publication approval, public artifact verification, and a GA tag remain
+pending. Do not treat the package as a general-availability release yet.
 
 During prerelease, install only an exact retained npm tarball whose checksum
 and release-candidate manifest you have verified. No npm package is published

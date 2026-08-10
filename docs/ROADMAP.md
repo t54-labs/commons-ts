@@ -1,6 +1,6 @@
 # Commons TypeScript Independent Implementation Roadmap
 
-**Status:** Active implementation
+**Status:** Implementation and local acceptance complete; external release approval pending
 **Planning date:** 2026-08-04  
 **Source product:** `t54-labs/commons` / `agent-commons`  
 **Source code baseline:** `88fafd0063ecfb66eb8230ffeafa5cbefa2df353`  
@@ -18,8 +18,8 @@
 | M8 | Complete for every published capability claim: the canonical hook protocol, crash-safe state, shared preflight, fenced pre-side-effect guard, lifecycle cleanup, native adapters, durable automatic wake, count-only next-turn delivery, macOS/Linux cross-runtime recovery, and the capability matrix pass; provider-authenticated or native-trust rows not claimed by the product remain explicitly open supplemental evidence under ADR 0043 |
 | M9 | Complete: Console, TypeScript Relay fixture, browser E2E, deterministic asset pipelines, collision geometry, visual goldens, the Remotion app, multi-Agent demo, repository/release checks, canonical npm commands, and the isolated frozen-oracle boundary pass |
 | M10 | Complete: adversarial hardening, concurrency, migration, durability, security, performance, soak, and compatibility evidence pass locally |
-| M11 | In progress: distribution, self-hosting, documentation, and exact-artifact release-candidate finalization remain |
-| M12 | Pending: clean-room independent adopter acceptance and approval-gated GA release remain |
+| M11 | M11.1-M11.8 complete locally: production-byte npm packaging, provenance policy, SBOM, standalone self-hosting kit, documentation, and exact-artifact release-candidate gates pass; M11.9 remains an explicit external-action approval |
+| M12 | M12.1-M12.8 complete locally: macOS, Linux `arm64`/`amd64`, process-isolated collaboration, zero-network scopes, TLS/crash recovery, TypeScript upgrade/rollback, and sanitized evidence gates pass; M12.9-M12.10 remain approval and GA publication gates |
 
 ## 1. Executive decision
 
@@ -1529,7 +1529,8 @@ dependency is the frozen external oracle used by compatibility CI.
   repeated 12-Worker fresh-start barrier proves deterministic initialization
   for concurrent Codex, Claude Code, and Cline sessions.
 - **M10.10:** Generate the final compatibility report with every accepted
-  difference linked to an approved ADR and migration note.
+  difference linked to an approved ADR and migration note. Complete; all 34
+  migration-ledger entries are closed in the versioned TypeScript report.
 
 **Exit gate:** no unapproved behavior difference, critical security finding,
 data-integrity risk, or performance blocker remains.
@@ -1541,32 +1542,35 @@ for controlled adoption.
 
 - **M11.1:** Configure npm package exports, `commons` and `commonsd` bins,
   package files allowlist, license, repository metadata, engines, and platform
-  notes.
+  notes. Complete.
 - **M11.2:** Build one npm tarball, inspect it for secrets/state/source maps,
   install that exact tarball in clean homes, and reuse it for every release
-  test.
+  test. Complete; retained candidates contain production bytes only.
 - **M11.3:** Configure npm trusted publishing/provenance, GitHub environment
   protections, checksums, SBOM, signed tag policy, and GitHub Release workflow.
+  Complete as repository policy; publication remains approval-gated.
 - **M11.4:** Build the non-root Relay image, Console image/static bundle,
   Compose example, health/readiness, persistent volume, graceful shutdown, and
-  backup commands.
+  backup commands. Complete in the standalone self-hosting kit.
 - **M11.5:** Rewrite README, quick start, architecture, protocol, CLI, Skill,
   local mode, self-hosted Relay, Console, runtime, security, privacy,
   troubleshooting, optional compatible-state import, rollback, and operations
-  documentation.
+  documentation. Complete.
 - **M11.6:** Add `CONTRIBUTING`, development setup, module ownership, test
   guide, ADR process, code of conduct, security policy, support policy,
-  governance, and release process.
+  governance, and release process. Complete.
 - **M11.7:** Document fresh TypeScript onboarding, TypeScript release upgrades,
   and optional compatible-state import for teams that previously ran Python:
   back up state, install the npm package, detect an old pipx binary when
   present, run Doctor, refresh Skills/adapters, restart sessions, validate
   state, and roll back. This flow is adopter-controlled and does not target the
-  T54 production Relay.
+  T54 production Relay. Complete.
 - **M11.8:** Produce a release candidate and run package, container, mixed
   protocol, Console, runtime, and recovery matrices on the exact artifacts.
+  Complete locally; the retained manifest binds source and package identity.
 - **M11.9:** Obtain explicit approval before reserving/publishing npm names,
-  creating or changing public repositories, or deploying any Relay.
+  creating or changing public repositories, or deploying any Relay. Pending by
+  design; no external action is authorized by local acceptance.
 
 **Exit gate:** a signed release candidate is reproducible and independently
 installable; documentation matches observed behavior.
@@ -1584,33 +1588,42 @@ TypeScript implementation reaches general availability.
 
 - **M12.1:** Create a clean-room adopter environment with fresh homes, fresh
   Relay credentials, sanitized Project names, no T54 state, and no source
-  checkout dependency.
+  checkout dependency. Complete.
 - **M12.2:** Install the exact npm release candidate on clean macOS and Linux
   hosts and verify `commons`, `commonsd`, Skills, runtime adapters, Doctor, and
-  uninstall from neutral working directories.
+  uninstall from neutral working directories. Complete on macOS and Linux
+  `arm64`/`amd64` using one retained candidate identity.
 - **M12.3:** Start the exact non-root Relay/Console container and Compose stack
   with a new persistent volume; prove health, readiness, TLS/proxy guidance,
-  graceful shutdown, backup, restore, and restart recovery.
+  graceful shutdown, backup, restore, and restart recovery. Complete, including
+  a local TLS proxy and actual Relay-child crash restart.
 - **M12.4:** Run a real multi-machine or process-isolated collaboration story
   with Codex, Claude Code, and Cline covering registration, human attribution,
   plans, direct messages, broadcasts, tasks, leases, fencing, SSE reconnect,
-  daemon restart, and sleep/wake recovery.
+  daemon restart, and sleep/wake recovery. Complete at the exact-package
+  protocol and published-capability boundary defined by ADR 0043.
 - **M12.5:** Prove local-only and disabled scopes on separate clean projects so
   adoption never implies joining a Relay or exposing private work context.
+  Complete; a reachable canary observed zero connections.
 - **M12.6:** Rehearse an in-place TypeScript-to-TypeScript upgrade and rollback
   between exact release artifacts, including verified SQLite backup/restore and
-  Skill/runtime adapter refresh.
+  Skill/runtime adapter refresh. Complete with two distinct retained
+  TypeScript candidates and persisted state.
 - **M12.7:** Retain the frozen Python matrix as a conformance oracle for the
   declared compatibility line. It is test infrastructure only and is not a
-  runtime dependency or retirement plan.
+  runtime dependency or retirement plan. Complete for the declared frozen
+  compatibility line.
 - **M12.8:** Produce a sanitized adopter evidence bundle: versions, checksums,
   SBOM, package/container digests, test reports, support matrix, known
-  limitations, and recovery timings.
+  limitations, and recovery timings. Complete; the generator rejects private
+  paths and secret markers and writes cross-checked checksums.
 - **M12.9:** Obtain explicit release-owner approval before publishing npm,
   changing public repository visibility, creating a GitHub Release, or
-  deploying any externally reachable demonstration Relay.
+  deploying any externally reachable demonstration Relay. Pending explicit
+  approval.
 - **M12.10:** Tag general availability only after the exact public artifacts
-  match the accepted evidence bundle and public documentation.
+  match the accepted evidence bundle and public documentation. Pending the
+  approved publication step; no tag is created by local acceptance.
 
 **Exit gate:** an independent team can reproduce the release, deploy its own
 private Relay, coordinate real Agents, recover state, and upgrade or roll back
