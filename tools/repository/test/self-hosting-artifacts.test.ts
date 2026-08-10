@@ -1,7 +1,9 @@
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {
+  chmodSync,
   copyFileSync,
+  linkSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -136,6 +138,126 @@ afterEach(() => {
 });
 
 describe("self-hosting artifacts", () => {
+  function preflightFixture(root: string): {
+    buildContext: string;
+    consoleToken: string;
+    envFile: string;
+    relayToken: string;
+  } {
+    const buildContext = join(root, "prepared");
+    for (const path of [
+      "artifact-manifest.json",
+      "agent-commons.tgz",
+      "relay.Dockerfile",
+      "console.Dockerfile",
+      "console-dist/index.html",
+    ]) {
+      const destination = join(buildContext, path);
+      mkdirSync(resolve(destination, ".."), {recursive: true});
+      writeFileSync(destination, `${path}\n`);
+    }
+    const relayToken = join(root, "relay-token");
+    const consoleToken = join(root, "console-token");
+    writeFileSync(relayToken, "relay-token-value\n", {mode: 0o600});
+    writeFileSync(consoleToken, "console-token-value\n", {mode: 0o600});
+    const envFile = join(root, "commons-self-hosting.env");
+    writeFileSync(envFile, [
+      `COMMONS_BUILD_CONTEXT=${buildContext}`,
+      "COMMONS_RELAY_IMAGE=agent-commons-relay:0.5.0-alpha.0",
+      "COMMONS_CONSOLE_IMAGE=agent-commons-console:0.5.0-alpha.0",
+      `COMMONS_RELAY_TOKEN_FILE=${relayToken}`,
+      `COMMONS_CONSOLE_TOKEN_FILE=${consoleToken}`,
+      "COMMONS_CONSOLE_PORT=8080",
+      "COMMONS_WORKSPACE_ID=team-workspace",
+      "COMMONS_WORKSPACE_NAME=Team Workspace",
+      "COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS=86400",
+      "",
+    ].join("\n"), {mode: 0o600});
+    return {buildContext, consoleToken, envFile, relayToken};
+  }
+
+  function runPreflight(envFile: string): ReturnType<typeof spawnSync> {
+    return spawnSync(
+      process.execPath,
+      [resolve(repositoryRoot, "deploy/self-hosting/preflight.mjs"), "--env-file", envFile],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+  }
+
+  it("accepts complete host configuration without exposing token contents", () => {
+    const values = preflightFixture(temporaryDirectory());
+    const result = runPreflight(values.envFile);
+    expect(result.status, String(result.stderr)).toBe(0);
+    expect(JSON.parse(String(result.stdout))).toEqual({
+      ok: true,
+      build_context: values.buildContext,
+      environment_file: values.envFile,
+    });
+    expect(String(result.stdout)).not.toContain("relay-token-value");
+    expect(String(result.stdout)).not.toContain("console-token-value");
+  });
+
+  it("fails closed for unsafe token permissions, links, identity reuse, and values", () => {
+    const permissive = preflightFixture(temporaryDirectory());
+    chmodSync(permissive.relayToken, 0o644);
+    expect(runPreflight(permissive.envFile).status).toBe(1);
+    expect(String(runPreflight(permissive.envFile).stderr)).toContain("mode 0600");
+
+    const linked = preflightFixture(temporaryDirectory());
+    rmSync(linked.consoleToken);
+    symlinkSync(linked.relayToken, linked.consoleToken);
+    const linkedResult = runPreflight(linked.envFile);
+    expect(linkedResult.status).toBe(1);
+    expect(String(linkedResult.stderr)).toContain("regular file");
+
+    const sameIdentity = preflightFixture(temporaryDirectory());
+    rmSync(sameIdentity.consoleToken);
+    linkSync(sameIdentity.relayToken, sameIdentity.consoleToken);
+    const identityResult = runPreflight(sameIdentity.envFile);
+    expect(identityResult.status).toBe(1);
+    expect(String(identityResult.stderr)).toContain("distinct file identities");
+
+    const sameValue = preflightFixture(temporaryDirectory());
+    writeFileSync(sameValue.consoleToken, "relay-token-value\n", {mode: 0o600});
+    const valueResult = runPreflight(sameValue.envFile);
+    expect(valueResult.status).toBe(1);
+    expect(String(valueResult.stderr)).toContain("token values must differ");
+
+    const empty = preflightFixture(temporaryDirectory());
+    writeFileSync(empty.relayToken, " \n", {mode: 0o600});
+    const emptyResult = runPreflight(empty.envFile);
+    expect(emptyResult.status).toBe(1);
+    expect(String(emptyResult.stderr)).toContain("must not be empty");
+  });
+
+  it("fails closed for unsafe or incomplete host configuration", () => {
+    const unsafeEnvironment = preflightFixture(temporaryDirectory());
+    chmodSync(unsafeEnvironment.envFile, 0o644);
+    const unsafeEnvironmentResult = runPreflight(unsafeEnvironment.envFile);
+    expect(unsafeEnvironmentResult.status).toBe(1);
+    expect(String(unsafeEnvironmentResult.stderr)).toContain("mode 0600");
+
+    const missing = preflightFixture(temporaryDirectory());
+    const lines = readFileSync(missing.envFile, "utf8")
+      .split("\n")
+      .filter((line) => !line.startsWith("COMMONS_WORKSPACE_ID="));
+    writeFileSync(missing.envFile, lines.join("\n"), {mode: 0o600});
+    const missingResult = runPreflight(missing.envFile);
+    expect(missingResult.status).toBe(1);
+    expect(String(missingResult.stderr)).toContain("COMMONS_WORKSPACE_ID");
+
+    const inlineSecret = preflightFixture(temporaryDirectory());
+    writeFileSync(
+      inlineSecret.envFile,
+      `${readFileSync(inlineSecret.envFile, "utf8")}COMMONS_RELAY_TOKEN=secret\n`,
+      {mode: 0o600},
+    );
+    const inlineResult = runPreflight(inlineSecret.envFile);
+    expect(inlineResult.status).toBe(1);
+    expect(String(inlineResult.stderr)).toContain("must not be stored");
+    expect(String(inlineResult.stderr)).not.toContain("secret\n");
+  });
+
   it("prepares an immutable image context from exact candidate and Console bytes", () => {
     const root = temporaryDirectory();
     const output = join(root, "prepared");
@@ -277,7 +399,7 @@ describe("self-hosting artifacts", () => {
     expect(compose).toContain("COMMONS_CONSOLE_TOKEN_FILE: /run/secrets/commons_console_token");
     expect(compose).not.toMatch(/^\s+COMMONS_(RELAY|CONSOLE)_TOKEN:/mu);
     expect(compose).toContain("commons_data:/data");
-    expect(compose).toContain("127.0.0.1:${COMMONS_CONSOLE_PORT:-8080}:8080");
+    expect(compose).toContain("127.0.0.1:${COMMONS_CONSOLE_PORT:?");
     const relayService = compose.split("\n  console:")[0] ?? "";
     expect(relayService).not.toMatch(/^\s+ports:/mu);
     expect(compose.match(/user: "1000:1000"/gu)).toHaveLength(4);
@@ -287,6 +409,12 @@ describe("self-hosting artifacts", () => {
     expect(compose).toContain("commons_edge:");
     expect(compose).toContain("command: [backup]");
     expect(compose).toContain("command: [restore]");
+    expect(compose).not.toContain("COMMONS_RELAY_IMAGE:-");
+    expect(compose).not.toContain("COMMONS_CONSOLE_IMAGE:-");
+    expect(compose).not.toContain("COMMONS_CONSOLE_PORT:-");
+    expect(compose).not.toContain("COMMONS_WORKSPACE_ID:-");
+    expect(compose).not.toContain("COMMONS_WORKSPACE_NAME:-");
+    expect(compose).not.toContain("COMMONS_RELAY_BACKUP_MAX_AGE_SECONDS:-");
   });
 
   it("contains no source-pack command in the self-hosting build path", () => {
