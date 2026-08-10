@@ -35,6 +35,97 @@ The stable workflow is
 [`.github/workflows/release.yml`](../../.github/workflows/release.yml). It is
 tag-only and intentionally has no manual dispatch or branch trigger.
 
+## One-time first-publication bootstrap
+
+The planned `agent-commons@0.5.0-alpha.1` bootstrap starts from an unpublished
+name. npm trusted publishers cannot be configured until the package exists, so
+the first public publication requires one narrowly bounded token exception.
+It does not relax any later release.
+
+Record separate release and security approvals for the package name, npm
+owner account, prerelease version, `alpha` dist-tag, public repository, signed
+bootstrap tag, temporary workflow, and temporary token. Stop if
+`t54-labs/commons-ts` is not public or if the official registry returns
+anything except `404` for the package name before the tag is pushed.
+
+Before producing the authoritative candidate, add and review a temporary
+`.github/workflows/npm-bootstrap.yml` with all of these constraints:
+
+- trigger only from the exact protected, signed, annotated tag
+  `npm-bootstrap/agent-commons-0.5.0-alpha.1`; do not expose manual, branch,
+  pull-request, reusable-workflow, or other tag triggers;
+- use only GitHub-hosted runners, exact Node `24.14.0` and npm `11.19.0`,
+  and third-party actions pinned by full commit SHA; give the verify job only
+  `contents: read`, no Environment, no npm secret, and no `id-token`
+  permission; give only the Environment-gated publish job `contents: read` and
+  `id-token: write`;
+- check out the tag commit, run the release source gates, and create and
+  validate the candidate exactly once; require its manifest to match the tag
+  commit, Git tree, lockfile digest, package name, version, and public
+  repository; do not pass the bootstrap tag to the stable-only
+  `check:release:candidate --tag` or `verify-release-tag.sh` paths; add a
+  separately tested bootstrap verifier that requires this exact annotated,
+  hosting-provider-verified tag to resolve to `HEAD`, records its tag-object
+  SHA, and compares its identity with the candidate manifest;
+- upload the tarball, `RELEASE-CANDIDATE.json`, checksums, and SBOM as one
+  same-run artifact, then pass its immutable artifact ID and digest to later
+  jobs; and
+- after approval, download only that artifact ID, verify the artifact digest,
+  every checksum, manifest field, filename, byte size, and tarball digest, and
+  never rebuild or accept an operator-supplied path, URL, version, or digest.
+
+Create a temporary GitHub Environment restricted to that exact tag. Require a
+reviewer other than the workflow author and token creator, disable
+self-approval and administrator bypass where available, and make its secret
+available only to the single publish job. npm documents package selection only
+for packages and scopes the account already has access to. Because
+`agent-commons` does not yet exist, plan for the shortest expiry npm permits
+(currently at least one day), **All Packages** read/write access, and no
+organization access. A package-specific restriction may replace this only if
+npm offers it at execution time and an independent reviewer records the
+evidence. Prefer an approved owner account with no unrelated package write
+access; otherwise approve and record the account-wide blast radius. The token
+must bypass 2FA for this non-interactive publish and must be exposed only as
+`NODE_AUTH_TOKEN` for the publish step.
+
+Immediately after Environment approval, query the official registry again and
+require the package name still to return `404`. Then publish only the verified
+same-run artifact:
+
+```bash
+npm publish <exact-tarball> \
+  --registry https://registry.npmjs.org/ \
+  --access public \
+  --tag alpha \
+  --provenance
+```
+
+The read-only verification job must download the official registry tarball and
+require it to be byte-identical to the retained candidate. The complete
+dist-tag map must contain only `alpha: 0.5.0-alpha.1` and must omit `latest`.
+Cryptographically verify npm's Sigstore bundle against the exact public
+repository, bootstrap workflow filename, bootstrap tag ref, manifest commit,
+package PURL, registry tarball SHA-512, and GitHub-hosted runner. Do not reuse
+the stable-tag-only verifier without adding and testing this prerelease policy.
+
+After independent verification, configure the package's sole npm trusted
+publisher as `t54-labs/commons-ts`, workflow filename `release.yml`,
+Environment `npm-release`, with allowed action **npm publish only**. Select
+npm's disallow-tokens publishing policy, revoke the bootstrap token and every
+other publish token, delete the bootstrap secret and temporary Environment,
+and remove the live bootstrap workflow from the default branch. Preserve the
+immutable signed bootstrap tag, reviewed workflow source, run ID and URL,
+candidate manifests and checksums, registry metadata, provenance verification,
+approvals, and token-revocation evidence. Set `NPM_PUBLISHING_BOUNDARY` to
+`trusted-publisher-only` only after an independent reviewer verifies those
+controls.
+
+Never publish locally, publish without provenance, publish a placeholder
+package or workspace directory, use `latest`, rebuild the approved candidate,
+or reuse `0.5.0-alpha.1` after any failed or uncertain attempt. The unchanged,
+token-free stable workflow and all of its approval, artifact, attestation, and
+registry-verification guarantees remain mandatory after this bootstrap.
+
 ## One-time repository configuration
 
 Before the first stable release, a repository administrator must complete all
@@ -42,14 +133,16 @@ of the following:
 
 1. Make the intended source repository public and confirm that the package
    metadata names that exact repository.
-2. Ensure the `agent-commons` npm package name is owned by the approved release
-   organization. Namespace reservation or any first-publication bootstrap is a
-   separately reviewed operation; it is not performed by this repository.
+2. Ensure the approved release account controls the unscoped `agent-commons`
+   npm package name. Unscoped packages are account-owned, not organization
+   namespaces; its separately reviewed first-publication bootstrap is defined
+   above and is not part of the stable workflow.
 3. In npm package settings, add a GitHub Actions trusted publisher bound to:
    - organization or user: `t54-labs`;
    - repository: `commons-ts`;
    - workflow: `release.yml`;
-   - environment: `npm-release`.
+   - environment: `npm-release`;
+   - allowed action: **npm publish only**.
 4. In npm **Publishing access**, select **Require two-factor authentication and
    disallow tokens**, revoke every legacy automation or granular publish token,
    and verify that the workflow above is the package's only trusted publisher.
