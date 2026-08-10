@@ -86,6 +86,7 @@ export function readCleanRoomCandidate(directory: string): CleanRoomCandidate {
 export function linuxCleanRoomDockerArguments(
   candidate: CleanRoomCandidate,
   harness: string,
+  platform?: "linux/amd64" | "linux/arm64",
 ): string[] {
   const script = `
 set -eu
@@ -165,6 +166,7 @@ NODE
   return [
     "run",
     "--rm",
+    ...(platform ? ["--platform", platform] : []),
     "--user",
     "1000:1000",
     "--read-only",
@@ -183,7 +185,11 @@ NODE
   ];
 }
 
-function runLinuxCleanRoom(candidateDirectory: string, repositoryRoot: string): JsonObject {
+function runLinuxCleanRoom(
+  candidateDirectory: string,
+  repositoryRoot: string,
+  platform?: "linux/amd64" | "linux/arm64",
+): JsonObject {
   const candidate = readCleanRoomCandidate(candidateDirectory);
   const harness = regularFile(
     repositoryPath(
@@ -194,7 +200,7 @@ function runLinuxCleanRoom(candidateDirectory: string, repositoryRoot: string): 
   );
   const result = spawnSync(
     "docker",
-    linuxCleanRoomDockerArguments(candidate, harness),
+    linuxCleanRoomDockerArguments(candidate, harness, platform),
     {
       cwd: dirname(candidate.directory),
       encoding: "utf8",
@@ -226,13 +232,19 @@ async function main(): Promise<void> {
     options: {
       "candidate-dir": {type: "string"},
       json: {type: "boolean", default: false},
+      platform: {type: "string"},
       root: {type: "string"},
     },
     strict: true,
   });
   if (!values["candidate-dir"]) throw new Error("--candidate-dir is required");
+  if (
+    values.platform !== undefined
+    && values.platform !== "linux/amd64"
+    && values.platform !== "linux/arm64"
+  ) throw new Error("--platform must be linux/amd64 or linux/arm64");
   const root = resolve(values.root ?? defaultRepositoryRoot());
-  const report = runLinuxCleanRoom(values["candidate-dir"], root);
+  const report = runLinuxCleanRoom(values["candidate-dir"], root, values.platform);
   process.stdout.write(
     values.json
       ? `${JSON.stringify(report, null, 2)}\n`

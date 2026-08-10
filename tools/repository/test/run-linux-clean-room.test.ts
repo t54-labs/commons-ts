@@ -37,7 +37,12 @@ afterEach(() => {
 describe("Linux clean-room acceptance", () => {
   it("binds the exact candidate and mounts no source checkout", () => {
     const values = fixture();
-    const args = linuxCleanRoomDockerArguments(values.candidate, values.harness);
+    const args = linuxCleanRoomDockerArguments(
+      values.candidate,
+      values.harness,
+      "linux/amd64",
+    );
+    expect(args).toContain("linux/amd64");
     expect(args).toContain(
       `type=bind,src=${values.candidate.directory},dst=/candidate,readonly`,
     );
