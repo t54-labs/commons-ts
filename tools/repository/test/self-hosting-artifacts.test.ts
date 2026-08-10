@@ -9,6 +9,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -153,6 +154,26 @@ function candidateTarball(root: string): Buffer {
   return readFileSync(tarball);
 }
 
+function consoleManifest(source: SourceIdentity, console: string): Record<string, unknown> {
+  const paths = ["assets/app-abc123.js", "index.html"];
+  return {
+    schema_version: 1,
+    artifact: "agent-commons-console",
+    package: "@agent-commons/console@0.5.0-alpha.0",
+    source,
+    build: {
+      command: "npm run build --workspace @agent-commons/console",
+      node: "v24.14.0",
+      npm: "11.19.0",
+    },
+    files: paths.map((path) => ({
+      path,
+      sha256: sha256(readFileSync(join(console, path))),
+      size_bytes: statSync(join(console, path)).size,
+    })),
+  };
+}
+
 function fixture(root: string): {
   candidate: string;
   console: string;
@@ -180,6 +201,10 @@ function fixture(root: string): {
   );
   writeFileSync(join(console, "index.html"), "<!doctype html><div id=\"root\"></div>\n");
   writeFileSync(join(console, "assets", "app-abc123.js"), "console.log('fixture');\n");
+  writeFileSync(
+    join(console, "CONSOLE-ARTIFACT.json"),
+    `${JSON.stringify(consoleManifest(sourceRepositoryFixture.identity, console), null, 2)}\n`,
+  );
   return {
     candidate,
     console,
@@ -199,7 +224,84 @@ function updateCandidateSource(values: ReturnType<typeof fixture>): void {
     join(values.candidate, "RELEASE-CANDIDATE.json"),
     `${JSON.stringify(identity)}\n`,
   );
+  const consoleArtifact = JSON.parse(
+    readFileSync(join(values.console, "CONSOLE-ARTIFACT.json"), "utf8"),
+  ) as Record<string, unknown>;
+  consoleArtifact["source"] = current;
+  writeFileSync(
+    join(values.console, "CONSOLE-ARTIFACT.json"),
+    `${JSON.stringify(consoleArtifact, null, 2)}\n`,
+  );
   values.sourceIdentity = current;
+}
+
+function consoleBuildFixture(root: string): {dist: string; source: string} {
+  const source = join(root, "source");
+  const console = join(source, "apps", "console");
+  mkdirSync(console, {recursive: true});
+  writeFileSync(
+    join(source, "package.json"),
+    `${JSON.stringify({
+      name: "console-build-fixture",
+      version: "0.0.0",
+      private: true,
+      packageManager: "npm@11.19.0",
+      workspaces: ["apps/*"],
+    }, null, 2)}\n`,
+  );
+  writeFileSync(
+    join(console, "package.json"),
+    `${JSON.stringify({
+      name: "@agent-commons/console",
+      version: "0.5.0-alpha.0",
+      private: true,
+      scripts: {build: "node build.mjs"},
+    }, null, 2)}\n`,
+  );
+  writeFileSync(
+    join(console, "build.mjs"),
+    [
+      'import {mkdirSync, writeFileSync} from "node:fs";',
+      'mkdirSync(new URL("dist", import.meta.url), {recursive: true});',
+      'writeFileSync(new URL("dist/index.html", import.meta.url), "<!doctype html><title>exact fixture</title>\\n");',
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(source, "package-lock.json"),
+    `${JSON.stringify({
+      name: "console-build-fixture",
+      version: "0.0.0",
+      lockfileVersion: 3,
+      requires: true,
+      packages: {
+        "": {
+          name: "console-build-fixture",
+          version: "0.0.0",
+          workspaces: ["apps/*"],
+        },
+        "apps/console": {
+          name: "@agent-commons/console",
+          version: "0.5.0-alpha.0",
+        },
+        "node_modules/@agent-commons/console": {
+          resolved: "apps/console",
+          link: true,
+        },
+      },
+    }, null, 2)}\n`,
+  );
+  writeFileSync(join(source, ".gitignore"), "dist/\nnode_modules/\n");
+  git(source, "init", "--quiet");
+  git(source, "config", "user.email", "fixture@example.invalid");
+  git(source, "config", "user.name", "Fixture User");
+  git(source, "add", ".");
+  git(source, "commit", "--quiet", "-m", "reproducible Console fixture");
+  const build = spawnSync(process.execPath, [join(console, "build.mjs")], {
+    cwd: source,
+    encoding: "utf8",
+  });
+  if (build.status !== 0) throw new Error(String(build.stderr));
+  return {dist: join(console, "dist"), source};
 }
 
 function prepare(root: string, output: string): {
@@ -369,7 +471,7 @@ describe("self-hosting artifacts", () => {
     ) as Record<string, unknown>;
     expect(manifest).toMatchObject({
       format: "agent-commons-self-hosting-context",
-      version: 3,
+      version: 4,
       source: values.sourceIdentity,
       package: {
         original_filename: "agent-commons-0.5.0-alpha.0.tgz",
@@ -381,6 +483,10 @@ describe("self-hosting artifacts", () => {
         dependency_count: 3,
         package_json: "relay-package.json",
         package_lock: "relay-package-lock.json",
+      },
+      console: {
+        artifact_manifest: "CONSOLE-ARTIFACT.json",
+        package: "@agent-commons/console@0.5.0-alpha.0",
       },
     });
     const relayLock = JSON.parse(
@@ -396,10 +502,13 @@ describe("self-hosting artifacts", () => {
     expect(relayLock.packages).not.toHaveProperty("node_modules/unrelated-dev-tool");
     for (const required of [
       "RELEASE-CANDIDATE.json",
+      "CONSOLE-ARTIFACT.json",
+      "artifact-manifest.json",
       "relay.Dockerfile",
       "relay-entrypoint.sh",
       "relay-package.json",
       "relay-package-lock.json",
+      "verify-build-context.mjs",
       "sqlite-maintenance.mjs",
       "console.Dockerfile",
       "console-server.mjs",
@@ -407,6 +516,145 @@ describe("self-hosting artifacts", () => {
     ]) {
       expect(readFileSync(join(output, required)).length).toBeGreaterThan(0);
     }
+    for (const mode of ["relay", "console"]) {
+      const verified = spawnSync(
+        process.execPath,
+        [
+          join(output, "verify-build-context.mjs"),
+          mode,
+          values.sourceIdentity.commit,
+          packageManifest.version,
+          "https://github.com/t54-labs/commons-ts",
+        ],
+        {cwd: output, encoding: "utf8"},
+      );
+      expect(verified.status, String(verified.stderr)).toBe(0);
+    }
+    expect(readFileSync(join(output, "relay.Dockerfile"), "utf8")).toContain(
+      `ARG COMMONS_SOURCE_REVISION=\"${values.sourceIdentity.commit}\"`,
+    );
+    expect(readFileSync(join(output, "console.Dockerfile"), "utf8")).toContain(
+      'org.opencontainers.image.version="${COMMONS_PACKAGE_VERSION}"',
+    );
+    const consoleDockerfile = readFileSync(join(output, "console.Dockerfile"), "utf8");
+    expect(consoleDockerfile).toContain("COPY console-dist/ /srv/console/");
+    expect(consoleDockerfile).toContain(
+      "COPY RELEASE-CANDIDATE.json CONSOLE-ARTIFACT.json artifact-manifest.json /srv/",
+    );
+    expect(consoleDockerfile).toContain("node verify-build-context.mjs console");
+  });
+
+  it("prepares a Console artifact only after an isolated reproducible rebuild", () => {
+    const root = temporaryDirectory();
+    const values = consoleBuildFixture(root);
+    const output = join(root, "prepared-console");
+    const success = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--prepare-console",
+        "--console-dist",
+        values.dist,
+        "--output-dir",
+        output,
+        "--source-root",
+        values.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8", env: process.env, timeout: 30_000},
+    );
+    expect(success.status, String(success.stderr)).toBe(0);
+    const manifest = JSON.parse(
+      readFileSync(join(output, "CONSOLE-ARTIFACT.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(manifest).toMatchObject({
+      schema_version: 1,
+      artifact: "agent-commons-console",
+      package: "@agent-commons/console@0.5.0-alpha.0",
+      source: sourceIdentity(values.source),
+    });
+
+    writeFileSync(join(values.dist, "index.html"), "tampered after build\n");
+    const mismatch = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--prepare-console",
+        "--console-dist",
+        values.dist,
+        "--output-dir",
+        join(root, "mismatch"),
+        "--source-root",
+        values.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8", env: process.env, timeout: 30_000},
+    );
+    expect(mismatch.status).toBe(1);
+    expect(String(mismatch.stderr)).toContain("differs from the reproducible source build");
+  });
+
+  it("rejects forged Console provenance and detects context tampering", () => {
+    const forgedRoot = temporaryDirectory();
+    const forged = fixture(forgedRoot);
+    const manifestPath = join(forged.console, "CONSOLE-ARTIFACT.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+    const forgedSource = manifest["source"] as Record<string, unknown>;
+    forgedSource["commit"] = "f".repeat(40);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    const rejected = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--candidate-dir",
+        forged.candidate,
+        "--console-dist",
+        forged.console,
+        "--output-dir",
+        join(forgedRoot, "forged-output"),
+        "--source-root",
+        forged.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+    expect(rejected.status).toBe(1);
+    expect(String(rejected.stderr)).toContain("does not match the selected source and bytes");
+
+    const tamperedRoot = temporaryDirectory();
+    const output = join(tamperedRoot, "output");
+    const prepared = prepare(tamperedRoot, output);
+    expect(prepared.result.status, String(prepared.result.stderr)).toBe(0);
+    writeFileSync(join(output, "console-dist", "index.html"), "changed\n");
+    const verification = spawnSync(
+      process.execPath,
+      [
+        join(output, "verify-build-context.mjs"),
+        "console",
+        prepared.values.sourceIdentity.commit,
+        packageManifest.version,
+        "https://github.com/t54-labs/commons-ts",
+      ],
+      {cwd: output, encoding: "utf8"},
+    );
+    expect(verification.status).toBe(1);
+    expect(String(verification.stderr)).toContain("manifest file digest differs");
+
+    const relayRoot = temporaryDirectory();
+    const relayOutput = join(relayRoot, "output");
+    const relayPrepared = prepare(relayRoot, relayOutput);
+    expect(relayPrepared.result.status, String(relayPrepared.result.stderr)).toBe(0);
+    writeFileSync(join(relayOutput, "relay-package-lock.json"), "{}\n");
+    const relayVerification = spawnSync(
+      process.execPath,
+      [
+        join(relayOutput, "verify-build-context.mjs"),
+        "relay",
+        relayPrepared.values.sourceIdentity.commit,
+        packageManifest.version,
+        "https://github.com/t54-labs/commons-ts",
+      ],
+      {cwd: relayOutput, encoding: "utf8"},
+    );
+    expect(relayVerification.status).toBe(1);
+    expect(String(relayVerification.stderr)).toContain("manifest file digest differs");
   });
 
   it("rejects incomplete, scripted, or off-registry Relay dependency closures", () => {

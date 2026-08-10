@@ -2,9 +2,11 @@ import {createHash, randomUUID} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {
   chmodSync,
+  constants,
   copyFileSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -13,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import {basename, dirname, join, relative, resolve, sep} from "node:path";
+import {tmpdir} from "node:os";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
 import {gunzipSync} from "node:zlib";
@@ -23,6 +26,99 @@ const MAXIMUM_CONSOLE_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAXIMUM_PACKAGE_MANIFEST_BYTES = 1024 * 1024;
 const MAXIMUM_PACKAGE_TAR_BYTES = 512 * 1024 * 1024;
 const NPM_REGISTRY_ORIGIN = "https://registry.npmjs.org";
+const CONSOLE_ARTIFACT_MANIFEST = "CONSOLE-ARTIFACT.json";
+const SOURCE_REPOSITORY_URL = "https://github.com/t54-labs/commons-ts";
+const DOCKERFILE_SOURCE_TOKEN = "__COMMONS_SOURCE_URL__";
+const DOCKERFILE_REVISION_TOKEN = "__COMMONS_SOURCE_REVISION__";
+const DOCKERFILE_VERSION_TOKEN = "__COMMONS_PACKAGE_VERSION__";
+const BUILD_CONTEXT_VERIFIER = `import {createHash} from "node:crypto";
+import {lstatSync, readFileSync} from "node:fs";
+import {relative, resolve, sep} from "node:path";
+
+const root = resolve(process.cwd());
+const mode = process.argv[2];
+const expectedRevision = process.argv[3];
+const expectedVersion = process.argv[4];
+const expectedSource = process.argv[5];
+const consoleDirectory = process.argv[6] ?? "console-dist";
+if (!new Set(["relay", "console"]).has(mode)) throw new Error("invalid image verification mode");
+if (!new Set(["console", "console-dist"]).has(consoleDirectory)) {
+  throw new Error("invalid Console context directory");
+}
+
+function object(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(label + " is invalid");
+  return value;
+}
+
+function safePath(path) {
+  if (typeof path !== "string" || !path || path.includes("\\\\")) throw new Error("manifest path is invalid");
+  const absolute = resolve(root, path);
+  const relation = relative(root, absolute);
+  if (relation === "" || relation === ".." || relation.startsWith(".." + sep)) {
+    throw new Error("manifest path escapes the build context");
+  }
+  return absolute;
+}
+
+function digest(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function verifyFile(entry) {
+  const value = object(entry, "file manifest");
+  const path = safePath(value.path);
+  const metadata = lstatSync(path);
+  if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error("manifest file is not regular: " + value.path);
+  if (metadata.size !== value.size_bytes || digest(path) !== value.sha256) {
+    throw new Error("manifest file digest differs: " + value.path);
+  }
+}
+
+const manifest = object(JSON.parse(readFileSync(safePath("artifact-manifest.json"), "utf8")), "artifact manifest");
+if (manifest.format !== "agent-commons-self-hosting-context" || manifest.version !== 4) {
+  throw new Error("artifact manifest schema is invalid");
+}
+const source = object(manifest.source, "source identity");
+const packageSection = object(manifest.package, "package manifest");
+const packageIdentity = object(packageSection.identity, "release candidate identity");
+if (
+  source.commit !== expectedRevision
+  || packageIdentity.package !== "agent-commons@" + expectedVersion
+  || manifest.source_repository !== expectedSource
+) {
+  throw new Error("image labels differ from the retained source identity");
+}
+verifyFile(object(manifest.provenance, "provenance").release_candidate);
+verifyFile(object(manifest.provenance, "provenance").console_artifact);
+verifyFile(object(manifest.build_context, "build context").verifier);
+
+const releaseCandidate = object(JSON.parse(readFileSync(safePath("RELEASE-CANDIDATE.json"), "utf8")), "release candidate");
+if (JSON.stringify(releaseCandidate) !== JSON.stringify(packageIdentity)) {
+  throw new Error("release candidate source identity differs from the context manifest");
+}
+const consoleArtifact = object(JSON.parse(readFileSync(safePath("CONSOLE-ARTIFACT.json"), "utf8")), "Console artifact");
+if (
+  JSON.stringify(consoleArtifact.source) !== JSON.stringify(source)
+  || consoleArtifact.package !== manifest.console.package
+  || JSON.stringify(consoleArtifact.files) !== JSON.stringify(manifest.console.files)
+) {
+  throw new Error("Console artifact source identity differs from the context manifest");
+}
+
+for (const input of manifest.build_inputs) {
+  if (input.images.includes(mode)) verifyFile({path: input.context_path, sha256: input.sha256, size_bytes: input.size_bytes});
+}
+if (mode === "relay") {
+  verifyFile({path: packageSection.context_filename, sha256: packageSection.sha256, size_bytes: packageSection.bytes});
+  const install = object(manifest.relay_install, "Relay install manifest");
+  verifyFile({path: install.package_json, sha256: install.package_json_sha256, size_bytes: install.package_json_bytes});
+  verifyFile({path: install.package_lock, sha256: install.package_lock_sha256, size_bytes: install.package_lock_bytes});
+} else {
+  for (const entry of manifest.console.files) verifyFile({...entry, path: consoleDirectory + "/" + entry.path});
+}
+process.stdout.write(JSON.stringify({ok: true, mode, revision: expectedRevision, version: expectedVersion}) + "\\n");
+`;
 
 function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -395,18 +491,18 @@ function relayInstallFiles(repositoryRoot, releaseCandidate) {
   };
 }
 
-function copyConsole(sourceRoot, destinationRoot) {
+function inspectConsole(sourceRoot, excludeArtifactManifest = false) {
   const files = [];
   let totalBytes = 0;
-  const visit = (sourceDirectory, destinationDirectory, prefix) => {
-    mkdirSync(destinationDirectory, {mode: 0o755});
-    for (const entry of readdirSync(sourceDirectory, {withFileTypes: true})) {
+  const visit = (sourceDirectory, prefix) => {
+    for (const entry of readdirSync(sourceDirectory, {withFileTypes: true})
+      .sort((left, right) => left.name.localeCompare(right.name))) {
+      if (!prefix && excludeArtifactManifest && entry.name === CONSOLE_ARTIFACT_MANIFEST) continue;
       const source = join(sourceDirectory, entry.name);
-      const destination = join(destinationDirectory, entry.name);
       const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) throw new Error(`Console bundle contains a symlink: ${relativePath}`);
       if (entry.isDirectory()) {
-        visit(source, destination, relativePath);
+        visit(source, relativePath);
         continue;
       }
       if (!entry.isFile()) throw new Error(`Console bundle contains an unsupported entry: ${relativePath}`);
@@ -417,48 +513,181 @@ function copyConsole(sourceRoot, destinationRoot) {
       totalBytes += metadata.size;
       if (totalBytes > MAXIMUM_CONSOLE_TOTAL_BYTES) throw new Error("Console bundle exceeds the size limit");
       if (files.length >= MAXIMUM_CONSOLE_FILES) throw new Error("Console bundle has too many files");
-      copyFileSync(source, destination);
-      chmodSync(destination, 0o644);
-      files.push({path: relativePath, sha256: sha256File(destination), size_bytes: metadata.size});
+      files.push({path: relativePath, sha256: sha256File(source), size_bytes: metadata.size});
     }
   };
-  visit(sourceRoot, destinationRoot, "");
+  visit(sourceRoot, "");
   if (!files.some((entry) => entry.path === "index.html")) {
     throw new Error("Console bundle is missing index.html");
   }
-  return files.sort((left, right) => left.path.localeCompare(right.path));
+  return files;
 }
 
-function copyBuildFile(source, destination, mode = 0o644) {
-  const metadata = lstatSync(source);
-  if (metadata.isSymbolicLink() || !metadata.isFile()) {
-    throw new Error(`self-hosting build input is not a regular file: ${source}`);
+function copyConsole(sourceRoot, destinationRoot, files) {
+  mkdirSync(destinationRoot, {mode: 0o755, recursive: true});
+  for (const entry of files) {
+    if (
+      typeof entry?.path !== "string"
+      || !entry.path
+      || entry.path.includes("\\")
+      || resolve(destinationRoot, entry.path) === destinationRoot
+      || relative(destinationRoot, resolve(destinationRoot, entry.path)) === ".."
+      || relative(destinationRoot, resolve(destinationRoot, entry.path)).startsWith(`..${sep}`)
+    ) {
+      throw new Error("Console artifact contains an unsafe file path");
+    }
+    const source = resolve(sourceRoot, entry.path);
+    const metadata = lstatSync(source);
+    if (metadata.isSymbolicLink() || !metadata.isFile()) {
+      throw new Error(`Console artifact file is not regular: ${entry.path}`);
+    }
+    if (metadata.size !== entry.size_bytes || sha256File(source) !== entry.sha256) {
+      throw new Error(`Console artifact file differs from its manifest: ${entry.path}`);
+    }
+    const destination = resolve(destinationRoot, entry.path);
+    mkdirSync(dirname(destination), {recursive: true, mode: 0o755});
+    copyFileSync(source, destination, constants.COPYFILE_EXCL);
+    chmodSync(destination, 0o644);
+    if (sha256File(destination) !== entry.sha256) {
+      throw new Error(`Console artifact changed while copying: ${entry.path}`);
+    }
   }
-  copyFileSync(source, destination);
-  chmodSync(destination, mode);
 }
 
-function main() {
-  const {values} = parseArgs({
-    options: {
-      "candidate-dir": {type: "string"},
-      "console-dist": {type: "string"},
-      "output-dir": {type: "string"},
-      "source-root": {type: "string"},
-    },
-    strict: true,
+function readJsonManifest(path, label) {
+  const metadata = lstatSync(path);
+  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.size < 1 || metadata.size > 4 * 1024 * 1024) {
+    throw new Error(`${label} must be a bounded regular file`);
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new Error(`${label} is not valid JSON`);
+  }
+}
+
+function preparedConsoleArtifact(root, source, version) {
+  const manifestPath = join(root, CONSOLE_ARTIFACT_MANIFEST);
+  const manifest = readJsonManifest(manifestPath, "Console artifact manifest");
+  const files = inspectConsole(root, true);
+  if (
+    manifest?.schema_version !== 1
+    || manifest?.artifact !== "agent-commons-console"
+    || manifest?.package !== `@agent-commons/console@${version}`
+    || JSON.stringify(manifest?.source) !== JSON.stringify(source)
+    || !manifest?.build
+    || typeof manifest.build !== "object"
+    || manifest.build.command !== "npm run build --workspace @agent-commons/console"
+    || typeof manifest.build.node !== "string"
+    || typeof manifest.build.npm !== "string"
+    || !Array.isArray(manifest?.files)
+    || JSON.stringify(manifest.files) !== JSON.stringify(files)
+  ) {
+    throw new Error("Console artifact manifest does not match the selected source and bytes");
+  }
+  return {files, manifest, manifestPath, manifestSha256: sha256File(manifestPath)};
+}
+
+function copyTrackedSource(repositoryRoot, destinationRoot) {
+  mkdirSync(destinationRoot, {mode: 0o700});
+  const tracked = git(repositoryRoot, ["ls-files", "-z"]);
+  for (const path of tracked.split("\0").filter(Boolean)) {
+    if (path.startsWith("/") || path.includes("\\") || path === ".." || path.startsWith("../")) {
+      throw new Error("source repository contains an unsafe tracked path");
+    }
+    const source = resolve(repositoryRoot, path);
+    const metadata = lstatSync(source);
+    if (metadata.isSymbolicLink() || !metadata.isFile()) {
+      throw new Error(`source repository contains a non-file build input: ${path}`);
+    }
+    const destination = resolve(destinationRoot, path);
+    mkdirSync(dirname(destination), {recursive: true});
+    copyFileSync(source, destination, constants.COPYFILE_EXCL);
+    chmodSync(destination, metadata.mode & 0o777);
+  }
+}
+
+function isolatedBuildEnvironment(root) {
+  const home = join(root, "home");
+  const temporary = join(root, "tmp");
+  mkdirSync(home, {mode: 0o700});
+  mkdirSync(temporary, {mode: 0o700});
+  const userConfig = join(home, "empty-user.npmrc");
+  const globalConfig = join(home, "empty-global.npmrc");
+  writeFileSync(userConfig, "", {mode: 0o600});
+  writeFileSync(globalConfig, "", {mode: 0o600});
+  const environment = {
+    CI: "true",
+    HOME: home,
+    PATH: process.env.PATH ?? "",
+    TMPDIR: temporary,
+    npm_config_audit: "false",
+    npm_config_cache: join(home, "npm-cache"),
+    npm_config_fund: "false",
+    npm_config_globalconfig: globalConfig,
+    npm_config_userconfig: userConfig,
+  };
+  for (const name of ["LANG", "LC_ALL", "LC_CTYPE", "TZ"]) {
+    if (process.env[name] !== undefined) environment[name] = process.env[name];
+  }
+  return environment;
+}
+
+function npmCommand() {
+  const npmExecPath = process.env.npm_execpath;
+  if (npmExecPath) {
+    const path = realpathSync(npmExecPath);
+    const metadata = lstatSync(path);
+    if (metadata.isSymbolicLink() || !metadata.isFile()) throw new Error("npm_execpath must be a regular file");
+    return {command: process.execPath, prefix: [path]};
+  }
+  return {command: "npm", prefix: []};
+}
+
+function runNpm(root, argv, environment, timeout = 300_000) {
+  const executable = npmCommand();
+  const result = spawnSync(executable.command, [...executable.prefix, ...argv], {
+    cwd: root,
+    encoding: "utf8",
+    env: environment,
+    killSignal: "SIGKILL",
+    maxBuffer: 32 * 1024 * 1024,
+    timeout,
   });
-  for (const required of ["candidate-dir", "console-dist", "output-dir"]) {
-    if (!values[required]) throw new Error(`--${required} is required`);
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`isolated Console npm command failed: npm ${argv.join(" ")}`);
   }
-  const repositoryRoot = existingRealDirectory(
-    values["source-root"] ?? resolve(fileURLToPath(new URL("../..", import.meta.url))),
-    "source root",
-  );
-  const source = repositoryIdentity(repositoryRoot);
-  const candidateDirectory = existingRealDirectory(values["candidate-dir"], "candidate directory");
-  const consoleDirectory = existingRealDirectory(values["console-dist"], "Console bundle");
-  const output = resolve(values["output-dir"]);
+  return result.stdout.trim();
+}
+
+function reproducibleConsoleBuild(repositoryRoot) {
+  if (process.versions.node.split(".")[0] !== "24") {
+    throw new Error("Console artifact preparation requires Node.js 24");
+  }
+  const rootPackage = readJsonManifest(join(repositoryRoot, "package.json"), "root package manifest");
+  const expectedNpm = /^npm@(\d+\.\d+\.\d+)$/u.exec(rootPackage?.packageManager ?? "")?.[1];
+  if (!expectedNpm) throw new Error("root package manifest must pin an exact npm version");
+  const buildRoot = mkdtempSync(join(tmpdir(), "commons-console-rebuild-"));
+  try {
+    const source = join(buildRoot, "source");
+    copyTrackedSource(repositoryRoot, source);
+    const environment = isolatedBuildEnvironment(buildRoot);
+    const observedNpm = runNpm(source, ["--version"], environment, 15_000);
+    if (observedNpm !== expectedNpm) {
+      throw new Error(`Console artifact preparation requires npm ${expectedNpm}`);
+    }
+    runNpm(source, ["ci", "--ignore-scripts", "--no-audit", "--no-fund"], environment);
+    runNpm(source, ["run", "build", "--workspace", "@agent-commons/console"], environment);
+    const directory = existingRealDirectory(join(source, "apps", "console", "dist"), "rebuilt Console bundle");
+    return {buildRoot, directory, npmVersion: observedNpm};
+  } catch (error) {
+    rmSync(buildRoot, {recursive: true, force: true});
+    throw error;
+  }
+}
+
+function assertOutputAvailable(repositoryRoot, output) {
   assertOutsideRepository(repositoryRoot, output);
   mkdirSync(dirname(output), {recursive: true});
   try {
@@ -472,6 +701,147 @@ function main() {
       throw error;
     }
   }
+}
+
+function prepareConsole(repositoryRoot, source, consoleDirectory, output) {
+  assertOutputAvailable(repositoryRoot, output);
+  const providedFiles = inspectConsole(consoleDirectory);
+  const rebuilt = reproducibleConsoleBuild(repositoryRoot);
+  try {
+    const rebuiltFiles = inspectConsole(rebuilt.directory);
+    if (JSON.stringify(providedFiles) !== JSON.stringify(rebuiltFiles)) {
+      throw new Error("provided Console bundle differs from the reproducible source build");
+    }
+    const consolePackage = readJsonManifest(
+      join(repositoryRoot, "apps", "console", "package.json"),
+      "Console package manifest",
+    );
+    if (
+      consolePackage?.name !== "@agent-commons/console"
+      || typeof consolePackage?.version !== "string"
+      || !consolePackage.version
+    ) {
+      throw new Error("Console package manifest has an invalid identity");
+    }
+    const temporary = `${output}.tmp-${String(process.pid)}-${randomUUID()}`;
+    mkdirSync(temporary, {mode: 0o700});
+    try {
+      copyConsole(consoleDirectory, temporary, providedFiles);
+      const manifest = {
+        schema_version: 1,
+        artifact: "agent-commons-console",
+        package: `${consolePackage.name}@${consolePackage.version}`,
+        source,
+        build: {
+          command: "npm run build --workspace @agent-commons/console",
+          node: process.version,
+          npm: rebuilt.npmVersion,
+        },
+        files: providedFiles,
+      };
+      writeFileSync(
+        join(temporary, CONSOLE_ARTIFACT_MANIFEST),
+        `${JSON.stringify(manifest, null, 2)}\n`,
+        {mode: 0o444},
+      );
+      renameSync(temporary, output);
+    } catch (error) {
+      rmSync(temporary, {recursive: true, force: true});
+      throw error;
+    }
+    process.stdout.write(`${JSON.stringify({
+      ok: true,
+      artifact: "agent-commons-console",
+      files: providedFiles.length,
+      output,
+      source,
+    })}\n`);
+  } finally {
+    rmSync(rebuilt.buildRoot, {recursive: true, force: true});
+  }
+}
+
+function copyBuildFile(source, destination, mode = 0o644) {
+  const metadata = lstatSync(source);
+  if (metadata.isSymbolicLink() || !metadata.isFile()) {
+    throw new Error(`self-hosting build input is not a regular file: ${source}`);
+  }
+  copyFileSync(source, destination);
+  chmodSync(destination, mode);
+}
+
+function fileManifest(path, contextPath, sourcePath, images) {
+  const metadata = lstatSync(path);
+  return {
+    context_path: contextPath,
+    images,
+    sha256: sha256File(path),
+    size_bytes: metadata.size,
+    source_path: sourcePath,
+  };
+}
+
+function copyBuildInput(repositoryRoot, temporary, sourcePath, contextPath, images, mode = 0o644) {
+  const source = join(repositoryRoot, sourcePath);
+  const destination = join(temporary, contextPath);
+  copyBuildFile(source, destination, mode);
+  return fileManifest(destination, contextPath, sourcePath, images);
+}
+
+function copyDockerfile(repositoryRoot, temporary, sourcePath, contextPath, images, source, version) {
+  const templatePath = join(repositoryRoot, sourcePath);
+  const metadata = lstatSync(templatePath);
+  if (metadata.isSymbolicLink() || !metadata.isFile()) {
+    throw new Error(`self-hosting Dockerfile template is not a regular file: ${sourcePath}`);
+  }
+  let contents = readFileSync(templatePath, "utf8");
+  for (const [token, value] of [
+    [DOCKERFILE_SOURCE_TOKEN, SOURCE_REPOSITORY_URL],
+    [DOCKERFILE_REVISION_TOKEN, source.commit],
+    [DOCKERFILE_VERSION_TOKEN, version],
+  ]) {
+    if (contents.split(token).length !== 2) {
+      throw new Error(`self-hosting Dockerfile template must contain exactly one ${token}`);
+    }
+    contents = contents.replace(token, value);
+  }
+  const destination = join(temporary, contextPath);
+  writeFileSync(destination, contents, {mode: 0o644});
+  return fileManifest(destination, contextPath, sourcePath, images);
+}
+
+function main() {
+  const {values} = parseArgs({
+    options: {
+      "candidate-dir": {type: "string"},
+      "console-dist": {type: "string"},
+      "output-dir": {type: "string"},
+      "prepare-console": {type: "boolean", default: false},
+      "source-root": {type: "string"},
+    },
+    strict: true,
+  });
+  for (const required of ["console-dist", "output-dir"]) {
+    if (!values[required]) throw new Error(`--${required} is required`);
+  }
+  const repositoryRoot = existingRealDirectory(
+    values["source-root"] ?? resolve(fileURLToPath(new URL("../..", import.meta.url))),
+    "source root",
+  );
+  const source = repositoryIdentity(repositoryRoot);
+  const consoleDirectory = existingRealDirectory(
+    values["console-dist"],
+    values["prepare-console"] ? "Console bundle" : "prepared Console artifact",
+  );
+  const output = resolve(values["output-dir"]);
+  if (values["prepare-console"]) {
+    if (values["candidate-dir"]) throw new Error("--candidate-dir is not accepted with --prepare-console");
+    prepareConsole(repositoryRoot, source, consoleDirectory, output);
+    return;
+  }
+  if (!values["candidate-dir"]) throw new Error("--candidate-dir is required");
+  const candidateDirectory = existingRealDirectory(values["candidate-dir"], "candidate directory");
+  assertOutputAvailable(repositoryRoot, output);
 
   const temporary = `${output}.tmp-${String(process.pid)}-${randomUUID()}`;
   mkdirSync(temporary, {mode: 0o700});
@@ -480,6 +850,11 @@ function main() {
     if (JSON.stringify(releaseCandidate.source) !== JSON.stringify(source)) {
       throw new Error("release candidate was not built from the selected source worktree");
     }
+    const consoleArtifact = preparedConsoleArtifact(
+      consoleDirectory,
+      source,
+      releaseCandidate.packageManifest.version,
+    );
     const relayInstall = relayInstallFiles(repositoryRoot, releaseCandidate);
     copyBuildFile(releaseCandidate.path, join(temporary, "agent-commons.tgz"));
     copyBuildFile(
@@ -493,27 +868,67 @@ function main() {
     );
     writeFileSync(join(temporary, "relay-package.json"), relayInstall.package_json, {mode: 0o644});
     writeFileSync(join(temporary, "relay-package-lock.json"), relayInstall.package_lock, {mode: 0o644});
-    copyBuildFile(join(repositoryRoot, "deploy", "container", "Dockerfile"), join(temporary, "relay.Dockerfile"));
-    copyBuildFile(
-      join(repositoryRoot, "deploy", "container", "relay-entrypoint.sh"),
-      join(temporary, "relay-entrypoint.sh"),
-      0o755,
+    copyBuildFile(consoleArtifact.manifestPath, join(temporary, CONSOLE_ARTIFACT_MANIFEST));
+    writeFileSync(join(temporary, "verify-build-context.mjs"), BUILD_CONTEXT_VERIFIER, {mode: 0o444});
+    const buildInputs = [
+      copyDockerfile(
+        repositoryRoot,
+        temporary,
+        "deploy/container/Dockerfile",
+        "relay.Dockerfile",
+        ["relay"],
+        source,
+        releaseCandidate.packageManifest.version,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/container/relay-entrypoint.sh",
+        "relay-entrypoint.sh",
+        ["relay"],
+        0o755,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/container/sqlite-maintenance.mjs",
+        "sqlite-maintenance.mjs",
+        ["relay"],
+      ),
+      copyDockerfile(
+        repositoryRoot,
+        temporary,
+        "deploy/console/Dockerfile",
+        "console.Dockerfile",
+        ["console"],
+        source,
+        releaseCandidate.packageManifest.version,
+      ),
+      copyBuildInput(
+        repositoryRoot,
+        temporary,
+        "deploy/console/console-server.mjs",
+        "console-server.mjs",
+        ["console"],
+      ),
+    ];
+    copyConsole(
+      consoleDirectory,
+      join(temporary, "console-dist"),
+      consoleArtifact.files,
     );
-    copyBuildFile(
-      join(repositoryRoot, "deploy", "container", "sqlite-maintenance.mjs"),
-      join(temporary, "sqlite-maintenance.mjs"),
-    );
-    copyBuildFile(join(repositoryRoot, "deploy", "console", "Dockerfile"), join(temporary, "console.Dockerfile"));
-    copyBuildFile(
-      join(repositoryRoot, "deploy", "console", "console-server.mjs"),
-      join(temporary, "console-server.mjs"),
-    );
-    const consoleFiles = copyConsole(consoleDirectory, join(temporary, "console-dist"));
+    const relayPackageJson = join(temporary, "relay-package.json");
+    const relayPackageLock = join(temporary, "relay-package-lock.json");
+    const verifier = join(temporary, "verify-build-context.mjs");
+    const releaseManifest = join(temporary, "RELEASE-CANDIDATE.json");
+    const consoleManifest = join(temporary, CONSOLE_ARTIFACT_MANIFEST);
     const manifest = {
       format: "agent-commons-self-hosting-context",
-      version: 3,
+      version: 4,
       source,
+      source_repository: SOURCE_REPOSITORY_URL,
       package: {
+        bytes: lstatSync(join(temporary, "agent-commons.tgz")).size,
         original_filename: releaseCandidate.filename,
         context_filename: "agent-commons.tgz",
         identity_manifest: "RELEASE-CANDIDATE.json",
@@ -524,10 +939,38 @@ function main() {
       relay_install: {
         dependency_count: relayInstall.dependency_count,
         package_json: "relay-package.json",
+        package_json_bytes: lstatSync(relayPackageJson).size,
+        package_json_sha256: sha256File(relayPackageJson),
         package_lock: "relay-package-lock.json",
+        package_lock_bytes: lstatSync(relayPackageLock).size,
         package_lock_sha256: relayInstall.package_lock_sha256,
       },
-      console: {files: consoleFiles},
+      console: {
+        artifact_manifest: CONSOLE_ARTIFACT_MANIFEST,
+        artifact_manifest_sha256: consoleArtifact.manifestSha256,
+        package: consoleArtifact.manifest.package,
+        files: consoleArtifact.files,
+      },
+      provenance: {
+        release_candidate: {
+          path: "RELEASE-CANDIDATE.json",
+          sha256: sha256File(releaseManifest),
+          size_bytes: lstatSync(releaseManifest).size,
+        },
+        console_artifact: {
+          path: CONSOLE_ARTIFACT_MANIFEST,
+          sha256: sha256File(consoleManifest),
+          size_bytes: lstatSync(consoleManifest).size,
+        },
+      },
+      build_inputs: buildInputs,
+      build_context: {
+        verifier: {
+          path: "verify-build-context.mjs",
+          sha256: sha256File(verifier),
+          size_bytes: lstatSync(verifier).size,
+        },
+      },
     };
     writeFileSync(
       join(temporary, "artifact-manifest.json"),
@@ -541,7 +984,8 @@ function main() {
         output,
         package_sha256: releaseCandidate.actual,
         relay_dependencies: relayInstall.dependency_count,
-        console_files: consoleFiles.length,
+        console_files: consoleArtifact.files.length,
+        source_commit: source.commit,
       })}\n`,
     );
   } catch (error) {

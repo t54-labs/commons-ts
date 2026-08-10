@@ -92,13 +92,16 @@ describe("Relay container runtime artifacts", () => {
       "utf8",
     );
 
-    expect(dockerfile).toContain("COPY agent-commons.tgz /opt/commons/install/agent-commons.tgz");
-    expect(dockerfile).toContain("COPY relay-package-lock.json /opt/commons/install/package-lock.json");
+    expect(dockerfile).toContain("COPY agent-commons.tgz relay-package.json relay-package-lock.json /opt/commons/context/");
+    expect(dockerfile).toContain("COPY RELEASE-CANDIDATE.json CONSOLE-ARTIFACT.json artifact-manifest.json");
+    expect(dockerfile).toContain("node verify-build-context.mjs relay");
     expect(dockerfile).toContain("npm ci --omit=dev --ignore-scripts --no-audit --no-fund");
     expect(dockerfile).not.toContain("npm install --global");
     expect(dockerfile).toContain(
       "ENV COMMONS_PACKAGE_ROOT=/opt/commons/install/node_modules/agent-commons",
     );
+    expect(dockerfile).toContain("org.opencontainers.image.revision");
+    expect(dockerfile).toContain("org.opencontainers.image.version");
     expect(dockerfile).not.toMatch(/npm\s+pack/u);
     expect(dockerfile).toContain("USER node");
     expect(dockerfile).toContain('VOLUME ["/data"]');
