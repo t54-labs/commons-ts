@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+SMOKE_STARTED_AT="$(date +%s)"
 
 SELF_HOSTING_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"
@@ -272,4 +273,29 @@ NODE
 compose stop --timeout 15 console relay
 [[ "$(compose ps --all --format json console | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const x=JSON.parse(d);process.stdout.write(String((Array.isArray(x)?x[0]:x).ExitCode))})')" == "0" ]]
 
+export COMMONS_SMOKE_RELAY_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$COMMONS_RELAY_IMAGE")"
+export COMMONS_SMOKE_CONSOLE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$COMMONS_CONSOLE_IMAGE")"
+export COMMONS_SMOKE_RESTART_COUNT="$(docker inspect --format '{{.RestartCount}}' "$RELAY_CONTAINER_ID")"
+export COMMONS_SMOKE_ELAPSED_SECONDS="$(( $(date +%s) - SMOKE_STARTED_AT ))"
+node - <<'NODE'
+const {readFileSync} = require("node:fs");
+const manifest = JSON.parse(readFileSync(`${process.env.COMMONS_BUILD_CONTEXT}/artifact-manifest.json`, "utf8"));
+process.stdout.write(`${JSON.stringify({
+  ok: true,
+  package: manifest.package.identity.package,
+  package_sha256: manifest.package.sha256,
+  source_commit: manifest.source.commit,
+  relay_image_id: process.env.COMMONS_SMOKE_RELAY_IMAGE_ID,
+  console_image_id: process.env.COMMONS_SMOKE_CONSOLE_IMAGE_ID,
+  non_root: true,
+  relay_private: true,
+  tls_proxy: true,
+  relay_crash_restart_count: Number(process.env.COMMONS_SMOKE_RESTART_COUNT),
+  graceful_shutdown: true,
+  backup_restore: true,
+  pre_backup_state_restored: true,
+  post_backup_state_removed: true,
+  elapsed_seconds: Number(process.env.COMMONS_SMOKE_ELAPSED_SECONDS),
+})}\n`);
+NODE
 printf '%s\n' "M11.4 self-hosting smoke passed."

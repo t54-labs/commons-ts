@@ -1032,6 +1032,9 @@ describe("self-hosting artifacts", () => {
     expect(smoke).toContain("{{.RestartCount}}");
     expect(smoke).toContain("after-crash-recovery-marker");
     expect(smoke).toContain("post-crash message was not restored");
+    expect(smoke).toContain("relay_crash_restart_count");
+    expect(smoke).toContain("pre_backup_state_restored: true");
+    expect(smoke).toContain("post_backup_state_removed: true");
     expect(smoke).toContain('COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"');
     expect(smoke).toContain('CONTEXT_ARGUMENT="${1:-$SELF_HOSTING_DIRECTORY}"');
   });
