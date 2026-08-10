@@ -2,7 +2,8 @@
 
 `deploy/container/Dockerfile` is the non-root Relay image used by the supported
 self-hosted stack. Its build context must contain the exact retained
-`agent-commons.tgz`, `relay-entrypoint.sh`, and `sqlite-maintenance.mjs` files.
+`agent-commons.tgz`, its verified `RELEASE-CANDIDATE.json`,
+`relay-entrypoint.sh`, and `sqlite-maintenance.mjs` files.
 The supported context assembly and Compose workflow is documented in
 [Self-hosting Commons](self-hosting.md).
 

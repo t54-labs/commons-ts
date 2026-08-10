@@ -1,4 +1,5 @@
 import {createHash, randomUUID} from "node:crypto";
+import {spawnSync} from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -23,6 +24,17 @@ function sha256File(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+function git(root, argv) {
+  const result = spawnSync("git", ["-C", root, ...argv], {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    timeout: 15_000,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`git ${argv.join(" ")} failed`);
+  return result.stdout.trim();
+}
+
 function existingRealDirectory(path, label) {
   const absolute = resolve(path);
   const metadata = lstatSync(absolute);
@@ -37,6 +49,30 @@ function assertOutsideRepository(repositoryRoot, path) {
   if (relation === "" || (relation !== ".." && !relation.startsWith(`..${sep}`))) {
     throw new Error("self-hosting output directory must remain outside the source repository");
   }
+}
+
+function repositoryIdentity(repositoryRoot) {
+  const topLevel = realpathSync(git(repositoryRoot, ["rev-parse", "--show-toplevel"]));
+  if (topLevel !== repositoryRoot) throw new Error("source root must be the Git worktree root");
+  if (git(repositoryRoot, ["status", "--porcelain=v1", "--untracked-files=all"])) {
+    throw new Error("source worktree must be clean and committed");
+  }
+  const commit = git(repositoryRoot, ["rev-parse", "HEAD"]);
+  const tree = git(repositoryRoot, ["rev-parse", "HEAD^{tree}"]);
+  const lockfile = join(repositoryRoot, "package-lock.json");
+  const lockfileMetadata = lstatSync(lockfile);
+  if (lockfileMetadata.isSymbolicLink() || !lockfileMetadata.isFile()) {
+    throw new Error("source package-lock.json must be a regular file");
+  }
+  const identity = {commit, lockfile_sha256: sha256File(lockfile), tree};
+  if (
+    !/^[0-9a-f]{40,64}$/u.test(identity.commit)
+    || !/^[0-9a-f]{40,64}$/u.test(identity.tree)
+    || !/^[0-9a-f]{64}$/u.test(identity.lockfile_sha256)
+  ) {
+    throw new Error("source repository identity is invalid");
+  }
+  return identity;
 }
 
 function candidate(candidateDirectory) {
@@ -56,7 +92,32 @@ function candidate(candidateDirectory) {
   }
   const actual = sha256File(path);
   if (actual !== expected) throw new Error("candidate tarball checksum does not match SHA256SUMS");
-  return {actual, filename, path};
+  const identityPath = join(candidateDirectory, "RELEASE-CANDIDATE.json");
+  const identityMetadata = lstatSync(identityPath);
+  if (identityMetadata.isSymbolicLink() || !identityMetadata.isFile()) {
+    throw new Error("candidate RELEASE-CANDIDATE.json must be a regular file");
+  }
+  const identity = JSON.parse(readFileSync(identityPath, "utf8"));
+  const source = identity?.source;
+  const tarball = identity?.tarball;
+  if (
+    identity?.schema_version !== 1
+    || typeof identity?.package !== "string"
+    || !identity.package.startsWith("agent-commons@")
+    || !source
+    || typeof source !== "object"
+    || !/^[0-9a-f]{40,64}$/u.test(source.commit ?? "")
+    || !/^[0-9a-f]{40,64}$/u.test(source.tree ?? "")
+    || !/^[0-9a-f]{64}$/u.test(source.lockfile_sha256 ?? "")
+    || !tarball
+    || typeof tarball !== "object"
+    || tarball.name !== filename
+    || tarball.sha256 !== actual
+    || tarball.bytes !== metadata.size
+  ) {
+    throw new Error("candidate RELEASE-CANDIDATE.json does not match the tarball");
+  }
+  return {actual, filename, identity, identityPath, path, source};
 }
 
 function copyConsole(sourceRoot, destinationRoot) {
@@ -108,19 +169,18 @@ function main() {
       "candidate-dir": {type: "string"},
       "console-dist": {type: "string"},
       "output-dir": {type: "string"},
-      "source-commit": {type: "string"},
+      "source-root": {type: "string"},
     },
     strict: true,
   });
-  for (const required of ["candidate-dir", "console-dist", "output-dir", "source-commit"]) {
+  for (const required of ["candidate-dir", "console-dist", "output-dir"]) {
     if (!values[required]) throw new Error(`--${required} is required`);
   }
-  const sourceCommit = values["source-commit"];
-  if (!sourceCommit || !/^[0-9a-f]{40}$/u.test(sourceCommit)) {
-    throw new Error("--source-commit must be a full lowercase Git commit SHA");
-  }
-
-  const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+  const repositoryRoot = existingRealDirectory(
+    values["source-root"] ?? resolve(fileURLToPath(new URL("../..", import.meta.url))),
+    "source root",
+  );
+  const source = repositoryIdentity(repositoryRoot);
   const candidateDirectory = existingRealDirectory(values["candidate-dir"], "candidate directory");
   const consoleDirectory = existingRealDirectory(values["console-dist"], "Console bundle");
   const output = resolve(values["output-dir"]);
@@ -142,7 +202,14 @@ function main() {
   mkdirSync(temporary, {mode: 0o700});
   try {
     const releaseCandidate = candidate(candidateDirectory);
+    if (JSON.stringify(releaseCandidate.source) !== JSON.stringify(source)) {
+      throw new Error("release candidate was not built from the selected source worktree");
+    }
     copyBuildFile(releaseCandidate.path, join(temporary, "agent-commons.tgz"));
+    copyBuildFile(
+      releaseCandidate.identityPath,
+      join(temporary, "RELEASE-CANDIDATE.json"),
+    );
     writeFileSync(
       join(temporary, "SHA256SUMS"),
       `${releaseCandidate.actual}  agent-commons.tgz\n`,
@@ -166,11 +233,14 @@ function main() {
     const consoleFiles = copyConsole(consoleDirectory, join(temporary, "console-dist"));
     const manifest = {
       format: "agent-commons-self-hosting-context",
-      version: 1,
-      source_commit: sourceCommit,
+      version: 2,
+      source,
       package: {
         original_filename: releaseCandidate.filename,
         context_filename: "agent-commons.tgz",
+        identity_manifest: "RELEASE-CANDIDATE.json",
+        identity_manifest_sha256: sha256File(releaseCandidate.identityPath),
+        identity: releaseCandidate.identity,
         sha256: releaseCandidate.actual,
       },
       console: {files: consoleFiles},

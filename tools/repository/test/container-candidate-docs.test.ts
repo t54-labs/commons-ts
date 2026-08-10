@@ -14,6 +14,7 @@ describe("self-hosting documentation", () => {
 
     expect(documentation).toContain("npm run check:release:candidate");
     expect(documentation).toContain("SHA256SUMS");
+    expect(documentation).toContain("RELEASE-CANDIDATE.json");
     expect(documentation).toContain("prepare-context.mjs");
     expect(documentation).toContain("artifact-manifest.json");
     expect(documentation).not.toMatch(/^npm pack\b/mu);

@@ -1,6 +1,7 @@
 import {createHash} from "node:crypto";
 import {spawnSync} from "node:child_process";
 import {
+  copyFileSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -27,7 +28,56 @@ function sha256(value: Buffer | string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function fixture(root: string): {candidate: string; console: string; tarball: Buffer} {
+interface SourceIdentity {
+  commit: string;
+  lockfile_sha256: string;
+  tree: string;
+}
+
+function git(root: string, ...argv: string[]): string {
+  const result = spawnSync("git", ["-C", root, ...argv], {encoding: "utf8"});
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout.trim();
+}
+
+function sourceRepository(root: string): {identity: SourceIdentity; source: string} {
+  const source = join(root, "source");
+  for (const path of [
+    "deploy/container/Dockerfile",
+    "deploy/container/relay-entrypoint.sh",
+    "deploy/container/sqlite-maintenance.mjs",
+    "deploy/console/Dockerfile",
+    "deploy/console/console-server.mjs",
+  ]) {
+    const destination = join(source, path);
+    mkdirSync(resolve(destination, ".."), {recursive: true});
+    copyFileSync(resolve(repositoryRoot, path), destination);
+  }
+  const lockfile = "{\"lockfileVersion\":3}\n";
+  writeFileSync(join(source, "package-lock.json"), lockfile);
+  git(source, "init", "--quiet");
+  git(source, "config", "user.email", "fixture@example.invalid");
+  git(source, "config", "user.name", "Fixture User");
+  git(source, "add", ".");
+  git(source, "commit", "--quiet", "-m", "self-hosting fixture");
+  return {
+    identity: {
+      commit: git(source, "rev-parse", "HEAD"),
+      lockfile_sha256: sha256(lockfile),
+      tree: git(source, "rev-parse", "HEAD^{tree}"),
+    },
+    source,
+  };
+}
+
+function fixture(root: string): {
+  candidate: string;
+  console: string;
+  source: string;
+  sourceIdentity: SourceIdentity;
+  tarball: Buffer;
+} {
+  const sourceRepositoryFixture = sourceRepository(root);
   const candidate = join(root, "candidate");
   const console = join(root, "console-dist");
   mkdirSync(candidate);
@@ -36,14 +86,32 @@ function fixture(root: string): {candidate: string; console: string; tarball: Bu
   const filename = "agent-commons-0.5.0-alpha.0.tgz";
   writeFileSync(join(candidate, filename), tarball);
   writeFileSync(join(candidate, "SHA256SUMS"), `${sha256(tarball)}  ${filename}\n`);
+  writeFileSync(
+    join(candidate, "RELEASE-CANDIDATE.json"),
+    `${JSON.stringify({
+      schema_version: 1,
+      package: "agent-commons@0.5.0-alpha.0",
+      source: sourceRepositoryFixture.identity,
+      tarball: {bytes: tarball.length, name: filename, sha256: sha256(tarball)},
+    })}\n`,
+  );
   writeFileSync(join(console, "index.html"), "<!doctype html><div id=\"root\"></div>\n");
   writeFileSync(join(console, "assets", "app-abc123.js"), "console.log('fixture');\n");
-  return {candidate, console, tarball};
+  return {
+    candidate,
+    console,
+    source: sourceRepositoryFixture.source,
+    sourceIdentity: sourceRepositoryFixture.identity,
+    tarball,
+  };
 }
 
-function prepare(root: string, output: string): ReturnType<typeof spawnSync> {
+function prepare(root: string, output: string): {
+  result: ReturnType<typeof spawnSync>;
+  values: ReturnType<typeof fixture>;
+} {
   const values = fixture(root);
-  return spawnSync(
+  const result = spawnSync(
     process.execPath,
     [
       resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
@@ -53,11 +121,12 @@ function prepare(root: string, output: string): ReturnType<typeof spawnSync> {
       values.console,
       "--output-dir",
       output,
-      "--source-commit",
-      "a".repeat(40),
+      "--source-root",
+      values.source,
     ],
     {cwd: repositoryRoot, encoding: "utf8", timeout: 10_000},
   );
+  return {result, values};
 }
 
 afterEach(() => {
@@ -70,7 +139,7 @@ describe("self-hosting artifacts", () => {
   it("prepares an immutable image context from exact candidate and Console bytes", () => {
     const root = temporaryDirectory();
     const output = join(root, "prepared");
-    const result = prepare(root, output);
+    const {result, values} = prepare(root, output);
     expect(result.status, String(result.stderr)).toBe(0);
     const payload = JSON.parse(String(result.stdout)) as Record<string, unknown>;
     expect(payload).toMatchObject({ok: true, output, console_files: 2});
@@ -85,15 +154,17 @@ describe("self-hosting artifacts", () => {
     ) as Record<string, unknown>;
     expect(manifest).toMatchObject({
       format: "agent-commons-self-hosting-context",
-      version: 1,
-      source_commit: "a".repeat(40),
+      version: 2,
+      source: values.sourceIdentity,
       package: {
         original_filename: "agent-commons-0.5.0-alpha.0.tgz",
         context_filename: "agent-commons.tgz",
+        identity_manifest: "RELEASE-CANDIDATE.json",
         sha256: sha256("exact-candidate-bytes"),
       },
     });
     for (const required of [
+      "RELEASE-CANDIDATE.json",
       "relay.Dockerfile",
       "relay-entrypoint.sh",
       "sqlite-maintenance.mjs",
@@ -119,8 +190,8 @@ describe("self-hosting artifacts", () => {
         tampered.console,
         "--output-dir",
         join(tamperedRoot, "output"),
-        "--source-commit",
-        "b".repeat(40),
+        "--source-root",
+        tampered.source,
       ],
       {cwd: repositoryRoot, encoding: "utf8"},
     );
@@ -143,13 +214,58 @@ describe("self-hosting artifacts", () => {
         linked.console,
         "--output-dir",
         join(linkedRoot, "output"),
-        "--source-commit",
-        "c".repeat(40),
+        "--source-root",
+        linked.source,
       ],
       {cwd: repositoryRoot, encoding: "utf8"},
     );
     expect(linkedResult.status).toBe(1);
     expect(String(linkedResult.stderr)).toContain("contains a symlink");
+  });
+
+  it("fails closed for a mismatched or dirty source worktree", () => {
+    const root = temporaryDirectory();
+    const first = fixture(join(root, "first"));
+    const second = fixture(join(root, "second"));
+    writeFileSync(join(second.source, "variant.txt"), "different source\n");
+    git(second.source, "add", ".");
+    git(second.source, "commit", "--quiet", "-m", "different source");
+    const mismatch = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--candidate-dir",
+        first.candidate,
+        "--console-dist",
+        first.console,
+        "--output-dir",
+        join(root, "mismatch-output"),
+        "--source-root",
+        second.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+    expect(mismatch.status).toBe(1);
+    expect(String(mismatch.stderr)).toContain("not built from the selected source worktree");
+
+    writeFileSync(join(first.source, "package-lock.json"), "dirty\n");
+    const dirty = spawnSync(
+      process.execPath,
+      [
+        resolve(repositoryRoot, "deploy/self-hosting/prepare-context.mjs"),
+        "--candidate-dir",
+        first.candidate,
+        "--console-dist",
+        first.console,
+        "--output-dir",
+        join(root, "dirty-output"),
+        "--source-root",
+        first.source,
+      ],
+      {cwd: repositoryRoot, encoding: "utf8"},
+    );
+    expect(dirty.status).toBe(1);
+    expect(String(dirty.stderr)).toContain("clean and committed");
   });
 
   it("keeps tokens separate, Relay private, data durable, and tools offline in Compose", () => {

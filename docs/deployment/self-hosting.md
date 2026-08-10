@@ -63,22 +63,23 @@ Build the Console static bundle from the same clean commit:
 
 ```bash
 npm run build:console
-SOURCE_COMMIT="$(git rev-parse HEAD)"
 CONTEXT_PARENT="$(mktemp -d "${TMPDIR:-/tmp}/agent-commons-context.XXXXXX")"
 CONTEXT_DIRECTORY="$CONTEXT_PARENT/build-context"
 node deploy/self-hosting/prepare-context.mjs \
   --candidate-dir "$RC_DIRECTORY" \
   --console-dist apps/console/dist \
-  --output-dir "$CONTEXT_DIRECTORY" \
-  --source-commit "$SOURCE_COMMIT"
+  --output-dir "$CONTEXT_DIRECTORY"
 (cd "$CONTEXT_DIRECTORY" && shasum -a 256 --check SHA256SUMS)
 ```
 
-The assembler rejects a changed tarball, a malformed checksum file, symlinked
-Console assets, an existing output path, and output inside the source
-repository. It records the package digest, source commit, and every Console file
-digest in `artifact-manifest.json`. Image builds consume these retained bytes;
-they do not rebuild the package from a clean source directory.
+The assembler verifies `SHA256SUMS` and `RELEASE-CANDIDATE.json`, then requires
+the current source checkout to be clean and to match the candidate's commit,
+tree, and lockfile digest. It rejects a changed tarball, mismatched source,
+malformed manifest, symlinked Console asset, existing output path, or output
+inside the source repository. It records both candidate manifests, the package
+digest, source identity, and every Console file digest in
+`artifact-manifest.json`. Image builds consume these retained bytes; they do
+not rebuild the package from the source directory.
 
 ## Create private secrets and configuration
 
