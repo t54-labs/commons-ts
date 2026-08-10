@@ -199,6 +199,7 @@ permissions or replace Commons policy. See
 - [Source provenance](docs/SOURCE_PROVENANCE.md)
 - [Release supply-chain controls](docs/releasing/supply-chain.md)
 - [Release artifact verification](docs/testing/release-artifact-verification.md)
+- [M12 independent adoption acceptance](docs/testing/m12-independent-adoption.md)
 - [Frozen Python oracle boundary](docs/testing/python-oracle-boundary.md)
 - [Runtime recovery matrix](docs/testing/runtime-recovery-matrix.md)
 - [Performance budgets](docs/testing/m10-performance.md)

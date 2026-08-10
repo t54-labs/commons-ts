@@ -24,12 +24,12 @@ the npm registry:
    Python content, and source/package asset hashes; and
 5. require identical SHA-256 digests from both archives.
 
-The default prerelease gate reports source-map count but permits source maps
-and packaged test support while the rewrite is still under development.
-TypeScript build metadata is outside the package tree in every mode. Supplying
-`--tag` enables the final release policy: the annotated tag must resolve to a
-clean `HEAD` at the stable package version, the Changelog and onboarding pins
-must exist, and source maps and test runtime modules are rejected.
+Prerelease and stable candidates use the same production-byte policy. Source
+maps, TypeScript build metadata, and internal testing runners are excluded from
+every retained candidate. Supplying `--tag` adds stable-release identity
+policy: the annotated tag must resolve to a clean `HEAD` at the stable package
+version, and the Changelog and onboarding pins must exist. It does not change
+the package byte allowlist that M12 tested.
 
 To retain the exact checked artifact for a later release-candidate stage:
 
@@ -45,6 +45,9 @@ binds the tarball name, byte size, and SHA-256 to the package identity, source
 commit, source tree, and `package-lock.json` SHA-256. Performance, container,
 clean-room, and later publish stages must consume that retained tarball and
 verify both manifests; they must never rebuild it.
+
+The complete cross-platform acceptance procedure is documented in
+[M12 independent adoption acceptance](m12-independent-adoption.md).
 
 ## Provenance boundary
 
