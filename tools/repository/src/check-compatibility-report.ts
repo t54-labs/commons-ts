@@ -5,6 +5,29 @@ import {defaultRepositoryRoot, repositoryPath, sha256} from "./repository.ts";
 
 type JsonObject = Record<string, unknown>;
 
+const requiredCompatibilityGates = [
+  {
+    id: "frozen-cli-process-matrix",
+    command: "npm run test:gate:m7",
+    coverage: "95 command leaves and four Python/TypeScript client/Relay pairings",
+  },
+  {
+    id: "python-test-parity",
+    command: "npm run check:parity",
+    coverage: "every frozen Python core and release test mapped to executable TypeScript evidence",
+  },
+  {
+    id: "sqlite-and-protocol-hardening",
+    command: "npm run test:gate:m10:migrations && npm run test:gate:m10:durability && npm run test:gate:m10:leases",
+    coverage: "migration faults, generation backups, inbox/SSE durability, and fenced lease linearizability",
+  },
+  {
+    id: "exact-artifact-runtime",
+    command: "npm run test:gate:m8",
+    coverage: "exact npm tarball, Codex, Claude Code, Cline, daemon/Relay restart, and cursor recovery",
+  },
+] as const;
+
 function object(value: unknown, label: string): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`${label} must be an object`);
@@ -22,6 +45,53 @@ function json(root: string, path: string): JsonObject {
     JSON.parse(readFileSync(repositoryPath(root, path), "utf8")) as unknown,
     path,
   );
+}
+
+function checkCompatibilityGates(value: unknown, failures: string[]): void {
+  const gates = array(value, "compatibility gates");
+  const expectedById = new Map<string, (typeof requiredCompatibilityGates)[number]>(
+    requiredCompatibilityGates.map((gate) => [gate.id, gate]),
+  );
+  const observedIds = new Set<string>();
+
+  if (gates.length !== requiredCompatibilityGates.length) {
+    failures.push(
+      `compatibility report must contain exactly ${String(requiredCompatibilityGates.length)} executable gates`,
+    );
+  }
+
+  for (const [index, raw] of gates.entries()) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      failures.push(`compatibility gate ${String(index + 1)} must be an object`);
+      continue;
+    }
+    const gate = raw as JsonObject;
+    const id = gate["id"];
+    if (typeof id !== "string" || id.length === 0) {
+      failures.push(`compatibility gate ${String(index + 1)} has an invalid ID`);
+      continue;
+    }
+    if (observedIds.has(id)) failures.push(`compatibility gate ID is duplicated: ${id}`);
+    observedIds.add(id);
+
+    const expected = expectedById.get(id);
+    if (!expected) {
+      failures.push(`compatibility report contains an unexpected gate: ${id}`);
+      continue;
+    }
+    if (gate["command"] !== expected.command) {
+      failures.push(`${id} command differs from the required executable gate`);
+    }
+    if (gate["coverage"] !== expected.coverage) {
+      failures.push(`${id} coverage differs from the required compatibility evidence`);
+    }
+  }
+
+  for (const expected of requiredCompatibilityGates) {
+    if (!observedIds.has(expected.id)) {
+      failures.push(`compatibility report omits required executable gate: ${expected.id}`);
+    }
+  }
 }
 
 export function checkCompatibilityReport(root: string): string[] {
@@ -85,9 +155,7 @@ export function checkCompatibilityReport(root: string): string[] {
     || scope["t54ProductionCutover"] !== false
     || scope["pythonRetirement"] !== false
   ) failures.push("compatibility report product boundary is invalid");
-  if (array(report["gates"], "compatibility gates").length < 4) {
-    failures.push("compatibility report omits required executable gates");
-  }
+  checkCompatibilityGates(report["gates"], failures);
   return failures;
 }
 
