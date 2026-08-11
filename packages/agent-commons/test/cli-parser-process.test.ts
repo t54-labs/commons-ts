@@ -1,10 +1,9 @@
 import {spawnSync} from "node:child_process";
 import {existsSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {afterEach, beforeAll, describe, expect, it} from "vitest";
-import {commandManifest} from "../src/cli/manifest.js";
+import {m7CommandManifest as commandManifest, typescriptCli} from "./m7-candidate-runtime.js";
 
 interface ProcessResult {
   exitCode: number;
@@ -13,8 +12,6 @@ interface ProcessResult {
   wroteState: boolean;
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const temporaryDirectories: string[] = [];
 
@@ -114,10 +111,10 @@ processDescribe("Python and TypeScript parser failure contracts", () => {
   it("matches root option-terminator command selection", () => {
     for (const {argv, expectedMessage} of [
       {argv: ["--"], expectedMessage: "the following arguments are required: cmd"},
-      {argv: ["--", "version"], expectedMessage: ""},
+      {argv: ["--", "version"], expectedMessage: "argument cmd: invalid choice: '--'"},
       {
         argv: ["--", "does-not-exist"],
-        expectedMessage: "argument cmd: invalid choice: 'does-not-exist'",
+        expectedMessage: "argument cmd: invalid choice: '--'",
       },
     ]) {
       const python = invoke("python", argv);
@@ -125,24 +122,17 @@ processDescribe("Python and TypeScript parser failure contracts", () => {
 
       expect({
         exitCode: typescript.exitCode,
-        parserMessage: parserMessage(typescript.stderr),
+        stdout: typescript.stdout,
         wroteState: typescript.wroteState,
       }).toEqual({
         exitCode: python.exitCode,
-        parserMessage: parserMessage(python.stderr),
+        stdout: python.stdout,
         wroteState: python.wroteState,
       });
-      if (expectedMessage === "") {
-        expect(parserMessage(typescript.stderr)).toBe("");
-        for (const result of [python, typescript]) {
-          const payload = JSON.parse(result.stdout) as {version?: unknown};
-          expect(Object.keys(payload)).toEqual(["version"]);
-          expect(typeof payload.version).toBe("string");
-        }
-      } else {
-        expect(parserMessage(typescript.stderr)).toContain(expectedMessage);
-        expect(typescript.stdout).toBe(python.stdout);
-      }
+      // TypeScript has additive root commands, so its rendered choice list is
+      // intentionally longer even when argparse selects the same invalid token.
+      expect(parserMessage(typescript.stderr)).toContain(expectedMessage);
+      expect(parserMessage(python.stderr)).toContain(expectedMessage);
     }
   });
 

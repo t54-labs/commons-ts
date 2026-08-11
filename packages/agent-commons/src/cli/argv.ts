@@ -54,19 +54,16 @@ export function selectTopLevelCommand(
   usage: string,
 ): TopLevelCommandSelection {
   const unknownOptions: string[] = [];
-  let optionsEnabled = true;
-
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === undefined) continue;
-    if (optionsEnabled && token === "--") {
-      optionsEnabled = false;
+    if (token === "--" && index === argv.length - 1) {
       continue;
     }
-    if (optionsEnabled && (token === "-h" || token === "--help")) {
+    if (token === "-h" || token === "--help") {
       return {kind: "help"};
     }
-    if (optionsEnabled && isUnknownTopLevelOption(token)) {
+    if (token !== "--" && isUnknownTopLevelOption(token)) {
       unknownOptions.push(token);
       continue;
     }

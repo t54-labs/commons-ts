@@ -21,15 +21,13 @@ function usageError(argv: readonly string[]): CliUsageError {
 }
 
 describe("top-level command selection", () => {
-  it("consumes the option terminator before selecting a command", () => {
-    expect(select(["--", "version"])).toEqual({
-      kind: "command",
-      command: "version",
-      rest: [],
-    });
+  it("matches argparse handling of a root option terminator", () => {
     expect(usageError(["--"]).message).toBe("the following arguments are required: cmd");
+    expect(usageError(["--", "version"]).message).toContain(
+      "argument cmd: invalid choice: '--'",
+    );
     expect(usageError(["--", "does-not-exist"]).message).toContain(
-      "argument cmd: invalid choice: 'does-not-exist'",
+      "argument cmd: invalid choice: '--'",
     );
   });
 
@@ -57,10 +55,10 @@ describe("top-level command selection", () => {
     expect(usageError(["-1"]).message).toContain("argument cmd: invalid choice: '-1'");
   });
 
-  it("keeps help active only before the option terminator", () => {
+  it("keeps help active before root positional parsing", () => {
     expect(select(["--unknown", "--help"])).toEqual({kind: "help"});
     expect(usageError(["--", "--help"]).message).toContain(
-      "argument cmd: invalid choice: '--help'",
+      "argument cmd: invalid choice: '--'",
     );
   });
 });
