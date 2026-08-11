@@ -57,11 +57,7 @@ import {
   createLocalGuardedCoordination,
   createRelayGuardedCoordination,
 } from "./guarded-coordination.js";
-
-export interface CliIo {
-  stdout(value: string): void;
-  stderr(value: string): void;
-}
+import type {CliIo} from "./io.js";
 
 export interface CliDependencies {
   version: string;

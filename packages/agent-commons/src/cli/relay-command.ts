@@ -2,7 +2,7 @@ import type {CommonsEnvironment, CommonsPaths} from "../config/index.js";
 import {canonicalJson} from "../core/index.js";
 import {createRelayServer} from "../relay/index.js";
 import {CliUsageError, parseOptions} from "./argv.js";
-import type {CliIo} from "./run.js";
+import type {CliIo} from "./io.js";
 
 export interface RelayCommandContext {
   environment: CommonsEnvironment;
