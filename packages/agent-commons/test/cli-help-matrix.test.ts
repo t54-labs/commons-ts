@@ -206,6 +206,11 @@ describe("manifest-driven CLI help", () => {
   it("does not hide invalid command paths behind a trailing help flag", async () => {
     const root = makeTemporaryDirectory();
 
+    const directTopLevel = await invoke(root, "does-not-exist");
+    expect(directTopLevel.exitCode).toBe(2);
+    expect(directTopLevel.stdout).toBe("");
+    expect(directTopLevel.stderr).toContain("argument cmd: invalid choice");
+
     const topLevel = await invoke(root, "does-not-exist", "--help");
     expect(topLevel.exitCode).toBe(2);
     expect(topLevel.stdout).toBe("");

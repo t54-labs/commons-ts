@@ -86,6 +86,31 @@ processDescribe("Python and TypeScript parser failure contracts", () => {
     expect(JSON.parse(result.stdout)).toEqual({version: expectedVersion});
   });
 
+  it("matches root parser failures without initializing state", () => {
+    for (const argv of [
+      ["--__commons_contract_invalid__"],
+      ["--__commons_contract_invalid__", "version"],
+    ]) {
+      const python = invoke("python", argv);
+      const typescript = invoke("typescript", argv);
+
+      expect({
+        exitCode: typescript.exitCode,
+        stdout: typescript.stdout,
+        parserMessage: parserMessage(typescript.stderr),
+        wroteState: typescript.wroteState,
+      }).toEqual({
+        exitCode: python.exitCode,
+        stdout: python.stdout,
+        parserMessage: parserMessage(python.stderr),
+        wroteState: python.wroteState,
+      });
+    }
+    expect(parserMessage(invoke("typescript", ["--__commons_contract_invalid__"]).stderr)).toBe(
+      "the following arguments are required: cmd",
+    );
+  });
+
   it("rejects a safe unknown option before state initialization for every frozen leaf", () => {
     const mismatches: Array<Record<string, unknown>> = [];
     for (const row of commandManifest.rows) {

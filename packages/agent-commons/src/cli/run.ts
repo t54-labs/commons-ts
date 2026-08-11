@@ -424,9 +424,27 @@ async function execute(
     return {value: topLevelUsage(), exitCode: 0};
   }
   if (!isTopLevelCommand(command)) {
+    const argparseUnknownOption = (value: string): boolean =>
+      value !== "--"
+      && value.startsWith("-")
+      && !/^-(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value);
+    let selected = command;
+    if (argparseUnknownOption(command)) {
+      const commandIndex = argv.findIndex((value) => !argparseUnknownOption(value));
+      if (commandIndex < 0) {
+        throw new CliUsageError("the following arguments are required: cmd", topLevelUsage());
+      }
+      selected = argv[commandIndex] ?? command;
+      if (isTopLevelCommand(selected)) {
+        throw new CliUsageError(
+          `unrecognized arguments: ${argv.slice(0, commandIndex).join(" ")}`,
+          topLevelUsage(),
+        );
+      }
+    }
     const choices = topLevelCommands.map((choice) => `'${choice}'`).join(", ");
     throw new CliUsageError(
-      `argument cmd: invalid choice: '${command}' (choose from ${choices})`,
+      `argument cmd: invalid choice: '${selected}' (choose from ${choices})`,
       topLevelUsage(),
     );
   }
