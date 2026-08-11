@@ -17,11 +17,15 @@ function utf8Compare(left: string, right: string): number {
   return leftBytes.length - rightBytes.length;
 }
 
-export function rankProjects(projects: readonly VillageProject[]): VillageProject[] {
+export function orderProjectsByStableId(
+  projects: readonly VillageProject[],
+): VillageProject[] {
   return [...projects].sort((left, right) => {
-    return utf8Compare(
+    const caseInsensitiveOrder = utf8Compare(
       asciiCaseFold(left.project.project_id),
       asciiCaseFold(right.project.project_id),
     );
+    if (caseInsensitiveOrder !== 0) return caseInsensitiveOrder;
+    return utf8Compare(left.project.project_id, right.project.project_id);
   });
 }

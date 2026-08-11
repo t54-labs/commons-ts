@@ -90,11 +90,7 @@ describe("Relay Console SQLite read model", () => {
     const expectedOrder = store
       .consoleOverview(workspace)
       .projects.map((project) => project.project_id);
-    expect(expectedOrder.map((projectId) => projectId.toLowerCase())).toEqual([
-      "alpha",
-      "alpha",
-      "zeta",
-    ]);
+    expect(expectedOrder).toEqual(["Alpha", "alpha", "zeta"]);
     expect(
       store.consoleVillage(workspace).projects.map((entry) => entry.project.project_id),
     ).toEqual(expectedOrder);

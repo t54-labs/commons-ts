@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import type { Agent, Message, ProjectSummary, VillageProject, VillageSnapshot } from "./types";
 import { footPointIsBlocked, VILLAGE_LEVEL, type MapPoint } from "./villageLevel";
 import { navigationDiagnostics, planRandomPath, stationExitDiagnostics, type RandomPathState } from "./villageNavigation";
-import { rankProjects } from "./villageProjectOrder";
+import { orderProjectsByStableId } from "./villageProjectOrder";
 import { groundedSpriteY, SHADOW_CENTER_Y, SHADOW_HEIGHT, SHADOW_WIDTH } from "./villageSpriteGeometry";
 
 const PROJECTS_PER_DISTRICT = 6;
@@ -1037,7 +1037,10 @@ export default function AgentVillage({ snapshot, fallbackProjects, loading, erro
     () => snapshot?.projects || fallbackProjects.map((project) => ({ project, agents: [], recent_messages: [], has_more_agents: false })),
     [fallbackProjects, snapshot],
   );
-  const rankedProjects = useMemo(() => rankProjects(accessibleProjects), [accessibleProjects]);
+  const rankedProjects = useMemo(
+    () => orderProjectsByStableId(accessibleProjects),
+    [accessibleProjects],
+  );
   const districtCount = Math.max(1, Math.ceil(rankedProjects.length / PROJECTS_PER_DISTRICT));
   const visibleProjects = useMemo(
     () => rankedProjects.slice(districtPage * PROJECTS_PER_DISTRICT, (districtPage + 1) * PROJECTS_PER_DISTRICT),

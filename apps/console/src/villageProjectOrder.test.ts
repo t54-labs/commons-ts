@@ -1,6 +1,6 @@
 import {describe, expect, it} from "vitest";
 import type {ProjectSummary, VillageProject} from "./types";
-import {rankProjects} from "./villageProjectOrder";
+import {orderProjectsByStableId} from "./villageProjectOrder";
 
 function project(projectId: string, lastActivity: string, activeAgentCount: number): VillageProject {
   const summary: ProjectSummary = {
@@ -39,23 +39,23 @@ describe("village project order", () => {
       project("mid", "2026-08-10T02:00:00Z", 4),
     ];
 
-    expect(rankProjects(projects).map((entry) => entry.project.project_id)).toEqual([
+    expect(orderProjectsByStableId(projects).map((entry) => entry.project.project_id)).toEqual([
       "Alpha",
       "mid",
       "zeta",
     ]);
   });
 
-  it("preserves Relay order for NOCASE-equivalent IDs without mutating the input", () => {
+  it("uses binary ID order to break NOCASE ties without mutating the input", () => {
     const projects = [
       project("alpha", "2026-08-10T03:00:00Z", 3),
       project("Alpha", "2026-08-10T01:00:00Z", 1),
     ];
     const originalOrder = projects.map((entry) => entry.project.project_id);
-    const ranked = rankProjects(projects);
+    const ranked = orderProjectsByStableId(projects);
 
     expect(ranked).not.toBe(projects);
-    expect(ranked.map((entry) => entry.project.project_id)).toEqual(["alpha", "Alpha"]);
+    expect(ranked.map((entry) => entry.project.project_id)).toEqual(["Alpha", "alpha"]);
     expect(projects.map((entry) => entry.project.project_id)).toEqual(originalOrder);
   });
 
@@ -67,7 +67,7 @@ describe("village project order", () => {
       project(privateUseBmp, "2026-08-10T02:00:00Z", 2),
     ];
 
-    expect(rankProjects(projects).map((entry) => entry.project.project_id)).toEqual([
+    expect(orderProjectsByStableId(projects).map((entry) => entry.project.project_id)).toEqual([
       privateUseBmp,
       supplementary,
     ]);

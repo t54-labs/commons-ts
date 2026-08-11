@@ -1039,7 +1039,7 @@ export function createRelayConsoleOperations(
 
   function consoleProjects(): ConsoleProjectSummary[] {
     const rows = database
-      .prepare("SELECT * FROM projects ORDER BY project_id COLLATE NOCASE")
+      .prepare("SELECT * FROM projects ORDER BY project_id COLLATE NOCASE, project_id")
       .all() as ProjectRow[];
     return rows.map(projectSummary);
   }
@@ -1116,7 +1116,7 @@ export function createRelayConsoleOperations(
   function consoleVillage(workspace: ConsoleWorkspace): ConsoleVillageSnapshot {
     const projects = (
       database
-        .prepare("SELECT * FROM projects ORDER BY project_id COLLATE NOCASE")
+        .prepare("SELECT * FROM projects ORDER BY project_id COLLATE NOCASE, project_id")
         .all() as ProjectRow[]
     ).map((row) => {
       const project = projectSummary(row);
