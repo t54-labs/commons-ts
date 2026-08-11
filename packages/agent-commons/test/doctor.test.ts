@@ -10,20 +10,23 @@ import {
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
+import {join} from "node:path";
 import {spawnSync} from "node:child_process";
-import {fileURLToPath, pathToFileURL} from "node:url";
+import {pathToFileURL} from "node:url";
 import {afterEach, describe, expect, it} from "vitest";
-import {runCli, type CliIo} from "../src/cli/index.js";
-import {createCommonsPaths} from "../src/config/index.js";
-import {renderDoctorReport, type DoctorReport} from "../src/diagnostics/index.js";
-import {createRelayServer, type RelayServer} from "../src/relay/index.js";
+import type {CliIo} from "../src/cli/index.js";
+import type {DoctorReport} from "../src/diagnostics/index.js";
+import type {RelayServer} from "../src/relay/index.js";
 import {
-  openRemoteSubscriptionStore,
-  resolveSqliteBackupGeneration,
-} from "../src/storage/index.js";
+  m7CreateCommonsPaths as createCommonsPaths,
+  m7CreateRelayServer as createRelayServer,
+  m7OpenRemoteSubscriptionStore as openRemoteSubscriptionStore,
+  m7RenderDoctorReport as renderDoctorReport,
+  m7ResolveSqliteBackupGeneration as resolveSqliteBackupGeneration,
+  m7RunCli as runCli,
+  typescriptCli,
+} from "./m7-candidate-runtime.js";
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const temporaryDirectories: string[] = [];
 const relayServers: RelayServer[] = [];
@@ -123,7 +126,7 @@ describe("Commons doctor", () => {
       mcp_required: false,
       package: {
         name: "agent-commons",
-        version: "0.5.0-alpha.2",
+        version: "0.5.0-alpha.3",
         node: {supported: true},
       },
       scope: {mode: "unknown", needs_user_decision: true},
@@ -799,7 +802,7 @@ describe("Commons doctor", () => {
       const legacy = join(legacyBin, "commons");
       writeFileSync(legacy, "#!/usr/bin/env python3\nfrom commons.cli import main\n", "utf8");
       chmodSync(legacy, 0o755);
-      const compiledCli = join(packageRoot, "dist", "cli", "commons.js");
+      const compiledCli = typescriptCli;
       const npmCli = join(npmBin, "commons");
       writeFileSync(
         npmCli,

@@ -1,10 +1,10 @@
 import {spawnSync} from "node:child_process";
 import {existsSync, mkdtempSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
-import {commandManifest, type CliCommandManifestRow} from "../src/cli/manifest.js";
+import type {CliCommandManifestRow} from "../src/cli/manifest.js";
+import {m7CommandManifest as commandManifest, typescriptCli} from "./m7-candidate-runtime.js";
 
 interface ProcessResult {
   exitCode: number;
@@ -19,8 +19,6 @@ interface HelpCase {
   argumentsBeforeHelp: string[];
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const temporaryDirectories: string[] = [];
 

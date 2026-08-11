@@ -1,560 +1,23 @@
-import {createHash} from "node:crypto";
-import {execFileSync} from "node:child_process";
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
+import {createAdopterEvidence} from "../src/create-adopter-evidence.ts";
 import {
-  containsPrivateEvidence,
-  createAdopterEvidence,
-  readEvidenceReport,
-  validateLinuxAcceptance,
-  validateMacosAcceptance,
-  validateSelfHostingAcceptance,
-  validateUpgradeRollbackAcceptance,
-} from "../src/create-adopter-evidence.ts";
+  cleanupEvidenceFixtures,
+  evidenceFixture,
+  type JsonObject,
+  sha256,
+  updateKitConsole,
+  writeJson,
+} from "./adopter-evidence-fixtures.ts";
 
-type JsonObject = Record<string, unknown>;
-
-const directories: string[] = [];
-const images = {
-  arm64: "node:24.14.0-bookworm-slim@sha256:b3e8b37cd3102ef30c77d039f15baffe72c18fa23058c6e18b75a2e2faaad2e3",
-  x64: "node:24.14.0-bookworm-slim@sha256:4bd6219054c8bebcd26a66bfd8ca0bd6e1024b4b97474c59bb7ee3bbcbef4fe8",
-} as const;
-
-function sha256(value: string | Buffer): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function writeJson(path: string, value: unknown): void {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
-}
-
-function git(root: string, ...arguments_: string[]): string {
-  return execFileSync("git", arguments_, {cwd: root, encoding: "utf8"}).trim();
-}
-
-function validLinuxReport(
-  architecture: "arm64" | "x64" = "arm64",
-  identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.2"},
-): JsonObject {
-  return {
-    ok: true,
-    platform: "linux",
-    architecture,
-    node: "v24.14.0",
-    npm: "11.19.0",
-    package: identity.package,
-    tarball_sha256: identity.digest,
-    image: images[architecture],
-    source_checkout_mounted: false,
-    doctor_ok: true,
-    skills: ["codex", "claude-code", "cline"],
-    runtime_adapters: ["codex", "claude-code", "cline"],
-    collaboration: {
-      acknowledgements: 1,
-      agents: 3,
-      broadcasts: 1,
-      direct_messages: 1,
-      fencing_takeovers: 1,
-      lease_conflicts: 1,
-      lease_renewals: 1,
-      runtimes: ["codex", "claude-code", "cline"],
-      tasks_completed: 1,
-    },
-    scopes: {
-      disabled: true,
-      local: true,
-      local_agents: 1,
-      network_canary_connections: 0,
-    },
-    uninstall_ok: true,
-  };
-}
-
-function validUpgradeReport(
-  current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.2"},
-  baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.1"},
-): JsonObject {
-  return {
-    ok: true,
-    baseline: baseline.package,
-    baseline_sha256: baseline.digest,
-    current: current.package,
-    current_sha256: current.digest,
-    backup_generations: 3,
-    persisted_tasks: 2,
-    persisted_active_leases: 1,
-    skill_refreshes: 3,
-    runtime_adapter_refreshes: 9,
-    sqlite_integrity: "ok",
-    audit_integrity: "ok",
-    elapsed_ms: 25,
-  };
-}
-
-interface EvidenceFixture {
-  baseline: string;
-  candidate: string;
-  currentManifest: JsonObject;
-  inputs: Parameters<typeof createAdopterEvidence>[0];
-  kit: string;
-  linuxArm: string;
-  output: string;
-  repository: string;
-}
-
-function updateKitConsole(
-  fixture: EvidenceFixture,
-  update: (manifest: JsonObject) => void,
-): JsonObject {
-  const consolePath = join(fixture.kit, "CONSOLE-ARTIFACT.json");
-  const console = JSON.parse(readFileSync(consolePath, "utf8")) as JsonObject;
-  update(console);
-  writeJson(consolePath, console);
-  const kitManifestPath = join(fixture.kit, "artifact-manifest.json");
-  const kitManifest = JSON.parse(readFileSync(kitManifestPath, "utf8")) as JsonObject;
-  const consoleSection = kitManifest["console"] as JsonObject;
-  consoleSection["artifact_manifest_sha256"] = sha256(readFileSync(consolePath));
-  consoleSection["files"] = console["files"];
-  consoleSection["package"] = console["package"];
-  writeJson(kitManifestPath, kitManifest);
-  return console;
-}
-
-function evidenceFixture(options: {
-  baselineVersion?: string;
-  currentVersion?: string;
-  nestedRepositoryRoot?: boolean;
-} = {}): EvidenceFixture {
-  const root = mkdtempSync(join(tmpdir(), "commons-adopter-evidence-test-"));
-  directories.push(root);
-  const baselineVersion = options.baselineVersion ?? "0.5.0-alpha.1";
-  const currentVersion = options.currentVersion ?? "0.5.0-alpha.2";
-  const worktree = join(root, "repository");
-  const repository = options.nestedRepositoryRoot ? join(worktree, "nested") : worktree;
-  const packageRoot = join(repository, "packages", "agent-commons");
-  const compatibilityRoot = join(repository, "compatibility", "reports");
-  mkdirSync(packageRoot, {recursive: true});
-  mkdirSync(compatibilityRoot, {recursive: true});
-  writeJson(join(packageRoot, "package.json"), {
-    name: "agent-commons",
-    version: currentVersion,
-  });
-  writeJson(join(compatibilityRoot, `typescript-${currentVersion}.json`), {
-    knownLimitations: ["Synthetic fixture limitation."],
-  });
-  writeFileSync(join(repository, "package-lock.json"), "{\"lockfileVersion\":3}\n");
-  git(worktree, "init", "--quiet");
-  git(worktree, "config", "user.email", "fixture@example.invalid");
-  git(worktree, "config", "user.name", "Fixture User");
-  git(worktree, "add", ".");
-  git(worktree, "commit", "--quiet", "-m", "fixture");
-  const source = {
-    commit: git(worktree, "rev-parse", "HEAD"),
-    lockfile_sha256: sha256(readFileSync(join(repository, "package-lock.json"))),
-    tree: git(worktree, "rev-parse", "HEAD^{tree}"),
-  };
-  const candidate = join(root, "candidate");
-  const baseline = join(root, "baseline");
-  mkdirSync(candidate);
-  mkdirSync(baseline);
-  const currentFilename = `agent-commons-${currentVersion}.tgz`;
-  const currentTarball = Buffer.from("current exact package\n");
-  const currentDigest = sha256(currentTarball);
-  const currentManifest = {
-    schema_version: 1,
-    package: `agent-commons@${currentVersion}`,
-    source,
-    tarball: {
-      bytes: currentTarball.length,
-      name: currentFilename,
-      sha256: currentDigest,
-    },
-  };
-  writeFileSync(join(candidate, currentFilename), currentTarball);
-  writeFileSync(join(candidate, "SHA256SUMS"), `${currentDigest}  ${currentFilename}\n`);
-  writeJson(join(candidate, "RELEASE-CANDIDATE.json"), currentManifest);
-  writeJson(join(candidate, `agent-commons-${currentVersion}.cdx.json`), {
-    bomFormat: "CycloneDX",
-    specVersion: "1.5",
-  });
-  const baselineFilename = `agent-commons-${baselineVersion}.tgz`;
-  const baselineTarball = Buffer.from("baseline exact package\n");
-  const baselineDigest = sha256(baselineTarball);
-  writeFileSync(join(baseline, baselineFilename), baselineTarball);
-  writeFileSync(join(baseline, "SHA256SUMS"), `${baselineDigest}  ${baselineFilename}\n`);
-  writeJson(join(baseline, "RELEASE-CANDIDATE.json"), {
-    schema_version: 1,
-    package: `agent-commons@${baselineVersion}`,
-    source,
-    tarball: {
-      bytes: baselineTarball.length,
-      name: baselineFilename,
-      sha256: baselineDigest,
-    },
-  });
-  const kit = join(root, "kit");
-  mkdirSync(kit);
-  mkdirSync(join(kit, "console-dist"));
-  writeFileSync(join(kit, "agent-commons.tgz"), currentTarball);
-  writeJson(join(kit, "RELEASE-CANDIDATE.json"), currentManifest);
-  const consoleContents = Buffer.from("<!doctype html><div id=\"root\"></div>\n");
-  writeFileSync(join(kit, "console-dist", "index.html"), consoleContents);
-  const consoleFiles = [{
-    path: "index.html",
-    sha256: sha256(consoleContents),
-    size_bytes: consoleContents.length,
-  }];
-  const consoleManifest = {
-    schema_version: 1,
-    artifact: "agent-commons-console",
-    package: `@agent-commons/console@${currentVersion}`,
-    source,
-    build: {
-      command: "npm run build --workspace @agent-commons/console",
-      node: "v24.14.0",
-      npm: "11.19.0",
-    },
-    files: consoleFiles,
-  };
-  writeJson(join(kit, "CONSOLE-ARTIFACT.json"), consoleManifest);
-  writeJson(join(kit, "artifact-manifest.json"), {
-    format: "agent-commons-self-hosting-context",
-    version: 4,
-    source,
-    package: {
-      bytes: currentTarball.length,
-      original_filename: currentFilename,
-      context_filename: "agent-commons.tgz",
-      identity_manifest: "RELEASE-CANDIDATE.json",
-      identity_manifest_sha256: sha256(readFileSync(join(kit, "RELEASE-CANDIDATE.json"))),
-      identity: currentManifest,
-      sha256: currentDigest,
-    },
-    console: {
-      artifact_manifest: "CONSOLE-ARTIFACT.json",
-      artifact_manifest_sha256: sha256(readFileSync(join(kit, "CONSOLE-ARTIFACT.json"))),
-      package: consoleManifest.package,
-      files: consoleFiles,
-    },
-  });
-  const macos = join(root, "macos.json");
-  const linuxArm = join(root, "linux-arm.json");
-  const linuxX64 = join(root, "linux-x64.json");
-  const upgrade = join(root, "upgrade.json");
-  const selfHosting = join(root, "self-hosting.json");
-  const identity = {digest: currentDigest, package: currentManifest.package};
-  writeJson(macos, {
-    ok: true,
-    exact_tarball: true,
-    retained_release_candidate: true,
-    package: currentManifest.package,
-    tarball_sha256: currentDigest,
-    npm: "11.19.0",
-    matrix: {
-      ok: true,
-      platform: "exact-package-darwin",
-      architecture: "arm64",
-      node: "v24.14.0",
-      runtimes: ["codex", "claude-code", "cline"],
-    },
-    adopter_workflow: {
-      ok: true,
-      scopes: {
-        disabled: true,
-        local: true,
-        network_canary_connections: 0,
-      },
-    },
-  });
-  writeJson(linuxArm, validLinuxReport("arm64", identity));
-  writeJson(linuxX64, validLinuxReport("x64", identity));
-  writeJson(upgrade, validUpgradeReport(
-    {digest: currentDigest, package: currentManifest.package},
-    {digest: baselineDigest, package: `agent-commons@${baselineVersion}`},
-  ));
-  writeJson(selfHosting, {
-    ok: true,
-    package: currentManifest.package,
-    package_sha256: currentDigest,
-    source_commit: source.commit,
-    non_root: true,
-    relay_private: true,
-    tls_proxy: true,
-    relay_crash_restart_count: 1,
-    graceful_shutdown: true,
-    backup_restore: true,
-    pre_backup_state_restored: true,
-    post_backup_state_removed: true,
-    relay_image_id: `sha256:${"a".repeat(64)}`,
-    console_image_id: `sha256:${"b".repeat(64)}`,
-    elapsed_seconds: 23,
-  });
-  const output = join(root, "evidence");
-  return {
-    baseline,
-    candidate,
-    currentManifest,
-    inputs: {
-      baselineCandidateDirectory: baseline,
-      candidateDirectory: candidate,
-      linuxReports: [linuxArm, linuxX64],
-      macosReport: macos,
-      outputDirectory: output,
-      repositoryRoot: repository,
-      selfHostingKit: kit,
-      selfHostingReport: selfHosting,
-      upgradeReport: upgrade,
-    },
-    kit,
-    linuxArm,
-    output,
-    repository,
-  };
-}
-
-afterEach(() => {
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, {force: true, recursive: true});
-  }
-});
-
-describe("M12 adopter evidence privacy", () => {
-  it("rejects local homes, temporary paths, tokens, and private keys", () => {
-    expect(containsPrivateEvidence("/Users/example/work")).toBe(true);
-    expect(containsPrivateEvidence("/home/example/.commons")).toBe(true);
-    expect(containsPrivateEvidence("/private/tmp/candidate")).toBe(true);
-    expect(containsPrivateEvidence(["/private/var", "folders/aa/private/report"].join("/")))
-      .toBe(true);
-    expect(containsPrivateEvidence(["/var", "tmp/private-report"].join("/"))).toBe(true);
-    expect(containsPrivateEvidence("COMMONS_RELAY_TOKEN=secret")).toBe(true);
-    expect(containsPrivateEvidence(["npm_", "A".repeat(32)].join(""))).toBe(true);
-    expect(containsPrivateEvidence(["ghp_", "B".repeat(32)].join(""))).toBe(true);
-    expect(containsPrivateEvidence(["Authorization: Bearer", "header.payload.signature"].join(" ")))
-      .toBe(true);
-    expect(containsPrivateEvidence("debug: Authorization: Basic dXNlcjpwYXNz")).toBe(true);
-    expect(containsPrivateEvidence("debug: Cookie: session=secret")).toBe(true);
-    expect(containsPrivateEvidence(JSON.stringify({cookie: "session=value"}))).toBe(true);
-    expect(containsPrivateEvidence(JSON.stringify({token: "lowercase-secret"}))).toBe(true);
-    expect(containsPrivateEvidence(["-----BEGIN", "PRIVATE KEY-----"].join(" "))).toBe(true);
-  });
-
-  it("accepts package, image, platform, and synthetic workflow evidence", () => {
-    expect(containsPrivateEvidence(JSON.stringify({
-      package: "agent-commons@0.5.0-alpha.1",
-      image: "sha256:abc",
-      platform: "linux",
-      project: "m12-clean-room",
-      token_count: 0,
-    }))).toBe(false);
-  });
-
-  it("rejects sensitive data in copied JSON artifacts before creating an output", () => {
-    const fixture = evidenceFixture();
-    writeJson(join(fixture.candidate, "agent-commons-0.5.0-alpha.2.cdx.json"), {
-      bomFormat: "CycloneDX",
-      token: "short-sensitive-value",
-    });
-    expect(() => createAdopterEvidence(fixture.inputs)).toThrow(
-      "candidate SBOM contains a private path or credential",
-    );
-    expect(() => statSync(fixture.output)).toThrow();
-  });
-
-  it("rejects credentials embedded in free-text report fields", () => {
-    const fixture = evidenceFixture();
-    const report = JSON.parse(readFileSync(fixture.inputs.macosReport, "utf8")) as JsonObject;
-    report["debug"] = "Authorization: Basic dXNlcjpwYXNz";
-    writeJson(fixture.inputs.macosReport, report);
-    expect(() => createAdopterEvidence(fixture.inputs)).toThrow(
-      "macOS report contains a private path or credential",
-    );
-  });
-
-  it("requires complete self-hosting recovery evidence", () => {
-    const report = {
-      non_root: true,
-      relay_private: true,
-      tls_proxy: true,
-      relay_crash_restart_count: 1,
-      graceful_shutdown: true,
-      backup_restore: true,
-      pre_backup_state_restored: true,
-      post_backup_state_removed: true,
-      relay_image_id: `sha256:${"a".repeat(64)}`,
-      console_image_id: `sha256:${"b".repeat(64)}`,
-      elapsed_seconds: 23,
-    };
-    expect(() => validateSelfHostingAcceptance(report)).not.toThrow();
-    expect(() => validateSelfHostingAcceptance({...report, relay_crash_restart_count: 0}))
-      .toThrow("did not prove a Relay crash restart");
-    expect(() => validateSelfHostingAcceptance({...report, tls_proxy: false}))
-      .toThrow("did not prove tls_proxy");
-  });
-
-  it("reads pretty JSON reports and compact JSON after command logs", () => {
-    const root = mkdtempSync(join(tmpdir(), "commons-evidence-report-"));
-    try {
-      const pretty = join(root, "pretty.json");
-      const logged = join(root, "logged.txt");
-      writeFileSync(
-        pretty,
-        `build output\n${JSON.stringify({ok: true, architecture: "arm64"}, null, 2)}\n`,
-      );
-      writeFileSync(logged, `build output\n${JSON.stringify({ok: true, architecture: "x64"})}\n`);
-      expect(readEvidenceReport(pretty, "pretty report")).toMatchObject({
-        ok: true,
-        architecture: "arm64",
-      });
-      expect(readEvidenceReport(logged, "logged report")).toMatchObject({
-        ok: true,
-        architecture: "x64",
-      });
-    } finally {
-      rmSync(root, {force: true, recursive: true});
-    }
-  });
-
-  it("validates the nested exact-package macOS report", () => {
-    const report = {
-      exact_tarball: true,
-      retained_release_candidate: true,
-      matrix: {
-        ok: true,
-        platform: "exact-package-darwin",
-        architecture: "arm64",
-        node: "v24.14.0",
-        runtimes: ["codex", "claude-code", "cline"],
-      },
-      adopter_workflow: {
-        ok: true,
-        scopes: {
-          local: true,
-          disabled: true,
-          network_canary_connections: 0,
-        },
-      },
-    };
-    expect(validateMacosAcceptance(report)).toMatchObject({
-      platform: "exact-package-darwin",
-      architecture: "arm64",
-    });
-    expect(() => validateMacosAcceptance({
-      ...report,
-      matrix: {...report.matrix, runtimes: ["codex", "cline"]},
-    })).toThrow("omitted a claimed runtime");
-  });
-});
-
-describe("M12 Linux evidence validation", () => {
-  const identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.2"};
-
-  it("accepts only the complete report emitted by the pinned clean-room harness", () => {
-    expect(validateLinuxAcceptance(validLinuxReport("arm64", identity), identity)).toEqual(
-      validLinuxReport("arm64", identity),
-    );
-    expect(validateLinuxAcceptance(validLinuxReport("x64", identity), identity)).toEqual(
-      validLinuxReport("x64", identity),
-    );
-  });
-
-  it("rejects the former minimal-report bypass", () => {
-    expect(() => validateLinuxAcceptance({
-      ok: true,
-      platform: "linux",
-      architecture: "arm64",
-      package: identity.package,
-      tarball_sha256: identity.digest,
-      source_checkout_mounted: false,
-    }, identity)).toThrow("unexpected or missing fields");
-  });
-
-  it("rejects missing, extra, forged, and incomplete clean-room claims", () => {
-    const missingDoctor = validLinuxReport("arm64", identity);
-    delete missingDoctor["doctor_ok"];
-    expect(() => validateLinuxAcceptance(missingDoctor, identity))
-      .toThrow("unexpected or missing fields");
-
-    expect(() => validateLinuxAcceptance({
-      ...validLinuxReport("arm64", identity),
-      image: images.x64,
-    }, identity)).toThrow("invalid identity, isolation, or toolchain evidence");
-
-    const incompleteCollaboration = validLinuxReport("arm64", identity);
-    incompleteCollaboration["collaboration"] = {
-      ...(incompleteCollaboration["collaboration"] as JsonObject),
-      lease_conflicts: 0,
-    };
-    expect(() => validateLinuxAcceptance(incompleteCollaboration, identity))
-      .toThrow("Linux lease conflicts must equal 1");
-
-    const networkedScope = validLinuxReport("arm64", identity);
-    networkedScope["scopes"] = {
-      ...(networkedScope["scopes"] as JsonObject),
-      network_canary_connections: 1,
-    };
-    expect(() => validateLinuxAcceptance(networkedScope, identity))
-      .toThrow("Linux network canary connections must equal 0");
-
-    expect(() => validateLinuxAcceptance({
-      ...validLinuxReport("arm64", identity),
-      token: "injected",
-    }, identity)).toThrow("unexpected or missing fields");
-  });
-});
-
-describe("M12 upgrade and rollback evidence validation", () => {
-  const current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.2"};
-  const baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.1"};
-
-  it("projects the complete producer report", () => {
-    const report = validUpgradeReport(current, baseline);
-    expect(validateUpgradeRollbackAcceptance(report, current, baseline)).toEqual(report);
-  });
-
-  it("rejects the former six-field identity-only bypass", () => {
-    expect(() => validateUpgradeRollbackAcceptance({
-      ok: true,
-      baseline: baseline.package,
-      baseline_sha256: baseline.digest,
-      current: current.package,
-      current_sha256: current.digest,
-      elapsed_ms: 1,
-    }, current, baseline)).toThrow("unexpected or missing fields");
-  });
-
-  it.each([
-    ["backup_generations", 2, "upgrade backup generations must equal 3"],
-    ["persisted_tasks", "2", "persisted upgrade tasks must equal 2"],
-    ["persisted_active_leases", 0, "persisted active leases must equal 1"],
-    ["skill_refreshes", 2, "Skill refreshes must equal 3"],
-    ["runtime_adapter_refreshes", 8, "runtime adapter refreshes must equal 9"],
-    ["sqlite_integrity", "failed", "invalid identity or integrity evidence"],
-    ["audit_integrity", false, "invalid identity or integrity evidence"],
-    ["elapsed_ms", 0, "omitted a positive elapsed time"],
-  ])("rejects invalid %s evidence", (field, value, message) => {
-    expect(() => validateUpgradeRollbackAcceptance({
-      ...validUpgradeReport(current, baseline),
-      [field]: value,
-    }, current, baseline)).toThrow(message);
-  });
-
-  it("rejects unexpected upgrade report claims", () => {
-    expect(() => validateUpgradeRollbackAcceptance({
-      ...validUpgradeReport(current, baseline),
-      debug: "untrusted",
-    }, current, baseline)).toThrow("unexpected or missing fields");
-  });
-});
+afterEach(cleanupEvidenceFixtures);
 
 describe("M12 adopter evidence identity", () => {
   it("selects compatibility evidence for an arbitrary valid candidate version", () => {
@@ -567,13 +30,176 @@ describe("M12 adopter evidence identity", () => {
     });
   });
 
+  it("rejects missing or false frozen-oracle and executable-gate evidence", () => {
+    const missingOracle = evidenceFixture({
+      mutateCompatibility: (report) => {
+        delete report["oracle"];
+      },
+    });
+    expect(() => createAdopterEvidence(missingOracle.inputs)).toThrow("oracle must be an object");
+
+    const falseOracle = evidenceFixture({
+      mutateCompatibility: (report) => {
+        (report["oracle"] as JsonObject)["role"] = false;
+      },
+    });
+    expect(() => createAdopterEvidence(falseOracle.inputs))
+      .toThrow("frozen Python oracle identity differs from source baseline");
+
+    const falseGate = evidenceFixture({
+      mutateCompatibility: (report) => {
+        const gates = report["gates"] as JsonObject[];
+        if (!gates[0]) throw new Error("fixture gate is missing");
+        gates[0]["command"] = false;
+      },
+    });
+    expect(() => createAdopterEvidence(falseGate.inputs))
+      .toThrow("frozen-cli-process-matrix command differs from the required executable gate");
+  });
+
+  it("rejects an arbitrary compatibility fixture with only limitations", () => {
+    const fixture = evidenceFixture({
+      mutateCompatibility: (report) => {
+        for (const key of Object.keys(report)) delete report[key];
+        report["knownLimitations"] = ["Forged fixture limitation."];
+      },
+    });
+    expect(() => createAdopterEvidence(fixture.inputs)).toThrow();
+  });
+
+  it("rejects an SBOM with the wrong schema, package, digest, or source identity", () => {
+    const wrongSchema = evidenceFixture();
+    const wrongSchemaSbom = JSON.parse(readFileSync(wrongSchema.sbom, "utf8")) as JsonObject;
+    wrongSchemaSbom["specVersion"] = "1.4";
+    writeJson(wrongSchema.sbom, wrongSchemaSbom);
+    expect(() => createAdopterEvidence(wrongSchema.inputs))
+      .toThrow("candidate SBOM has an unsupported CycloneDX schema");
+
+    const wrongPackage = evidenceFixture();
+    const wrongPackageSbom = JSON.parse(readFileSync(wrongPackage.sbom, "utf8")) as JsonObject;
+    (wrongPackageSbom["metadata"] as JsonObject)["component"] = {
+      ...((wrongPackageSbom["metadata"] as JsonObject)["component"] as JsonObject),
+      name: "source-repack",
+    };
+    writeJson(wrongPackage.sbom, wrongPackageSbom);
+    expect(() => createAdopterEvidence(wrongPackage.inputs))
+      .toThrow("candidate SBOM component differs from the retained package");
+
+    const wrongDigest = evidenceFixture();
+    const wrongDigestSbom = JSON.parse(readFileSync(wrongDigest.sbom, "utf8")) as JsonObject;
+    const digestComponent = (wrongDigestSbom["metadata"] as JsonObject)["component"] as JsonObject;
+    digestComponent["hashes"] = [{alg: "SHA-256", content: "f".repeat(64)}];
+    writeJson(wrongDigest.sbom, wrongDigestSbom);
+    expect(() => createAdopterEvidence(wrongDigest.inputs))
+      .toThrow("candidate SBOM digest differs from the retained tarball");
+
+    const wrongSource = evidenceFixture();
+    const wrongSourceSbom = JSON.parse(readFileSync(wrongSource.sbom, "utf8")) as JsonObject;
+    const sourceComponent = (wrongSourceSbom["metadata"] as JsonObject)["component"] as JsonObject;
+    const properties = sourceComponent["properties"] as JsonObject[];
+    if (!properties[1]) throw new Error("fixture SBOM source property is missing");
+    properties[1]["value"] = "e".repeat(40);
+    writeJson(wrongSource.sbom, wrongSourceSbom);
+    expect(() => createAdopterEvidence(wrongSource.inputs))
+      .toThrow("candidate SBOM source or tarball properties differ from the candidate");
+  });
+
+  it("rejects an SBOM whose dependency inventory differs from the source-bound lockfile", () => {
+    const fixture = evidenceFixture();
+    const sbom = JSON.parse(readFileSync(fixture.sbom, "utf8")) as JsonObject;
+    sbom["components"] = [];
+    writeJson(fixture.sbom, sbom);
+
+    expect(() => createAdopterEvidence(fixture.inputs))
+      .toThrow("candidate SBOM differs from the exact production dependency closure");
+  });
+
+  it("rejects malformed or stale candidate SBOM serial identities", () => {
+    const malformed = evidenceFixture();
+    const malformedSbom = JSON.parse(readFileSync(malformed.sbom, "utf8")) as JsonObject;
+    malformedSbom["serialNumber"] = "urn:uuid:------------------------------------";
+    writeJson(malformed.sbom, malformedSbom);
+    expect(() => createAdopterEvidence(malformed.inputs))
+      .toThrow("candidate SBOM has an unsupported CycloneDX schema");
+
+    const stale = evidenceFixture();
+    const staleSbom = JSON.parse(readFileSync(stale.sbom, "utf8")) as JsonObject;
+    staleSbom["serialNumber"] = "urn:uuid:aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee";
+    writeJson(stale.sbom, staleSbom);
+    expect(() => createAdopterEvidence(stale.inputs))
+      .toThrow("candidate SBOM serial number differs from the retained tarball");
+  });
+
+  it("rejects source-only M7 evidence and a fresh source-repack digest", () => {
+    const sourceOnly = evidenceFixture();
+    const sourceOnlyReport = JSON.parse(readFileSync(sourceOnly.m7, "utf8")) as JsonObject;
+    delete sourceOnlyReport["tarball_sha256"];
+    writeJson(sourceOnly.m7, sourceOnlyReport);
+    expect(() => createAdopterEvidence(sourceOnly.inputs))
+      .toThrow("M7 run report has unexpected or missing fields");
+
+    const sourceRepack = evidenceFixture();
+    const sourceRepackReport = JSON.parse(readFileSync(sourceRepack.m7, "utf8")) as JsonObject;
+    sourceRepackReport["tarball_sha256"] = sha256(Buffer.from("fresh source repack\n"));
+    writeJson(sourceRepack.m7, sourceRepackReport);
+    expect(() => createAdopterEvidence(sourceRepack.inputs))
+      .toThrow("M7 run tarball differs from the exact candidate");
+  });
+
+  it("requires candidate-, oracle-, toolchain-, and gate-bound M7 run evidence", () => {
+    const sourceRuntime = evidenceFixture();
+    const sourceRuntimeReport = JSON.parse(readFileSync(sourceRuntime.m7, "utf8")) as JsonObject;
+    (sourceRuntimeReport["candidate_runtime"] as JsonObject)["installed"] = false;
+    writeJson(sourceRuntime.m7, sourceRuntimeReport);
+    expect(() => createAdopterEvidence(sourceRuntime.inputs))
+      .toThrow("M7 matrix did not use the retained candidate runtime");
+
+    const repackedLifecycle = evidenceFixture();
+    const repackedLifecycleReport = JSON.parse(
+      readFileSync(repackedLifecycle.m7, "utf8"),
+    ) as JsonObject;
+    (repackedLifecycleReport["package_lifecycle"] as JsonObject)["retained_release_candidate"] = false;
+    writeJson(repackedLifecycle.m7, repackedLifecycleReport);
+    expect(() => createAdopterEvidence(repackedLifecycle.inputs))
+      .toThrow("M7 package lifecycle did not use the retained candidate");
+
+    const failedGate = evidenceFixture();
+    const failedGateReport = JSON.parse(readFileSync(failedGate.m7, "utf8")) as JsonObject;
+    ((failedGateReport["gates"] as JsonObject[])[2] as JsonObject)["passed"] = false;
+    writeJson(failedGate.m7, failedGateReport);
+    expect(() => createAdopterEvidence(failedGate.inputs)).toThrow("did not pass");
+
+    const wrongSource = evidenceFixture();
+    const wrongSourceReport = JSON.parse(readFileSync(wrongSource.m7, "utf8")) as JsonObject;
+    (wrongSourceReport["source"] as JsonObject)["tree"] = "e".repeat(40);
+    writeJson(wrongSource.m7, wrongSourceReport);
+    expect(() => createAdopterEvidence(wrongSource.inputs))
+      .toThrow("M7 run source identity differs from the exact candidate");
+
+    const wrongToolchain = evidenceFixture();
+    const wrongToolchainReport = JSON.parse(
+      readFileSync(wrongToolchain.m7, "utf8"),
+    ) as JsonObject;
+    (wrongToolchainReport["toolchain"] as JsonObject)["node"] = "v18.20.8";
+    writeJson(wrongToolchain.m7, wrongToolchainReport);
+    expect(() => createAdopterEvidence(wrongToolchain.inputs))
+      .toThrow("M7 run report used an unsupported toolchain");
+
+    const wrongOracle = evidenceFixture();
+    const wrongOracleReport = JSON.parse(readFileSync(wrongOracle.m7, "utf8")) as JsonObject;
+    (wrongOracleReport["oracle"] as JsonObject)["sha256"] = "f".repeat(64);
+    writeJson(wrongOracle.m7, wrongOracleReport);
+    expect(() => createAdopterEvidence(wrongOracle.inputs))
+      .toThrow("M7 run oracle differs from the validated compatibility oracle");
+  });
+
   it("creates a sanitized bundle from exact source and full clean-room evidence", () => {
     const fixture = evidenceFixture();
     const previousUmask = process.umask(0o077);
     try {
       expect(createAdopterEvidence(fixture.inputs)).toMatchObject({
         decision: "ready_for_release_owner_review",
-        package: "agent-commons@0.5.0-alpha.2",
+        package: "agent-commons@0.5.0-alpha.3",
       });
     } finally {
       process.umask(previousUmask);
@@ -588,6 +214,37 @@ describe("M12 adopter evidence identity", () => {
       readFileSync(join(fixture.output, "TEST-REPORTS.json"), "utf8"),
     ) as JsonObject;
     expect((reports["linux"] as JsonObject[])).toHaveLength(2);
+    expect(reports["frozen_python_compatibility"]).toMatchObject({
+      ok: true,
+      package: "agent-commons@0.5.0-alpha.3",
+      candidate_runtime: {
+        installed: true,
+        package: "agent-commons@0.5.0-alpha.3",
+      },
+      package_lifecycle: {retained_release_candidate: true},
+      toolchain: {
+        platform: "darwin",
+        architecture: "arm64",
+        node: "v24.14.0",
+        npm: "11.19.0",
+      },
+    });
+    const acceptance = JSON.parse(
+      readFileSync(join(fixture.output, "M12-ACCEPTANCE.json"), "utf8"),
+    ) as JsonObject;
+    expect(acceptance["acceptance"]).toEqual({
+      macos: true,
+      linux: ["arm64", "x64"],
+      clean_room_without_source_checkout: true,
+      local_and_disabled_zero_network: true,
+      process_isolated_codex_claude_cline_runtime_identity: true,
+      authenticated_codex_native_host: false,
+      tls_proxy: true,
+      relay_crash_recovery: true,
+      backup_restore: true,
+      typescript_upgrade_rollback: true,
+      frozen_python_oracle: true,
+    });
   });
 
   it("rejects a nested directory masquerading as the repository root", () => {
@@ -654,6 +311,13 @@ describe("M12 adopter evidence identity", () => {
         size_bytes: 0,
       }];
     });
+    const selfHosting = JSON.parse(
+      readFileSync(fixture.inputs.selfHostingReport, "utf8"),
+    ) as JsonObject;
+    selfHosting["kit_manifest_sha256"] = sha256(
+      readFileSync(join(fixture.kit, "artifact-manifest.json")),
+    );
+    writeJson(fixture.inputs.selfHostingReport, selfHosting);
     expect(() => createAdopterEvidence(fixture.inputs)).not.toThrow();
   });
 

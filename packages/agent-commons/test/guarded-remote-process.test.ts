@@ -11,9 +11,9 @@ import {
 import {createServer as createHttpServer, type Server as HttpServer} from "node:http";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
+import {typescriptCli} from "./m7-candidate-runtime.js";
 
 type RuntimeLabel = "python" | "typescript";
 
@@ -36,8 +36,6 @@ interface RunningRelay {
   url: string;
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const relayProcesses: RunningRelay[] = [];
 const temporaryDirectories: string[] = [];

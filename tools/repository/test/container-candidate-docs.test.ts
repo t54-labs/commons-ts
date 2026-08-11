@@ -14,11 +14,32 @@ describe("self-hosting documentation", () => {
       ),
       "utf8",
     );
+    const installation = readFileSync(
+      resolve(
+        repositoryRoot,
+        "packages/agent-commons/src/testing/runtime-recovery-package-installation.ts",
+      ),
+      "utf8",
+    );
 
     expect(runner).toContain('process.env["COMMONS_RELEASE_CANDIDATE_TARBALL"]');
     expect(runner).toContain("verifyReleaseCandidate(resolve(retainedReleaseCandidate))");
     expect(runner).toContain("assertReleaseCandidateMatchesRepository(");
     expect(runner).toContain("retained_release_candidate: retainedReleaseCandidate !== undefined");
+    expect(runner).toContain(
+      "installAdopterIntegrations(installationContext, cliEntrypoint, recoveryEnvironment)",
+    );
+    expect(runner).toContain(
+      "verifyOfflineDoctor(installationContext, cliEntrypoint, recoveryEnvironment)",
+    );
+    expect(runner).toContain(
+      "uninstallAdopterIntegrations(installationContext, cliEntrypoint, recoveryEnvironment)",
+    );
+    expect(runner).toContain("uninstallPackageAndVerifyBins(installationContext)");
+    expect(installation).toContain('"uninstall",');
+    expect(installation).toContain('const bins = ["commons", "commonsd"]');
+    expect(installation).toContain('bins_removed: [...bins]');
+    expect(installation).toContain("doctor: {ok: true, connectivity_attempted: false}");
   });
 
   it("uses the retained candidate and prepared Console bytes", () => {

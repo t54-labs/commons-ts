@@ -4,8 +4,10 @@ import {createHash} from "node:crypto";
 import {readFileSync, realpathSync} from "node:fs";
 import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {resolveCandidateRuntimeEnvironment} from "../../../scripts/m7-evidence.mjs";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const typescriptRuntime = resolveCandidateRuntimeEnvironment(process.env, packageRoot);
 const sourceValue = process.env.COMMONS_PYTHON_SOURCE;
 if (!sourceValue) {
   process.stderr.write(
@@ -106,8 +108,20 @@ assert.equal(
 assert.equal(result.stderr, "");
 const observed = JSON.parse(result.stdout);
 const expected = JSON.parse(
-  readFileSync(resolve(packageRoot, "src", "cli", "command-manifest.json"), "utf8"),
+  readFileSync(typescriptRuntime.commandManifest, "utf8"),
 );
+if (typescriptRuntime.candidate) {
+  const typescriptPackage = JSON.parse(
+    readFileSync(resolve(typescriptRuntime.packageRoot, "package.json"), "utf8"),
+  );
+  const typescriptVersion = spawnSync(
+    process.execPath,
+    [typescriptRuntime.typescriptCli, "version", "--json"],
+    {cwd: source, encoding: "utf8", env: process.env, maxBuffer: 1024 * 1024, timeout: 30_000},
+  );
+  assert.equal(typescriptVersion.status, 0, typescriptVersion.stderr);
+  assert.deepEqual(JSON.parse(typescriptVersion.stdout), {version: typescriptPackage.version});
+}
 const observedCliHash = createHash("sha256")
   .update(readFileSync(resolve(source, "commons", "cli.py")))
   .digest("hex");

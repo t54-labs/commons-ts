@@ -2,9 +2,9 @@ import {spawnSync} from "node:child_process";
 import {existsSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
+import {typescriptCli} from "./m7-candidate-runtime.js";
 
 interface Runtime {
   label: "python" | "typescript";
@@ -12,8 +12,6 @@ interface Runtime {
   prefix: string[];
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const temporaryDirectories: string[] = [];
 

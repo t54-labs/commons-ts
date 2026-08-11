@@ -11,13 +11,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
-import {join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
-import {createFilesystemBoard} from "../src/board/index.js";
-import {createCommonsPaths, createIdentityProfileStore} from "../src/config/index.js";
-import {createLocalCoordinator} from "../src/local/index.js";
-import {openLocalStore} from "../src/storage/index.js";
+import {
+  m7CreateFilesystemBoard as createFilesystemBoard,
+  m7CreateCommonsPaths as createCommonsPaths,
+  m7CreateIdentityProfileStore as createIdentityProfileStore,
+  m7CreateLocalCoordinator as createLocalCoordinator,
+  m7OpenLocalStore as openLocalStore,
+  typescriptCli,
+} from "./m7-candidate-runtime.js";
 
 interface Runtime {
   label: "python" | "typescript";
@@ -45,8 +48,6 @@ interface BuiltinE2EProcessResult {
   results: Array<Record<string, unknown>>;
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const PROCESS_MATRIX_TIMEOUT_MS = 15_000;
 const COMPREHENSIVE_PROCESS_MATRIX_TIMEOUT_MS = 30_000;

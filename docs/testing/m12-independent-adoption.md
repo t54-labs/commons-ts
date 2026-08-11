@@ -22,9 +22,9 @@ npm run check:release:candidate \
 npm run create:release:sbom \
   --workspace @agent-commons/repository-tools -- \
   --candidate /absolute/outside-repository/candidate/RELEASE-CANDIDATE.json \
-  --tarball /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.2.tgz \
+  --tarball /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.3.tgz \
   --lockfile /absolute/source/package-lock.json \
-  --output /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.2.cdx.json
+  --output /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.3.cdx.json
 ```
 
 Every current-version report must name the same package identity and tarball
@@ -63,6 +63,44 @@ npm run test:m12:linux --workspace @agent-commons/repository-tools -- \
 The containers mount the candidate and a compiled external harness only. They
 run read-only with temporary homes and report `source_checkout_mounted: false`.
 
+M12.7 uses the same retained candidate for the frozen-Python compatibility
+gate. After configuring `COMMONS_PYTHON_CLI`, `COMMONS_PYTHON_BIN`, and
+`COMMONS_PYTHON_SOURCE` as described in the M7 gate documentation, write the
+structured report outside the repository:
+
+```bash
+COMMONS_RELEASE_CANDIDATE_TARBALL=/absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.3.tgz \
+COMMONS_M7_REPORT_FILE=/absolute/reports/m7.json \
+npm run test:gate:m7
+```
+
+Structured M12 mode validates the adjacent `RELEASE-CANDIDATE.json` and
+`SHA256SUMS`, the package identity, tarball SHA-256, and source commit/tree/
+lockfile identity before running the long gates. The candidate directory must
+be outside the source repository. The exact-package lifecycle installs that
+retained tarball and does not create a fresh source package. The runner also
+installs the retained candidate into an isolated temporary runtime with npm
+credentials and unrelated process secrets removed. Setup scripts are disabled
+for this harness-only install; the separate exact-package lifecycle gate still
+tests the real installer behavior.
+
+The installed package file tree is compared with the retained tarball before
+the runner explicitly injects its CLI, client, and Relay into the frozen
+compatibility matrix. Each nested matrix process must write a candidate-runtime
+proof naming the package, tarball digest, and installed-tree digest. Both that
+proof and the package-lifecycle producer report must name the same retained
+candidate; losing the injection or using a source repack fails closed. The
+runner rechecks the candidate files and clean source identity after the long
+gates, removes the temporary runtime successfully, and only then publishes the
+report.
+
+The report writer refuses an existing path, a path inside the repository, or a
+replaced output parent. `COMMONS_M7_REPORT_FILE` is the structured-mode switch;
+without it, all M12 candidate/report/runtime variables are scrubbed and the
+ordinary source-oriented M7 gate is preserved. Setting only
+`COMMONS_RELEASE_CANDIDATE_TARBALL` therefore does not silently change an
+ordinary M7 run.
+
 ## Upgrade baseline
 
 M12.6 requires an earlier retained TypeScript candidate, not a synthetic
@@ -83,6 +121,7 @@ npm run create:m12:evidence --workspace @agent-commons/repository-tools -- \
   --macos-report /absolute/reports/macos.json \
   --linux-report /absolute/reports/linux-arm64.json \
   --linux-report /absolute/reports/linux-amd64.json \
+  --m7-report /absolute/reports/m7.json \
   --self-hosting-kit /absolute/current/self-hosting-kit \
   --self-hosting-report /absolute/reports/self-hosting.log \
   --upgrade-report /absolute/reports/upgrade.json \
@@ -98,6 +137,15 @@ The generator cross-checks package and source identity before writing:
 - `SELF-HOSTING-MANIFEST.json` and `CONSOLE-ARTIFACT.json`;
 - `SUPPORT-MATRIX.md` and `KNOWN-LIMITATIONS.md`; and
 - `ARTIFACTS.sha256`.
+
+The candidate CycloneDX 1.5 SBOM is accepted only when its root application is
+`agent-commons` at the current candidate version, its SHA-256 hash equals the
+retained tarball, and its `commons:source:*` commit, tree, and lockfile
+properties equal `RELEASE-CANDIDATE.json`. The generator then recreates the
+entire production component and dependency graph from that source-bound
+package lock and requires byte-for-byte equivalent JSON, including the
+tarball-derived serial number. A hollow, stale, or substituted inventory is
+rejected.
 
 The acceptance decision is `ready_for_release_owner_review`. It is not a
 publication authorization. M12.9 and M12.10 remain explicit human gates for

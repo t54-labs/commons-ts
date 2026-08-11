@@ -3,12 +3,15 @@ import {spawn, spawnSync, type ChildProcess} from "node:child_process";
 import {mkdtempSync, rmSync} from "node:fs";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
-import {dirname, join, resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import {dirname, join} from "node:path";
 import {afterEach, describe, expect, it} from "vitest";
-import {createRelayClient} from "../src/client/index.js";
-import {commandManifest} from "../src/cli/manifest.js";
-import {createCommonsPaths, createRemoteConfigStore} from "../src/config/index.js";
+import {
+  m7CommandManifest as commandManifest,
+  m7CreateCommonsPaths as createCommonsPaths,
+  m7CreateRelayClient as createRelayClient,
+  m7CreateRemoteConfigStore as createRemoteConfigStore,
+  typescriptCli,
+} from "./m7-candidate-runtime.js";
 
 interface Runtime {
   label: "python" | "typescript";
@@ -25,8 +28,6 @@ interface RunningRelay {
   url: string;
 }
 
-const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const typescriptCli = join(packageRoot, "dist", "cli", "commons.js");
 const pythonCli = process.env["COMMONS_PYTHON_CLI"];
 const pythonBin = process.env["COMMONS_PYTHON_BIN"];
 const PROCESS_MATRIX_TIMEOUT_MS = 15_000;

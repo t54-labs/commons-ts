@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SMOKE_STARTED_AT="$(date +%s)"
+COMMONS_SMOKE_NODE_VERSION="$(node --version)"
+COMMONS_SMOKE_NPM_VERSION="$(npm --version)"
+COMMONS_SMOKE_COMPOSE_VERSION="$(docker compose version --short)"
+COMMONS_SMOKE_COMPOSE_VERSION="${COMMONS_SMOKE_COMPOSE_VERSION#v}"
+[[ "$COMMONS_SMOKE_NODE_VERSION" == "v24.14.0" ]]
+[[ "$COMMONS_SMOKE_NPM_VERSION" == "11.19.0" ]]
+[[ "$COMMONS_SMOKE_COMPOSE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+export COMMONS_SMOKE_NODE_VERSION
+export COMMONS_SMOKE_NPM_VERSION
+export COMMONS_SMOKE_COMPOSE_VERSION
 
 SELF_HOSTING_DIRECTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 COMPOSE_FILE="$SELF_HOSTING_DIRECTORY/compose.yaml"
@@ -40,6 +50,7 @@ node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("h
 chmod 0600 "$TEMPORARY/relay-token" "$TEMPORARY/console-token"
 export COMMONS_RELAY_TOKEN_FILE="$TEMPORARY/relay-token"
 export COMMONS_CONSOLE_TOKEN_FILE="$TEMPORARY/console-token"
+export COMMONS_TLS_EVIDENCE_FILE="$TEMPORARY/tls-evidence.json"
 export COMMONS_CONSOLE_PORT="$(node - <<'NODE'
 const net = require("node:net");
 const server = net.createServer();
@@ -93,137 +104,18 @@ node -e "Promise.all([
 
 export COMMONS_TLS_CERT_FILE="$TEMPORARY/tls-cert.pem"
 export COMMONS_TLS_KEY_FILE="$TEMPORARY/tls-key.pem"
+export COMMONS_TLS_CA_FILE="$COMMONS_TLS_CERT_FILE"
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 1 \
   -subj "/CN=localhost" \
+  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
   -keyout "$COMMONS_TLS_KEY_FILE" \
   -out "$COMMONS_TLS_CERT_FILE" >/dev/null 2>&1
 chmod 0600 "$COMMONS_TLS_KEY_FILE"
-node "$SELF_HOSTING_DIRECTORY/tls-smoke-proxy.mjs" > "$TEMPORARY/tls-proxy.log" 2>&1 &
+node "$SELF_HOSTING_DIRECTORY/tls-smoke-proxy.mjs" serve > "$TEMPORARY/tls-proxy.log" 2>&1 &
 TLS_PROXY_PID=$!
-TLS_PROXY_PORT="$COMMONS_TLS_PROXY_PORT" node - <<'NODE'
-const https = require("node:https");
-const deadline = Date.now() + 15_000;
-const request = () => new Promise((resolve, reject) => {
-  https.get({host: "127.0.0.1", path: "/readyz", port: Number(process.env.TLS_PROXY_PORT), rejectUnauthorized: false}, (response) => {
-    response.resume();
-    response.once("end", () => response.statusCode === 200 ? resolve() : reject(new Error(`TLS proxy returned ${response.statusCode}`)));
-  }).once("error", reject);
-});
-(async () => {
-  for (;;) {
-    try {
-      await request();
-      return;
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  }
-})().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
-NODE
-
-CONSOLE_TOKEN_FILE="$COMMONS_CONSOLE_TOKEN_FILE" TLS_PROXY_PORT="$COMMONS_TLS_PROXY_PORT" node - <<'NODE'
-const {readFileSync} = require("node:fs");
-const https = require("node:https");
-const token = readFileSync(process.env.CONSOLE_TOKEN_FILE, "utf8").trim();
-const port = Number(process.env.TLS_PROXY_PORT);
-
-function request({body, headers = {}, method, path}) {
-  return new Promise((resolve, reject) => {
-    const outgoing = https.request({
-      headers,
-      host: "127.0.0.1",
-      method,
-      path,
-      port,
-      rejectUnauthorized: false,
-    }, (response) => {
-      let responseBody = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk) => {
-        responseBody += chunk;
-      });
-      response.once("end", () => resolve({
-        body: responseBody,
-        headers: response.headers,
-        statusCode: response.statusCode,
-      }));
-    });
-    outgoing.setTimeout(10_000, () => outgoing.destroy(new Error(`${path} timed out`)));
-    outgoing.once("error", reject);
-    if (body) outgoing.write(body);
-    outgoing.end();
-  });
-}
-
-function cookieAttributes(setCookie) {
-  const [cookie, ...parts] = setCookie.split(";").map((part) => part.trim());
-  return {
-    attributes: new Map(parts.map((part) => {
-      const separator = part.indexOf("=");
-      return separator < 0
-        ? [part.toLowerCase(), ""]
-        : [part.slice(0, separator).toLowerCase(), part.slice(separator + 1)];
-    })),
-    cookie,
-  };
-}
-
-(async () => {
-  const body = JSON.stringify({token});
-  const login = await request({
-    body,
-    headers: {
-      "Content-Length": String(Buffer.byteLength(body)),
-      "Content-Type": "application/json",
-    },
-    method: "POST",
-    path: "/v1/console/session",
-  });
-  if (login.statusCode !== 200) {
-    throw new Error(`TLS Console login failed with ${login.statusCode}`);
-  }
-  const setCookies = login.headers["set-cookie"];
-  if (!Array.isArray(setCookies) || setCookies.length !== 1) {
-    throw new Error("TLS Console login did not return exactly one session cookie");
-  }
-  const {attributes, cookie} = cookieAttributes(setCookies[0]);
-  if (!cookie.startsWith("commons_console_session=") || cookie.endsWith("=")) {
-    throw new Error("TLS Console login returned an invalid session cookie");
-  }
-  if (
-    attributes.get("path") !== "/"
-    || !attributes.has("httponly")
-    || !attributes.has("secure")
-    || attributes.get("samesite")?.toLowerCase() !== "strict"
-  ) {
-    throw new Error("TLS Console session cookie is missing required safety attributes");
-  }
-  const maxAge = Number(attributes.get("max-age"));
-  if (!Number.isSafeInteger(maxAge) || maxAge <= 0) {
-    throw new Error("TLS Console session cookie has an invalid lifetime");
-  }
-
-  const overview = await request({
-    headers: {Cookie: cookie},
-    method: "GET",
-    path: "/v1/console/overview",
-  });
-  if (overview.statusCode !== 200) {
-    throw new Error(`authenticated TLS Console request failed with ${overview.statusCode}`);
-  }
-  const payload = JSON.parse(overview.body);
-  if (payload.workspace?.id !== process.env.COMMONS_WORKSPACE_ID) {
-    throw new Error("authenticated TLS Console request returned the wrong workspace");
-  }
-})().catch((error) => {
-  console.error(error.message);
-  process.exit(1);
-});
-NODE
+node "$SELF_HOSTING_DIRECTORY/tls-smoke-proxy.mjs" wait-ready
+node "$SELF_HOSTING_DIRECTORY/tls-smoke-proxy.mjs" verify-console-session \
+  > "$COMMONS_TLS_EVIDENCE_FILE"
 
 RELAY_TOKEN_FILE="$COMMONS_RELAY_TOKEN_FILE" CONSOLE_PORT="$COMMONS_CONSOLE_PORT" STATE_FILE="$TEMPORARY/state.json" node - <<'NODE'
 const {readFileSync, writeFileSync} = require("node:fs");
@@ -368,8 +260,20 @@ export COMMONS_SMOKE_CONSOLE_IMAGE_ID="$(docker image inspect --format '{{.Id}}'
 export COMMONS_SMOKE_CRASH_RESTART_COUNT
 export COMMONS_SMOKE_ELAPSED_SECONDS="$(( $(date +%s) - SMOKE_STARTED_AT ))"
 node - <<'NODE'
+const {createHash} = require("node:crypto");
 const {readFileSync} = require("node:fs");
-const manifest = JSON.parse(readFileSync(`${process.env.COMMONS_BUILD_CONTEXT}/artifact-manifest.json`, "utf8"));
+const manifestBytes = readFileSync(`${process.env.COMMONS_BUILD_CONTEXT}/artifact-manifest.json`);
+const manifest = JSON.parse(manifestBytes.toString("utf8"));
+const tlsEvidence = JSON.parse(readFileSync(process.env.COMMONS_TLS_EVIDENCE_FILE, "utf8"));
+if (
+  JSON.stringify(Object.keys(tlsEvidence).sort()) !== JSON.stringify([
+    "ok",
+    "secure_console_cookie_session",
+    "tls_console_sse_activity",
+    "tls_console_sse_message",
+  ])
+  || Object.values(tlsEvidence).some((value) => value !== true)
+) throw new Error("TLS Console evidence is incomplete");
 process.stdout.write(`${JSON.stringify({
   ok: true,
   package: manifest.package.identity.package,
@@ -380,11 +284,18 @@ process.stdout.write(`${JSON.stringify({
   non_root: true,
   relay_private: true,
   tls_proxy: true,
+  secure_console_cookie_session: tlsEvidence.secure_console_cookie_session,
+  tls_console_sse_activity: tlsEvidence.tls_console_sse_activity,
+  tls_console_sse_message: tlsEvidence.tls_console_sse_message,
   relay_crash_restart_count: Number(process.env.COMMONS_SMOKE_CRASH_RESTART_COUNT),
   graceful_shutdown: true,
   backup_restore: true,
   pre_backup_state_restored: true,
   post_backup_state_removed: true,
+  node: process.env.COMMONS_SMOKE_NODE_VERSION,
+  npm: process.env.COMMONS_SMOKE_NPM_VERSION,
+  compose: process.env.COMMONS_SMOKE_COMPOSE_VERSION,
+  kit_manifest_sha256: createHash("sha256").update(manifestBytes).digest("hex"),
   elapsed_seconds: Number(process.env.COMMONS_SMOKE_ELAPSED_SECONDS),
 })}\n`);
 NODE

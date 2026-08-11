@@ -16,6 +16,11 @@ import {
 import {tmpdir} from "node:os";
 import {delimiter, dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
+import {
+  assertSkillTarballUnchanged,
+  resolveRetainedSkillTarball,
+  selectSkillTarball,
+} from "./skill-tarball-input.mjs";
 
 const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const temporaryRoot = mkdtempSync(join(tmpdir(), "commons-skill-tarball-"));
@@ -322,7 +327,8 @@ try {
   for (const name of ["AWS_ACCESS_KEY_ID", "GITHUB_PAT", "HTTPS_PROXY", "OPENAI_API_KEY"]) {
     assert.equal(name in scrubbedFixture, false, `${name} escaped environment isolation`);
   }
-  runNpm(["run", "build"], packageRoot);
+  const retainedCandidate = resolveRetainedSkillTarball(packageRoot);
+  if (!retainedCandidate) runNpm(["run", "build"], packageRoot);
   const packDirectory = join(temporaryRoot, "pack");
   const prefix = join(temporaryRoot, "prefix with spaces & hook");
   const userHome = join(temporaryRoot, "user-home");
@@ -384,22 +390,12 @@ print(digest.hexdigest())`,
 
   const npmVersion = runNpm(["--version"]).trim();
   assert.equal(npmVersion, "11.19.0");
-  const packResult = JSON.parse(
-    runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", packDirectory]),
-  );
-  assert.equal(packResult.length, 1);
-  const manifest = packResult[0];
-  assert.equal(manifest.name, "agent-commons");
-  assert.ok(manifest.files.some((file) => file.path === "skill/SKILL.md"));
-  assert.ok(manifest.files.some((file) => file.path === "skill/cline-rule.md"));
-  assert.ok(
-    manifest.files.some((file) => file.path === "dist/cli/command-manifest.json"),
-  );
-  assert.ok(
-    manifest.files.some((file) => file.path === "dist/cli/typescript-command-manifest.json"),
-  );
-  const tarball = join(packDirectory, manifest.filename);
-
+  const selectedTarball = selectSkillTarball({
+    pack: () => runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", packDirectory]),
+    packDirectory,
+    retainedTarball: retainedCandidate,
+  });
+  const {manifest, tarball} = selectedTarball;
   runNpm(
     [
       "install",
@@ -1501,11 +1497,14 @@ process.exitCode = 97;
   assert.deepEqual(fileTreeSnapshot(userHome), userSkillsBeforeUninstall);
   assert.deepEqual(readdirSync(installWorkingDirectory), []);
 
+  assertSkillTarballUnchanged(selectedTarball);
   process.stdout.write(
     `${JSON.stringify({
       ok: true,
       npm: npmVersion,
       package: `${manifest.name}@${manifest.version}`,
+      tarball_sha256: selectedTarball.digest ?? sha256(tarball),
+      retained_release_candidate: selectedTarball.candidate !== null,
       skill_sha256: packagedSkillHash,
       targets: installed.installed.map((location) => location.target),
       e2e_scenarios: e2e.results.map((scenario) => scenario.scenario),
