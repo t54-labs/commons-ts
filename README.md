@@ -15,15 +15,17 @@ line.
 
 ## Status
 
-Commons TypeScript is in prerelease at `0.5.0-alpha.1`. The core implementation
+Commons TypeScript is in prerelease at `0.5.0-alpha.2`. The core implementation
 and local M0-M12.8 acceptance gates are complete, including exact-package
-macOS/Linux validation and standalone self-hosting recovery. External
-publication approval, public artifact verification, and a GA tag remain
-pending. Do not treat the package as a general-availability release yet.
+macOS/Linux validation and standalone self-hosting recovery. The npm package is
+published only as a prerelease: `latest` intentionally remains
+`0.5.0-alpha.1`, and alpha.2 has a separate private-repository publication
+approval. A GA tag remains pending. Do not treat either dist-tag as a
+general-availability release.
 
 During prerelease, install only an exact retained npm tarball whose checksum
-and release-candidate manifest you have verified. No npm package is published
-by this repository without separate release-owner approval.
+and release-candidate manifest you have verified. Publication of a source
+version still requires separate release-owner approval.
 
 ## What Commons coordinates
 
@@ -85,7 +87,7 @@ sleeps, a daemon restarts, or a connection disappears.
 
 A release owner supplies one retained candidate directory containing at least:
 
-- `agent-commons-0.5.0-alpha.1.tgz`
+- `agent-commons-0.5.0-alpha.2.tgz`
 - `SHA256SUMS`
 - `RELEASE-CANDIDATE.json`
 
@@ -93,7 +95,7 @@ From a neutral directory outside a source checkout:
 
 ```bash
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.1.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.2.tgz"
 command -v commons
 commons version --json
 commons doctor --json

@@ -22,9 +22,9 @@ npm run check:release:candidate \
 npm run create:release:sbom \
   --workspace @agent-commons/repository-tools -- \
   --candidate /absolute/outside-repository/candidate/RELEASE-CANDIDATE.json \
-  --tarball /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.1.tgz \
+  --tarball /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.2.tgz \
   --lockfile /absolute/source/package-lock.json \
-  --output /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.1.cdx.json
+  --output /absolute/outside-repository/candidate/agent-commons-0.5.0-alpha.2.cdx.json
 ```
 
 Every current-version report must name the same package identity and tarball

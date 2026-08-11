@@ -779,7 +779,10 @@ export function createAdopterEvidence(inputs: AdopterEvidenceInputs): JsonObject
   const sbom = readJson(sbomPath, "candidate SBOM");
   assertPublicEvidence(sbom, "candidate SBOM");
   const compatibility = readJson(
-    repositoryPath(repositoryRoot, "compatibility/reports/typescript-0.5.0-alpha.1.json"),
+    repositoryPath(
+      repositoryRoot,
+      `compatibility/reports/typescript-${current.version}.json`,
+    ),
     "compatibility report",
   );
   const limitations = array(compatibility["knownLimitations"], "known limitations").map(String);

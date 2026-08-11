@@ -1,4 +1,12 @@
-import {cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -11,6 +19,7 @@ const directories: string[] = [];
 interface CompatibilityReport {
   acceptedDifferences: Array<Record<string, unknown>>;
   gates: unknown[];
+  implementation: Record<string, unknown>;
 }
 
 function copyRepository(): string {
@@ -24,8 +33,20 @@ function copyRepository(): string {
   return root;
 }
 
+function currentPackageVersion(root: string): string {
+  const packageJson = JSON.parse(
+    readFileSync(join(root, "packages/agent-commons/package.json"), "utf8"),
+  ) as {version: unknown};
+  if (typeof packageJson.version !== "string") throw new Error("fixture package version is invalid");
+  return packageJson.version;
+}
+
+function currentReportPath(root: string): string {
+  return join(root, `compatibility/reports/typescript-${currentPackageVersion(root)}.json`);
+}
+
 function mutateReport(root: string, mutate: (report: CompatibilityReport) => void): void {
-  const path = join(root, "compatibility/reports/typescript-0.5.0-alpha.1.json");
+  const path = currentReportPath(root);
   const report = JSON.parse(readFileSync(path, "utf8")) as CompatibilityReport;
   mutate(report);
   writeFileSync(path, `${JSON.stringify(report, null, 2)}\n`);
@@ -38,6 +59,35 @@ afterEach(() => {
 describe("final compatibility report", () => {
   it("accepts the complete report and closed migration ledger", () => {
     expect(checkCompatibilityReport(repositoryRoot)).toEqual([]);
+  });
+
+  it("selects the report matching an arbitrary valid package version", () => {
+    const root = copyRepository();
+    const originalReportPath = currentReportPath(root);
+    const packagePath = join(root, "packages/agent-commons/package.json");
+    const packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as Record<string, unknown>;
+    const report = JSON.parse(readFileSync(originalReportPath, "utf8")) as CompatibilityReport;
+    const version = "7.8.9-preview.4+fixture";
+    packageJson["version"] = version;
+    report.implementation["version"] = version;
+    writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+    writeFileSync(originalReportPath, `${JSON.stringify(report, null, 2)}\n`);
+    renameSync(
+      originalReportPath,
+      join(root, `compatibility/reports/typescript-${version}.json`),
+    );
+
+    expect(checkCompatibilityReport(root)).toEqual([]);
+  });
+
+  it("rejects an unsafe package version before constructing a report path", () => {
+    const root = copyRepository();
+    const packagePath = join(root, "packages/agent-commons/package.json");
+    const packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as Record<string, unknown>;
+    packageJson["version"] = "../../outside";
+    writeFileSync(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
+
+    expect(() => checkCompatibilityReport(root)).toThrow("must be valid semantic version");
   });
 
   it("rejects a reopened migration and undocumented difference", () => {

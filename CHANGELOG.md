@@ -7,6 +7,20 @@ apply.
 
 ## [Unreleased]
 
+## [0.5.0-alpha.2] - 2026-08-10
+
+### Fixed
+
+- Canonicalized Python-compatible Relay Project identifiers and display-name
+  aliases across Agent, message, task, lease, status, and Console operations
+  without merging existing duplicate rows that may own durable state.
+- Kept Relay and Console Village Project ordering stable and case-insensitive
+  instead of moving Projects when their activity or active-Agent counts change.
+- Aligned top-level unknown-option and invalid-command errors with the frozen
+  Python argparse behavior.
+- Treated macOS `/tmp` and `/private/tmp` as segment-aware aliases in workspace
+  scope rules while preserving distinct path spellings on other platforms.
+
 ## [0.5.0-alpha.1] - 2026-08-10
 
 ### Added

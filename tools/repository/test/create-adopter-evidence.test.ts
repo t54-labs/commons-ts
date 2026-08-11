@@ -44,7 +44,7 @@ function git(root: string, ...arguments_: string[]): string {
 
 function validLinuxReport(
   architecture: "arm64" | "x64" = "arm64",
-  identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.1"},
+  identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.2"},
 ): JsonObject {
   return {
     ok: true,
@@ -81,8 +81,8 @@ function validLinuxReport(
 }
 
 function validUpgradeReport(
-  current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.1"},
-  baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.0"},
+  current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.2"},
+  baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.1"},
 ): JsonObject {
   return {
     ok: true,
@@ -130,9 +130,15 @@ function updateKitConsole(
   return console;
 }
 
-function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): EvidenceFixture {
+function evidenceFixture(options: {
+  baselineVersion?: string;
+  currentVersion?: string;
+  nestedRepositoryRoot?: boolean;
+} = {}): EvidenceFixture {
   const root = mkdtempSync(join(tmpdir(), "commons-adopter-evidence-test-"));
   directories.push(root);
+  const baselineVersion = options.baselineVersion ?? "0.5.0-alpha.1";
+  const currentVersion = options.currentVersion ?? "0.5.0-alpha.2";
   const worktree = join(root, "repository");
   const repository = options.nestedRepositoryRoot ? join(worktree, "nested") : worktree;
   const packageRoot = join(repository, "packages", "agent-commons");
@@ -141,9 +147,9 @@ function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): Eviden
   mkdirSync(compatibilityRoot, {recursive: true});
   writeJson(join(packageRoot, "package.json"), {
     name: "agent-commons",
-    version: "0.5.0-alpha.1",
+    version: currentVersion,
   });
-  writeJson(join(compatibilityRoot, "typescript-0.5.0-alpha.1.json"), {
+  writeJson(join(compatibilityRoot, `typescript-${currentVersion}.json`), {
     knownLimitations: ["Synthetic fixture limitation."],
   });
   writeFileSync(join(repository, "package-lock.json"), "{\"lockfileVersion\":3}\n");
@@ -161,12 +167,12 @@ function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): Eviden
   const baseline = join(root, "baseline");
   mkdirSync(candidate);
   mkdirSync(baseline);
-  const currentFilename = "agent-commons-0.5.0-alpha.1.tgz";
+  const currentFilename = `agent-commons-${currentVersion}.tgz`;
   const currentTarball = Buffer.from("current exact package\n");
   const currentDigest = sha256(currentTarball);
   const currentManifest = {
     schema_version: 1,
-    package: "agent-commons@0.5.0-alpha.1",
+    package: `agent-commons@${currentVersion}`,
     source,
     tarball: {
       bytes: currentTarball.length,
@@ -177,18 +183,18 @@ function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): Eviden
   writeFileSync(join(candidate, currentFilename), currentTarball);
   writeFileSync(join(candidate, "SHA256SUMS"), `${currentDigest}  ${currentFilename}\n`);
   writeJson(join(candidate, "RELEASE-CANDIDATE.json"), currentManifest);
-  writeJson(join(candidate, "agent-commons-0.5.0-alpha.1.cdx.json"), {
+  writeJson(join(candidate, `agent-commons-${currentVersion}.cdx.json`), {
     bomFormat: "CycloneDX",
     specVersion: "1.5",
   });
-  const baselineFilename = "agent-commons-0.5.0-alpha.0.tgz";
+  const baselineFilename = `agent-commons-${baselineVersion}.tgz`;
   const baselineTarball = Buffer.from("baseline exact package\n");
   const baselineDigest = sha256(baselineTarball);
   writeFileSync(join(baseline, baselineFilename), baselineTarball);
   writeFileSync(join(baseline, "SHA256SUMS"), `${baselineDigest}  ${baselineFilename}\n`);
   writeJson(join(baseline, "RELEASE-CANDIDATE.json"), {
     schema_version: 1,
-    package: "agent-commons@0.5.0-alpha.0",
+    package: `agent-commons@${baselineVersion}`,
     source,
     tarball: {
       bytes: baselineTarball.length,
@@ -211,7 +217,7 @@ function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): Eviden
   const consoleManifest = {
     schema_version: 1,
     artifact: "agent-commons-console",
-    package: "@agent-commons/console@0.5.0-alpha.1",
+    package: `@agent-commons/console@${currentVersion}`,
     source,
     build: {
       command: "npm run build --workspace @agent-commons/console",
@@ -274,7 +280,7 @@ function evidenceFixture(options: {nestedRepositoryRoot?: boolean} = {}): Eviden
   writeJson(linuxX64, validLinuxReport("x64", identity));
   writeJson(upgrade, validUpgradeReport(
     {digest: currentDigest, package: currentManifest.package},
-    {digest: baselineDigest, package: "agent-commons@0.5.0-alpha.0"},
+    {digest: baselineDigest, package: `agent-commons@${baselineVersion}`},
   ));
   writeJson(selfHosting, {
     ok: true,
@@ -354,7 +360,7 @@ describe("M12 adopter evidence privacy", () => {
 
   it("rejects sensitive data in copied JSON artifacts before creating an output", () => {
     const fixture = evidenceFixture();
-    writeJson(join(fixture.candidate, "agent-commons-0.5.0-alpha.1.cdx.json"), {
+    writeJson(join(fixture.candidate, "agent-commons-0.5.0-alpha.2.cdx.json"), {
       bomFormat: "CycloneDX",
       token: "short-sensitive-value",
     });
@@ -450,7 +456,7 @@ describe("M12 adopter evidence privacy", () => {
 });
 
 describe("M12 Linux evidence validation", () => {
-  const identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.1"};
+  const identity = {digest: "d".repeat(64), package: "agent-commons@0.5.0-alpha.2"};
 
   it("accepts only the complete report emitted by the pinned clean-room harness", () => {
     expect(validateLinuxAcceptance(validLinuxReport("arm64", identity), identity)).toEqual(
@@ -507,8 +513,8 @@ describe("M12 Linux evidence validation", () => {
 });
 
 describe("M12 upgrade and rollback evidence validation", () => {
-  const current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.1"};
-  const baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.0"};
+  const current = {digest: "c".repeat(64), package: "agent-commons@0.5.0-alpha.2"};
+  const baseline = {digest: "b".repeat(64), package: "agent-commons@0.5.0-alpha.1"};
 
   it("projects the complete producer report", () => {
     const report = validUpgradeReport(current, baseline);
@@ -551,13 +557,23 @@ describe("M12 upgrade and rollback evidence validation", () => {
 });
 
 describe("M12 adopter evidence identity", () => {
+  it("selects compatibility evidence for an arbitrary valid candidate version", () => {
+    const version = "7.8.9-preview.4+fixture";
+    const fixture = evidenceFixture({currentVersion: version});
+
+    expect(createAdopterEvidence(fixture.inputs)).toMatchObject({
+      decision: "ready_for_release_owner_review",
+      package: `agent-commons@${version}`,
+    });
+  });
+
   it("creates a sanitized bundle from exact source and full clean-room evidence", () => {
     const fixture = evidenceFixture();
     const previousUmask = process.umask(0o077);
     try {
       expect(createAdopterEvidence(fixture.inputs)).toMatchObject({
         decision: "ready_for_release_owner_review",
-        package: "agent-commons@0.5.0-alpha.1",
+        package: "agent-commons@0.5.0-alpha.2",
       });
     } finally {
       process.umask(previousUmask);

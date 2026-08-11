@@ -27,9 +27,11 @@ Use prerelease identifiers in this order as confidence increases:
 
 For ordinary releases, the package version, signed tag, Changelog entry,
 documentation pins, tarball, container labels, checksums, SBOM, and provenance
-must identify the same release. The approved private first alpha has no release
-tag, container release, GitHub Release, or provenance; its Changelog, package,
-retained tarball, checksums, and SBOM must still identify `0.5.0-alpha.1`.
+must identify the same release. The completed private alpha.1 and separately
+approved private alpha.2 publication have no release tag, container release,
+GitHub Release, or provenance. Their Changelog entries, package versions,
+retained tarballs, checksums, and SBOMs must each identify their exact immutable
+version.
 
 ## Roles
 
@@ -99,11 +101,12 @@ published release tag. A correction receives a new version.
 
 ## Publication
 
-The explicitly approved first publication of `agent-commons@0.5.0-alpha.1` is
-the sole exception to the ordinary path: the repository remains private and
-the exact retained tarball is published locally with `--tag alpha` and
-`--provenance=false`, as defined in the supply-chain controls. It does not
-authorize another version, `latest`, a stable tag, or a GitHub Release.
+The first publication of `agent-commons@0.5.0-alpha.1` is complete. The exact
+retained `agent-commons@0.5.0-alpha.2` tarball is separately authorized for
+local publication from the private repository with `--tag alpha` and
+`--provenance=false`, as defined in the supply-chain controls. npm `latest`
+must remain `0.5.0-alpha.1`. This authorization does not cover any later
+version, another dist-tag, a Git tag, GitHub Release, or container release.
 
 Every ordinary npm release must use Trusted Publishing from the approved public
 repository workflow with short-lived OIDC credentials and npm provenance. Do
@@ -138,7 +141,8 @@ Retain, without secrets:
 - npm tarball name, size, and SHA-256;
 - image digests and SBOM digests;
 - provenance verification when generated, or the recorded approved absence of
-  provenance for the private first alpha, plus registry verification;
+  provenance for the exact private alpha.1 and alpha.2 exceptions, plus
+  registry verification;
 - exact commands, platforms, results, and skips;
 - clean-room adopter evidence; and
 - rollback exercise results.

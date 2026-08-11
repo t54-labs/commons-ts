@@ -5,10 +5,10 @@ implementation of Commons. It does not publish or retire the Python/PyPI
 product, deploy `commons.t54.ai`, or change T54 production infrastructure.
 
 No release operation is authorized merely because this workflow exists. Except
-for the exact private alpha bootstrap defined below, a release owner must
+for the exact private alpha exceptions defined below, a release owner must
 separately approve the npm namespace, public repository, stable tag, and GitHub
-`npm-release` environment deployment. The bootstrap approval covers npm
-publication only; it does not authorize a Git tag or GitHub Release.
+`npm-release` environment deployment. The alpha approvals cover npm
+publication only; they do not authorize a Git tag or GitHub Release.
 
 ## Trust model
 
@@ -37,20 +37,31 @@ The stable workflow is
 [`.github/workflows/release.yml`](../../.github/workflows/release.yml). It is
 tag-only and intentionally has no manual dispatch or branch trigger.
 
-## One-time first-publication bootstrap
+## Approved private-repository alpha publications
 
-`agent-commons@0.5.0-alpha.1` has one explicitly approved exception for its
-first publication: the source repository remains private and the npm alpha is
-published without provenance. This exception does not authorize a stable
-release, another version, a different dist-tag, or publication from a rebuilt
-artifact.
+`agent-commons@0.5.0-alpha.1` was the first npm publication. It was built from
+the private source repository, published with `--tag alpha` and
+`--provenance=false`, and has no npm provenance. Its registry bytes and version
+are immutable.
+
+`agent-commons@0.5.0-alpha.2` has a separate, narrowly bounded approval under
+the same private-repository constraint. It does not authorize a Git tag,
+GitHub Release, container release, stable release, another version, another
+dist-tag, or publication from rebuilt bytes. Keep `publishConfig.provenance`
+enabled; only the exact publication command below overrides it.
 
 The release maintainer must use Node `24.14.0` and npm `11.19.0`, run the
 complete source gate, and retain one candidate from the final clean commit.
-Immediately before publication, require the official registry to return `404`
-for both the package name and exact version, verify the authenticated npm user
-is the approved owner, and verify `SHA256SUMS` plus
-`RELEASE-CANDIDATE.json`. Publish that exact tarball rather than the workspace:
+Immediately before publication, verify the authenticated npm user is the
+approved owner and require all of the following official-registry state:
+
+- exact version `agent-commons@0.5.0-alpha.2` returns `404`;
+- the complete published-version set contains only `0.5.0-alpha.1`; and
+- the complete dist-tag map contains exactly `alpha: 0.5.0-alpha.1` and
+  `latest: 0.5.0-alpha.1`.
+
+Verify `SHA256SUMS` plus `RELEASE-CANDIDATE.json`, then publish that exact
+retained tarball rather than the workspace:
 
 ```bash
 npm publish <exact-tarball> \
@@ -61,18 +72,20 @@ npm publish <exact-tarball> \
 ```
 
 After publication, download the registry tarball from the official registry
-and require it to be byte-identical to the retained candidate. Require the
-complete dist-tag map to contain only `alpha: 0.5.0-alpha.1` and to omit
-`latest`, then install from the registry in a fresh temporary prefix and run
-the CLI version and help checks. Record explicitly that this immutable version
-has no npm provenance.
+and require it to be byte-identical to the retained alpha.2 candidate. Require
+the complete published-version set to contain exactly `0.5.0-alpha.1` and
+`0.5.0-alpha.2`. Require the complete dist-tag map to contain exactly
+`alpha: 0.5.0-alpha.2` and `latest: 0.5.0-alpha.1`, then install alpha.2 from
+the registry in a fresh temporary prefix and run the CLI version and help
+checks. Record explicitly that this immutable version has no npm provenance.
 
-Do not store or print the npm credential, publish a placeholder, move
-`latest`, or reuse `0.5.0-alpha.1` after a failed or uncertain publication.
-While the repository remains private, the provenance-enforcing stable workflow
-is not a usable publication path. Any later npm version requires a separately
-reviewed private-repository release policy or a return to the public,
-provenance-enforcing stable path below.
+Do not store or print the npm credential, publish a placeholder, add, remove,
+or move `latest`, or reuse `0.5.0-alpha.2` after a failed or uncertain
+publication. `--tag alpha` changes only `alpha`; `latest` must remain on
+alpha.1. While the repository remains private, the provenance-enforcing stable
+workflow is not a usable publication path. Any later npm version requires a
+separately reviewed private-repository release policy or a return to the
+public, provenance-enforcing stable path below.
 
 ## One-time repository configuration
 

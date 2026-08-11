@@ -5,6 +5,9 @@ import {defaultRepositoryRoot, repositoryPath, sha256} from "./repository.ts";
 
 type JsonObject = Record<string, unknown>;
 
+const packageVersionPattern =
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
+
 const requiredCompatibilityGates = [
   {
     id: "frozen-cli-process-matrix",
@@ -45,6 +48,14 @@ function json(root: string, path: string): JsonObject {
     JSON.parse(readFileSync(repositoryPath(root, path), "utf8")) as unknown,
     path,
   );
+}
+
+function compatibilityReportPath(packageJson: JsonObject): string {
+  const version = packageJson["version"];
+  if (typeof version !== "string" || !packageVersionPattern.test(version)) {
+    throw new Error("agent-commons package version must be valid semantic version");
+  }
+  return `compatibility/reports/typescript-${version}.json`;
 }
 
 function checkCompatibilityGates(value: unknown, failures: string[]): void {
@@ -96,9 +107,8 @@ function checkCompatibilityGates(value: unknown, failures: string[]): void {
 
 export function checkCompatibilityReport(root: string): string[] {
   const failures: string[] = [];
-  const reportPath = "compatibility/reports/typescript-0.5.0-alpha.1.json";
-  const report = json(root, reportPath);
   const packageJson = json(root, "packages/agent-commons/package.json");
+  const report = json(root, compatibilityReportPath(packageJson));
   const baseline = json(root, "compatibility/source-baseline.json");
   const ledger = json(root, "compatibility/migration-ledger.json");
   const implementation = object(report["implementation"], "implementation");

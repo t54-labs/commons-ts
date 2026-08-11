@@ -123,7 +123,7 @@ describe("Commons doctor", () => {
       mcp_required: false,
       package: {
         name: "agent-commons",
-        version: "0.5.0-alpha.1",
+        version: "0.5.0-alpha.2",
         node: {supported: true},
       },
       scope: {mode: "unknown", needs_user_decision: true},

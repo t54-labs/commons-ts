@@ -78,7 +78,7 @@ describe("CLI bootstrap interface", () => {
     });
 
     expect(exitCode).toBe(0);
-    expect(JSON.parse(stdout.join(""))).toEqual({version: "0.5.0-alpha.1"});
+    expect(JSON.parse(stdout.join(""))).toEqual({version: "0.5.0-alpha.2"});
     expect(stderr).toEqual([]);
   });
 
@@ -140,7 +140,7 @@ describe("compiled commons process", () => {
         const actual = normalizeOutput(JSON.parse(result.stdout), home, workspace);
         const expected =
           testCase.name.startsWith("version-")
-            ? {version: "0.5.0-alpha.1"}
+            ? {version: "0.5.0-alpha.2"}
             : testCase.stdoutJson;
         expect(actual, testCase.name).toEqual(expected);
       } else {

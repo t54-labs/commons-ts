@@ -1,0 +1,151 @@
+{
+  "schemaVersion": 1,
+  "decision": "compatible_with_documented_extensions_and_safety_corrections",
+  "implementation": {
+    "package": "agent-commons",
+    "version": "0.5.0-alpha.2",
+    "runtime": "node >=24 <25",
+    "pythonRuntimeRequired": false
+  },
+  "oracle": {
+    "package": "agent-commons",
+    "version": "0.4.0",
+    "sourceCommit": "88fafd0063ecfb66eb8230ffeafa5cbefa2df353",
+    "artifact": "compatibility/oracle/agent-commons-0.4.0-88fafd.tar.gz",
+    "sha256": "3efdc3261b3e862ba1774f13202cd77aa63eb0cad65576fbda5e54c4ac5d8ae2",
+    "role": "black_box_test_oracle_only"
+  },
+  "preservedContracts": [
+    "95 frozen CLI leaves and their argv, JSON, human output, and exit behavior",
+    "Python-created local and Relay SQLite state with additive TypeScript extensions",
+    "Python CLI to TypeScript Relay and TypeScript CLI to Python Relay protocol interoperability",
+    "filesystem Board, audit, message, task, lease, daemon, Skill, and runtime smoke behavior",
+    "Console read model, SSE cursor replay, inbox pagination, backup, and recovery semantics"
+  ],
+  "gates": [
+    {
+      "id": "frozen-cli-process-matrix",
+      "command": "npm run test:gate:m7",
+      "coverage": "95 command leaves and four Python/TypeScript client/Relay pairings"
+    },
+    {
+      "id": "python-test-parity",
+      "command": "npm run check:parity",
+      "coverage": "every frozen Python core and release test mapped to executable TypeScript evidence"
+    },
+    {
+      "id": "sqlite-and-protocol-hardening",
+      "command": "npm run test:gate:m10:migrations && npm run test:gate:m10:durability && npm run test:gate:m10:leases",
+      "coverage": "migration faults, generation backups, inbox/SSE durability, and fenced lease linearizability"
+    },
+    {
+      "id": "exact-artifact-runtime",
+      "command": "npm run test:gate:m8",
+      "coverage": "exact npm tarball, Codex, Claude Code, Cline, daemon/Relay restart, and cursor recovery"
+    }
+  ],
+  "acceptedDifferences": [
+    {
+      "id": "lease-transaction-safety",
+      "classification": "safety_correction",
+      "adr": "docs/adr/0007-lease-transaction-corrections.md",
+      "migrationNote": "docs/cli-reference.md",
+      "versionDecision": "TypeScript 0.5 prerelease; wire-compatible with Python 0.4 clients"
+    },
+    {
+      "id": "canonical-resource-timelines",
+      "classification": "correctness_correction",
+      "adr": "docs/adr/0011-canonical-resource-audit-timelines.md",
+      "migrationNote": "docs/protocol.md",
+      "versionDecision": "TypeScript 0.5 prerelease; no Python schema version change"
+    },
+    {
+      "id": "read-only-doctor",
+      "classification": "operator_safety_correction",
+      "adr": "docs/adr/0015-read-only-doctor-and-backed-repair.md",
+      "migrationNote": "docs/troubleshooting.md",
+      "versionDecision": "normal Doctor remains compatible; repair requires explicit --fix"
+    },
+    {
+      "id": "relay-task-state-machine",
+      "classification": "state_machine_correction",
+      "adr": "docs/adr/0017-relay-task-state-machine.md",
+      "migrationNote": "docs/protocol.md",
+      "versionDecision": "TypeScript Relay correction with Python-compatible command and response contracts"
+    },
+    {
+      "id": "explicit-runtime-identity",
+      "classification": "identity_safety_correction",
+      "adr": "docs/adr/0018-explicit-runtime-identity-resolution.md",
+      "migrationNote": "docs/runtime-adapters.md",
+      "versionDecision": "new TypeScript registrations require an explicit supported runtime"
+    },
+    {
+      "id": "isolated-built-in-e2e",
+      "classification": "additive_test_mode",
+      "adr": "docs/adr/0019-isolated-built-in-e2e.md",
+      "migrationNote": "docs/testing/built-in-e2e.md",
+      "versionDecision": "Python-compatible default plus opt-in isolated and strict modes"
+    },
+    {
+      "id": "durable-remote-subscriptions",
+      "classification": "additive_typescript_extension",
+      "adr": "docs/adr/0020-durable-remote-subscription-state.md",
+      "migrationNote": "docs/runtime-adapters.md",
+      "versionDecision": "TypeScript-only commands and private state; shared Relay protocol remains version 1"
+    },
+    {
+      "id": "private-daemon-readiness",
+      "classification": "additive_control_plane_security",
+      "adr": "docs/adr/0022-private-daemon-readiness.md",
+      "migrationNote": "docs/testing/daemon-readiness-privacy.md",
+      "versionDecision": "legacy Python health remains accepted; TypeScript adds authenticated readiness"
+    },
+    {
+      "id": "strict-doctor",
+      "classification": "additive_diagnostic_mode",
+      "adr": "docs/adr/0023-strict-doctor-subscription-readiness.md",
+      "migrationNote": "docs/cli-reference.md",
+      "versionDecision": "--strict is a TypeScript manifest extension"
+    },
+    {
+      "id": "monotonic-active-lease-renewal",
+      "classification": "safety_correction",
+      "adr": "docs/adr/0030-monotonic-active-lease-renewal.md",
+      "migrationNote": "docs/cli-reference.md",
+      "versionDecision": "TypeScript Relay rejects shortening an active lease; schema and wire response remain compatible"
+    },
+    {
+      "id": "generation-bound-event-cursors",
+      "classification": "additive_recovery_safety",
+      "adr": "docs/adr/0031-generation-bound-relay-event-cursors.md",
+      "migrationNote": "docs/operations.md",
+      "versionDecision": "TypeScript cursor metadata is additive; legacy Python cursor behavior remains accepted"
+    },
+    {
+      "id": "authoritative-local-lease-expiry",
+      "classification": "correctness_correction",
+      "adr": "docs/adr/0033-authoritative-local-lease-expiry.md",
+      "migrationNote": "docs/local-mode.md",
+      "versionDecision": "expired local leases are excluded at read time without changing the Python table"
+    },
+    {
+      "id": "versioned-local-audit-attribution",
+      "classification": "additive_integrity_extension",
+      "adr": "docs/adr/0042-versioned-local-audit-attribution.md",
+      "migrationNote": "docs/security-privacy.md",
+      "versionDecision": "Python audit hashes remain byte-compatible; TypeScript adds a private attribution chain"
+    }
+  ],
+  "knownLimitations": [
+    "Native host configuration is not the same as host execution: Codex, Claude Code, and Cline must still trust or enable installed adapters according to their own host policy.",
+    "Cline currently continues after hook failures; Commons reports this host-level fail-open boundary instead of claiming enforcement.",
+    "The frozen Python oracle covers the declared 0.4 line only and does not create a Python runtime dependency or retirement timeline.",
+    "This report does not authorize migration of T54 production, npm publication, a public Relay, or Python/PyPI deprecation."
+  ],
+  "scope": {
+    "independentTypeScriptProduct": true,
+    "t54ProductionCutover": false,
+    "pythonRetirement": false
+  }
+}
