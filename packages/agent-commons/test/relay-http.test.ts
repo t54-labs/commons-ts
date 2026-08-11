@@ -24,6 +24,90 @@ afterEach(() => {
 });
 
 describe("Relay HTTP server over real loopback TCP", () => {
+  it("canonicalizes Project aliases from HTTP bodies, queries, headers, and Console paths", async () => {
+    const root = makeTemporaryDirectory();
+    const server = createRelayServer({
+      paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+      token: "fixture-secret",
+    });
+    const address = await server.listen({host: "127.0.0.1", port: 0});
+    const authorization = {Authorization: "Bearer fixture-secret"};
+    const jsonHeaders = {...authorization, "Content-Type": "application/json"};
+
+    const firstRegistration = await fetch(`${address.url}/v1/agents/register`, {
+      method: "POST",
+      headers: {...jsonHeaders, "X-Commons-Project": " commons-team "},
+      body: JSON.stringify({
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-first",
+      }),
+    });
+    expect(firstRegistration.status).toBe(200);
+    const first = await json(firstRegistration);
+    expect(first).toMatchObject({project_id: "commons-team"});
+
+    const secondRegistration = await fetch(`${address.url}/v1/agents/register`, {
+      method: "POST",
+      headers: {...jsonHeaders, "X-Commons-Project": "Commons Team"},
+      body: JSON.stringify({
+        project_id: "\u001CCommons Team\u001C",
+        runtime: "codex",
+        user_name: "Sergio",
+        handle: "sergio-second",
+      }),
+    });
+    expect(secondRegistration.status).toBe(200);
+    const second = await json(secondRegistration);
+    expect(second).toMatchObject({project_id: "commons-team"});
+
+    const taskCreation = await fetch(`${address.url}/v1/tasks`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        project_id: "commons_team",
+        title: "Canonical task",
+        owner_agent_id: second["agent_id"],
+      }),
+    });
+    expect(taskCreation.status).toBe(201);
+    expect(await json(taskCreation)).toMatchObject({project_id: "commons-team"});
+
+    const status = await fetch(
+      `${address.url}/v1/status?project_id=${encodeURIComponent("  COMMONS___TEAM  ")}`,
+      {headers: authorization},
+    );
+    expect(status.status).toBe(200);
+    expect(await json(status)).toMatchObject({project_id: "commons-team", agents: 2});
+
+    const byteOrderMarkStatus = await fetch(
+      `${address.url}/v1/status?project_id=${encodeURIComponent("Commons\uFEFFTeam")}`,
+      {headers: authorization},
+    );
+    expect(byteOrderMarkStatus.status).toBe(200);
+    expect(await json(byteOrderMarkStatus)).toMatchObject({
+      project_id: "Commons\uFEFFTeam",
+      agents: 0,
+    });
+
+    const consoleLogin = await fetch(`${address.url}/v1/console/session`, {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({token: "fixture-secret"}),
+    });
+    expect(consoleLogin.status).toBe(200);
+    const consoleCookie = consoleLogin.headers.get("set-cookie")?.split(";", 1)[0];
+    expect(consoleCookie).toBeTruthy();
+    const consoleSummary = await fetch(
+      `${address.url}/v1/console/projects/${encodeURIComponent("Commons Team")}/summary`,
+      {headers: {Cookie: consoleCookie!}},
+    );
+    expect(consoleSummary.status).toBe(200);
+    expect(await json(consoleSummary)).toMatchObject({project: {project_id: "commons-team"}});
+
+    await server.close();
+  });
+
   it("authenticates and serves the complete Agent identity lifecycle", async () => {
     const root = makeTemporaryDirectory();
     const server = createRelayServer({

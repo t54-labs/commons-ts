@@ -22,6 +22,7 @@ export interface CreateRelayTaskOperationsOptions {
   database: Database.Database;
   now: DateFactory;
   makeId: (prefix: CommonsIdPrefix) => string;
+  resolveProjectId(projectId: string): string;
   appendAudit(
     eventType: string,
     payload: Record<string, unknown>,
@@ -250,7 +251,7 @@ export function createRelayTaskOperations(
   }
 
   const createTask = database.transaction((payload: RelayTaskPayload): RelayTaskRecord => {
-    const projectId = required(payload, "project_id");
+    const projectId = options.resolveProjectId(required(payload, "project_id"));
     const title = required(payload, "title").trim();
     const ownerId = ownerAgentId(payload["owner_agent_id"]);
     const status = taskStatus(payload["status"]);
@@ -309,7 +310,7 @@ export function createRelayTaskOperations(
 
   const updateTask = database.transaction(
     (taskId: string, payload: RelayTaskPayload): RelayTaskRecord => {
-      const projectId = required(payload, "project_id");
+      const projectId = options.resolveProjectId(required(payload, "project_id"));
       const current = database
         .prepare("SELECT * FROM tasks WHERE project_id = ? AND task_id = ?")
         .get(projectId, taskId) as TaskRow | undefined;
@@ -425,6 +426,7 @@ export function createRelayTaskOperations(
     createTask: (payload) => createTask.immediate(payload),
     updateTask: (taskId, payload) => updateTask.immediate(taskId, payload),
     listTasks: (projectId, listOptions = {}) => {
+      projectId = options.resolveProjectId(projectId);
       const conditions = ["project_id = ?"];
       const parameters: unknown[] = [projectId];
       if (listOptions.status) {
@@ -451,6 +453,6 @@ export function createRelayTaskOperations(
         .all(...parameters) as TaskRow[];
       return taskRecords(rows);
     },
-    getTask,
+    getTask: (projectId, taskId) => getTask(options.resolveProjectId(projectId), taskId),
   };
 }

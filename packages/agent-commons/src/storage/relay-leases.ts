@@ -32,6 +32,7 @@ export interface CreateRelayLeaseOperationsOptions {
   database: Database.Database;
   clock: () => RelayLeaseClockSnapshot;
   makeId: (prefix: CommonsIdPrefix) => string;
+  resolveProjectId(projectId: string): string;
   appendAudit(
     eventType: string,
     payload: Record<string, unknown>,
@@ -159,7 +160,7 @@ export function createRelayLeaseOperations(
   }
 
   const acquire = database.transaction((payload: RelayLeasePayload): AcquireDecision => {
-    const projectId = required(payload, "project_id");
+    const projectId = options.resolveProjectId(required(payload, "project_id"));
     const resourceId = required(payload, "resource_id");
     const mode = relayLeaseMode(payload["mode"]);
     const ttlSeconds = relayLeaseTtlSeconds(payload);
@@ -329,6 +330,7 @@ export function createRelayLeaseOperations(
 
   const list = database.transaction(
     (projectId: string, activeOnly: boolean): RelayLeaseRecord[] => {
+      projectId = options.resolveProjectId(projectId);
       expireLeases(projectId, options.clock());
       const stateFilter = activeOnly ? " AND state = 'active'" : "";
       return database
@@ -343,7 +345,7 @@ export function createRelayLeaseOperations(
 
   const renew = database.transaction(
     (leaseId: string, payload: RelayLeasePayload): RenewDecision => {
-      const projectId = required(payload, "project_id");
+      const projectId = options.resolveProjectId(required(payload, "project_id"));
       const holderAgentId = required(payload, "holder_agent_id");
       const requestedEpoch = payload["fencing_epoch"];
       if (requestedEpoch === null || requestedEpoch === undefined) {
@@ -427,6 +429,7 @@ export function createRelayLeaseOperations(
       projectId?: string | null,
       fencingEpoch?: unknown,
     ): RelayLeaseRelease => {
+      if (projectId) projectId = options.resolveProjectId(projectId);
       const lease = database
         .prepare("SELECT * FROM leases WHERE lease_id = ?")
         .get(leaseId) as RelayLeaseRecord | undefined;

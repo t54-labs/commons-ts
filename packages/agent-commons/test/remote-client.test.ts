@@ -1,3 +1,4 @@
+import Database from "better-sqlite3";
 import {createServer, type Server} from "node:http";
 import {mkdtempSync, rmSync} from "node:fs";
 import type {AddressInfo} from "node:net";
@@ -29,6 +30,7 @@ function addRemote(
   url: string,
   token = "fixture-secret",
   consoleToken?: string,
+  project = "fixture",
 ): RemoteConfigStore {
   const paths = createCommonsPaths({COMMONS_HOME: join(root, "client-home")});
   const config = createRemoteConfigStore({
@@ -41,7 +43,7 @@ function addRemote(
   config.add({
     name: "default",
     url,
-    project: "fixture",
+    project,
     ...(consoleToken === undefined ? {} : {consoleTokenEnv: "COMMONS_CONSOLE_TOKEN"}),
   });
   return config;
@@ -76,6 +78,349 @@ afterEach(async () => {
 });
 
 describe("Relay HTTP client", () => {
+  it("binds task and lease responses to a canonical Project when requested through an alias", async () => {
+    const root = makeTemporaryDirectory();
+    const relayPaths = createCommonsPaths({COMMONS_HOME: join(root, "relay-home")});
+    const server = createRelayServer({
+      paths: relayPaths,
+      token: "fixture-secret",
+    });
+    relayServers.push(server);
+    const address = await server.listen({host: "127.0.0.1", port: 0});
+    const canonicalClient = createRelayClient({
+      config: addRemote(join(root, "canonical"), address.url, "fixture-secret", undefined, "core"),
+    });
+    const aliasClient = createRelayClient({
+      config: addRemote(
+        join(root, "alias"),
+        address.url,
+        "fixture-secret",
+        undefined,
+        "Engineering Team",
+      ),
+    });
+    clients.push(canonicalClient, aliasClient);
+
+    await expect(aliasClient.listTasks()).resolves.toEqual([]);
+
+    const holder = await canonicalClient.registerAgent({
+      runtime: "codex",
+      user_name: "Sergio",
+      handle: "sergio-alias-holder",
+    });
+    const database = new Database(relayPaths.relayDatabase);
+    database
+      .prepare("UPDATE projects SET display_name = ? WHERE project_id = ?")
+      .run("Engineering Team", "core");
+    database.close();
+    const contender = await aliasClient.registerAgent({
+      runtime: "claude-code",
+      user_name: "Sergio",
+      handle: "sergio-alias-contender",
+    });
+
+    await expect(
+      aliasClient.createTask({project_id: "another-project", title: "Wrong Project"}),
+    ).rejects.toMatchObject({code: "project_context_mismatch", source: "commons-client"});
+
+    const created = await aliasClient.createTask({
+      project_id: "Engineering Team",
+      title: "Canonical response binding",
+    });
+    expect(created.project_id).toBe("core");
+    const updated = await aliasClient.updateTask(created.task_id, {
+      project_id: "Engineering Team",
+      summary: "Updated through an alias",
+      expected_version: created.version,
+    });
+    expect(updated).toMatchObject({project_id: "core", version: 2});
+    await expect(aliasClient.listTasks()).resolves.toEqual([
+      expect.objectContaining({task_id: created.task_id, project_id: "core"}),
+    ]);
+    await expect(aliasClient.getTask(created.task_id)).resolves.toMatchObject({
+      project_id: "core",
+      task_id: created.task_id,
+    });
+
+    const acquired = await aliasClient.acquireLease({
+      project_id: "Engineering Team",
+      resource_id: "deploy-slot:alias/staging",
+      holder_agent_id: holder["agent_id"],
+      mode: "exclusive",
+      ttl: "1m",
+    });
+    expect(acquired).toMatchObject({
+      project_id: "core",
+      lease_id: expect.stringMatching(/^lease_/u),
+    });
+    await expect(aliasClient.listLeases(true)).resolves.toEqual([
+      expect.objectContaining({lease_id: acquired.lease_id, project_id: "core"}),
+    ]);
+    await expect(
+      aliasClient.renewLease(
+        acquired.lease_id,
+        String(holder["agent_id"]),
+        acquired.fencing_epoch,
+        "2m",
+      ),
+    ).resolves.toMatchObject({project_id: "core", lease_id: acquired.lease_id});
+    await expect(
+      aliasClient.acquireLease({
+        resource_id: "deploy-slot:alias/staging",
+        holder_agent_id: contender["agent_id"],
+        mode: "exclusive",
+      }),
+    ).rejects.toMatchObject({
+      code: "lease_conflict",
+      details: {
+        project_id: "core",
+        safe_next_actions: expect.arrayContaining([
+          expect.stringMatching(/--project core/u),
+        ]),
+      },
+    });
+    await expect(
+      aliasClient.releaseLease(
+        acquired.lease_id,
+        String(holder["agent_id"]),
+        acquired.fencing_epoch,
+      ),
+    ).resolves.toMatchObject({ok: true, lease_id: acquired.lease_id});
+  });
+
+  it("rejects a task response bound to a different Project", async () => {
+    const task = {
+      task_id: "task_fixture",
+      project_id: "another-project",
+      title: "Wrong Project",
+      summary: null,
+      owner_agent_id: null,
+      status: "created",
+      current_step: null,
+      next_step: null,
+      blocked_reason: null,
+      progress_percent: null,
+      version: 1,
+      created_at: "2026-08-10T12:00:00Z",
+      updated_at: "2026-08-10T12:00:00Z",
+      completed_at: null,
+      owner: null,
+      blocked_by: [],
+    };
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({ok: true, project_id: "fixture"}));
+        return;
+      }
+      response.writeHead(201, {"Content-Type": "application/json"});
+      response.end(JSON.stringify(task));
+    });
+    rawServers.push(server);
+    const client = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), await listenRaw(server)),
+    });
+    clients.push(client);
+
+    await expect(client.createTask({title: "Must stay in fixture"})).rejects.toMatchObject({
+      code: "relay_invalid_response",
+      source: "commons-client",
+    });
+  });
+
+  it("refreshes a canonical binding when Project creation races a task mutation", async () => {
+    let statusRequests = 0;
+    let taskRequests = 0;
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        statusRequests += 1;
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          ok: true,
+          project_id: statusRequests === 1 ? "Engineering Team" : "core",
+        }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/tasks") {
+        taskRequests += 1;
+        response.writeHead(201, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          task_id: "task_race",
+          project_id: "core",
+          title: "Race-safe task",
+          summary: null,
+          owner_agent_id: null,
+          status: "created",
+          current_step: null,
+          next_step: null,
+          blocked_reason: null,
+          progress_percent: null,
+          version: 1,
+          created_at: "2026-08-10T12:00:00Z",
+          updated_at: "2026-08-10T12:00:00Z",
+          completed_at: null,
+          owner: null,
+          blocked_by: [],
+        }));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    rawServers.push(server);
+    const client = createRelayClient({
+      config: addRemote(
+        makeTemporaryDirectory(),
+        await listenRaw(server),
+        "fixture-secret",
+        undefined,
+        "Engineering Team",
+      ),
+    });
+    clients.push(client);
+
+    await expect(client.createTask({title: "Race-safe task"})).resolves.toMatchObject({
+      task_id: "task_race",
+      project_id: "core",
+    });
+    expect(statusRequests).toBe(2);
+    expect(taskRequests).toBe(1);
+  });
+
+  it("falls back to raw exact binding when a legacy Relay has no status route", async () => {
+    let taskRequests = 0;
+    let leaseRequests = 0;
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        response.writeHead(404, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({error: "not found"}));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/tasks") {
+        taskRequests += 1;
+        response.writeHead(201, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          task_id: "task_legacy",
+          project_id: taskRequests === 1 ? "fixture" : "another-project",
+          title: "Legacy task",
+          summary: null,
+          owner_agent_id: null,
+          status: "created",
+          current_step: null,
+          next_step: null,
+          blocked_reason: null,
+          progress_percent: null,
+          version: 1,
+          created_at: "2026-08-10T12:00:00Z",
+          updated_at: "2026-08-10T12:00:00Z",
+          completed_at: null,
+          owner: null,
+          blocked_by: [],
+        }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/leases/acquire") {
+        leaseRequests += 1;
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          lease_id: "lease_legacy",
+          project_id: "fixture",
+          resource_id: "path:legacy",
+          canonical_resource_id: "path:legacy",
+          mode: "write",
+          holder_agent_id: "agent_legacy",
+          reason: null,
+          state: "active",
+          fencing_epoch: 1,
+          acquired_at: "2026-08-10T12:00:00Z",
+          expires_at: 1_786_000_000,
+          released_at: null,
+        }));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    rawServers.push(server);
+    const client = createRelayClient({
+      config: addRemote(makeTemporaryDirectory(), await listenRaw(server)),
+    });
+    clients.push(client);
+
+    await expect(client.createTask({title: "Legacy task"})).resolves.toMatchObject({
+      task_id: "task_legacy",
+      project_id: "fixture",
+    });
+    await expect(client.createTask({title: "Legacy task"})).rejects.toMatchObject({
+      code: "relay_invalid_response",
+      source: "commons-client",
+    });
+    await expect(
+      client.acquireLease({resource_id: "path:legacy", holder_agent_id: "agent_legacy"}),
+    ).resolves.toMatchObject({lease_id: "lease_legacy", project_id: "fixture"});
+    expect(taskRequests).toBe(2);
+    expect(leaseRequests).toBe(1);
+  });
+
+  it("isolates in-flight canonical bindings across dynamic remote configuration", async () => {
+    function projectServer(projectId: string): Server {
+      return createServer((request, response) => {
+        request.resume();
+        if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+          response.writeHead(200, {"Content-Type": "application/json"});
+          response.end(JSON.stringify({ok: true, project_id: projectId}));
+          return;
+        }
+        if (request.method === "GET" && request.url?.startsWith("/v1/tasks")) {
+          response.writeHead(200, {"Content-Type": "application/json"});
+          response.end("[]");
+          return;
+        }
+        if (request.method === "POST" && request.url === "/v1/tasks") {
+          response.writeHead(201, {"Content-Type": "application/json"});
+          response.end(JSON.stringify({
+            task_id: `task_${projectId}`,
+            project_id: projectId,
+            title: "Dynamic remote task",
+            summary: null,
+            owner_agent_id: null,
+            status: "created",
+            current_step: null,
+            next_step: null,
+            blocked_reason: null,
+            progress_percent: null,
+            version: 1,
+            created_at: "2026-08-10T12:00:00Z",
+            updated_at: "2026-08-10T12:00:00Z",
+            completed_at: null,
+            owner: null,
+            blocked_by: [],
+          }));
+          return;
+        }
+        response.writeHead(404).end();
+      });
+    }
+
+    const firstServer = projectServer("first-project");
+    const secondServer = projectServer("second-project");
+    rawServers.push(firstServer, secondServer);
+    const firstUrl = await listenRaw(firstServer);
+    const secondUrl = await listenRaw(secondServer);
+    const root = makeTemporaryDirectory();
+    const config = addRemote(root, firstUrl, "fixture-secret", undefined, "Team Display");
+    const client = createRelayClient({config});
+    clients.push(client);
+
+    await expect(client.listTasks()).resolves.toEqual([]);
+    config.add({name: "default", url: secondUrl, project: "Team Display"});
+    await expect(client.createTask({title: "Dynamic remote task"})).resolves.toMatchObject({
+      task_id: "task_second-project",
+      project_id: "second-project",
+    });
+  });
+
   it("runs the Agent identity lifecycle over real loopback TCP", async () => {
     const root = makeTemporaryDirectory();
     const server = createRelayServer({

@@ -90,6 +90,37 @@ Never overwrite a live main SQLite file or delete live WAL/SHM sidecars. Record
 the rollback reason, selected generation digest, image digests, and validation
 evidence.
 
+## Existing duplicate Project recovery
+
+Project identifiers and display names are resolved through the same
+case-folded whitespace/underscore/hyphen normalization used by the Python
+Relay. New requests therefore reuse the earliest-created matching Project.
+This lookup does not merge or rewrite duplicate Project rows that already own
+durable state.
+
+Treat any future deduplication as a versioned data migration, not as an
+operator SQL shortcut:
+
+1. stop every Relay writer and retain a verified generation backup;
+2. discover each normalized collision set and choose its canonical Project,
+   aborting on Agent, task, resource, lease, or message identity conflicts
+   instead of overwriting either record;
+3. prove the migration on a restored copy, remapping every Project foreign key
+   in one foreign-key-enabled transaction, including Agents, messages,
+   resources, leases, audit events, tasks, and task dependencies;
+4. rebuild and verify the audit hash chain and reset generation-bound event
+   cursors because changing historical Project attribution changes their
+   integrity identity;
+5. run SQLite integrity and foreign-key checks plus Agent discovery, inbox,
+   task, lease-fencing, Console, audit, backup, and restore acceptance before
+   reopening writes; and
+6. rehearse rollback by restoring the untouched backup and revalidating its
+   original audit chain and event stream. Do not attempt a reverse SQL merge.
+
+Until such a migration ships with its forward and rollback tests, retain the
+existing rows. The resolver prevents new spelling variants from creating more
+namespaces without silently combining historical coordination state.
+
 ## Optional import from compatible Python state
 
 Import exists only for adopter-controlled teams that deliberately move a

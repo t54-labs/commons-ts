@@ -21,6 +21,125 @@ afterEach(() => {
 });
 
 describe("Relay Agent identity and presence", () => {
+  it("prefers an exact Project id over an older exact display-name match", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = openRelayStore({paths, requireUserPrefix: false});
+    const database = new Database(paths.relayDatabase);
+    const insertProject = database.prepare(
+      `INSERT INTO projects(project_id, display_name, created_at, updated_at, last_activity_at)
+       VALUES(?, ?, ?, ?, ?)`,
+    );
+    insertProject.run(
+      "old",
+      "target",
+      "2026-08-10T10:00:00Z",
+      "2026-08-10T10:00:00Z",
+      "2026-08-10T10:00:00Z",
+    );
+    insertProject.run(
+      "target",
+      "Target Project",
+      "2026-08-10T11:00:00Z",
+      "2026-08-10T11:00:00Z",
+      "2026-08-10T11:00:00Z",
+    );
+
+    const agent = store.registerAgent({
+      project_id: " target ",
+      agent_id: "exact-id-agent",
+      runtime: "codex",
+      contact_code: "EXACT1",
+    });
+    expect(agent.project_id).toBe("target");
+    expect(
+      store.createTask({
+        project_id: "target",
+        title: "Exact id task",
+        owner_agent_id: agent.agent_id,
+      }),
+    ).toMatchObject({project_id: "target"});
+    expect(
+      store.acquireLease({
+        project_id: "target",
+        resource_id: "path:exact-id",
+        holder_agent_id: agent.agent_id,
+      }),
+    ).toMatchObject({project_id: "target"});
+    expect(store.status("target")).toMatchObject({project_id: "target", agents: 1});
+    expect(store.status("Target Project")).toMatchObject({project_id: "target", agents: 1});
+    expect(
+      database.prepare("SELECT project_id, display_name FROM projects ORDER BY created_at").all(),
+    ).toEqual([
+      expect.objectContaining({project_id: "old", display_name: "target"}),
+      expect.objectContaining({project_id: "target", display_name: "Target Project"}),
+    ]);
+    database.close();
+    store.close();
+  });
+
+  it("reuses canonical Project ids for registration and task mutations without merging legacy duplicates", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    let id = 0;
+    const store = openRelayStore({
+      paths,
+      requireUserPrefix: false,
+      makeId: (prefix) => `${prefix}_${String(++id).padStart(16, "0")}`,
+    });
+
+    const first = store.registerAgent({
+      project_id: " commons-team ",
+      agent_id: "first",
+      runtime: "codex",
+      contact_code: "FIRST1",
+    });
+    expect(first.project_id).toBe("commons-team");
+
+    const database = new Database(paths.relayDatabase);
+    database
+      .prepare(
+        `INSERT INTO projects(project_id, display_name, created_at, updated_at, last_activity_at)
+         VALUES(?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "Commons_Team",
+        "Later Duplicate",
+        "9999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+        "9999-12-31T23:59:59Z",
+      );
+
+    const second = store.registerAgent({
+      project_id: "  COMMONS---TEAM  ",
+      agent_id: "second",
+      runtime: "claude-code",
+      contact_code: "SECOND2",
+    });
+    const task = store.createTask({
+      project_id: " commons_team ",
+      title: "Use the existing Project",
+      owner_agent_id: second.agent_id,
+    });
+
+    expect(second.project_id).toBe("commons-team");
+    expect(task.project_id).toBe("commons-team");
+    expect(store.listAgents("Commons   Team").map((agent) => agent.agent_id).toSorted()).toEqual([
+      "first",
+      "second",
+    ]);
+    expect(store.status("commons___team")).toMatchObject({
+      project_id: "commons-team",
+      agents: 2,
+    });
+    expect(store.consoleProjectSummary(" COMMONS TEAM ").project_id).toBe("commons-team");
+    expect(
+      database.prepare("SELECT project_id FROM projects ORDER BY created_at").pluck().all(),
+    ).toEqual(["commons-team", "Commons_Team"]);
+    database.close();
+    store.close();
+  });
+
   it("registers an attributed Agent and preserves identity on re-registration", () => {
     const root = makeTemporaryDirectory();
     const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});

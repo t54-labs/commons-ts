@@ -27,6 +27,7 @@ export interface CreateRelayMessageOperationsOptions {
   database: Database.Database;
   now: DateFactory;
   makeId: (prefix: CommonsIdPrefix) => string;
+  resolveProjectId(projectId: string): string;
   appendAudit(
     eventType: string,
     payload: Record<string, unknown>,
@@ -123,7 +124,7 @@ export function createRelayMessageOperations(
   }
 
   const send = database.transaction((payload: RelayMessagePayload): RelayMessageRecord => {
-    const projectId = required(payload, "project_id");
+    const projectId = options.resolveProjectId(required(payload, "project_id"));
     const body = required(payload, "body");
     const senderAgentId = required(payload, "sender_agent_id");
     const sender = database
@@ -201,6 +202,7 @@ export function createRelayMessageOperations(
     agentId: string,
     inboxOptions: RelayInboxOptions = {},
   ): RelayInboxResult {
+    projectId = options.resolveProjectId(projectId);
     const requestedLimit = inboxLimit(inboxOptions.limit);
     const effectiveLimit = Math.min(requestedLimit, INBOX_SERVER_LIMIT);
     if (inboxOptions.cursor && inboxOptions.beforeMessageId) {
@@ -293,6 +295,7 @@ export function createRelayMessageOperations(
   }
 
   function getMessage(projectId: string, messageId: string, agentId: string): RelayMessageArchive {
+    projectId = options.resolveProjectId(projectId);
     const row = database
       .prepare("SELECT * FROM messages WHERE project_id = ? AND message_id = ?")
       .get(projectId, messageId) as RelayMessageRecord | undefined;
@@ -350,6 +353,7 @@ export function createRelayMessageOperations(
 
   const acknowledge = database.transaction(
     (messageId: string, agentId?: string | null, projectId?: string | null): RelayMessageAck => {
+      if (projectId) projectId = options.resolveProjectId(projectId);
       const row = database
         .prepare("SELECT * FROM messages WHERE message_id = ?")
         .get(messageId) as RelayMessageRecord | undefined;

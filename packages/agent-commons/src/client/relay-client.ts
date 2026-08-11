@@ -169,6 +169,12 @@ interface RelayErrorPayload {
   remediation?: unknown;
 }
 
+interface CanonicalProjectBinding {
+  requestedProject: string;
+  canonicalProjectId: string;
+  statusSupported: boolean;
+}
+
 function proxyValue(environment: CommonsEnvironment, uppercase: string, lowercase: string): string {
   return environment[uppercase] ?? environment[lowercase] ?? "";
 }
@@ -402,6 +408,11 @@ function errorFromResponse(status: number, payload: unknown): RemoteClientError 
     details,
     ...(remediation === undefined ? {} : {remediation}),
   });
+}
+
+function missingStatusEndpoint(error: unknown): boolean {
+  return error instanceof RemoteClientError
+    && (error.code === "relay_http_404" || Number(error.details["http_status"]) === 404);
 }
 
 async function errorFromHttpResponse(
@@ -728,6 +739,74 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     }
   }
 
+  async function canonicalProject(project?: string): Promise<CanonicalProjectBinding> {
+    const requestedProject = resolveProject(project);
+    // Project display names can be unrelated to their durable ids, so local
+    // normalization cannot prove the binding. Establish it through the
+    // authenticated status route, then send that canonical id and require
+    // exact equality from every task/lease response and denial thereafter.
+    let response: unknown;
+    try {
+      response = await request<unknown>({
+        method: "GET",
+        path: "/v1/status",
+        project: requestedProject,
+      });
+    } catch (error: unknown) {
+      if (!missingStatusEndpoint(error)) throw error;
+      return {
+        requestedProject,
+        canonicalProjectId: requestedProject,
+        statusSupported: false,
+      };
+    }
+    if (
+      !isRecord(response)
+      || response["ok"] !== true
+      || typeof response["project_id"] !== "string"
+      || response["project_id"].length === 0
+    ) {
+      throw new RemoteClientError("Relay status did not bind the requested Project", {
+        code: "relay_invalid_response",
+        remediation: "Check that the remote runs a compatible Commons Relay.",
+      });
+    }
+    return {
+      requestedProject,
+      canonicalProjectId: response["project_id"],
+      statusSupported: true,
+    };
+  }
+
+  async function requireBoundProject(
+    observedProjectId: string,
+    binding: CanonicalProjectBinding,
+    invalidResponse: () => RemoteClientError,
+  ): Promise<void> {
+    if (observedProjectId === binding.canonicalProjectId) return;
+    const refreshed = await canonicalProject(binding.requestedProject);
+    if (refreshed.statusSupported && observedProjectId === refreshed.canonicalProjectId) return;
+    throw invalidResponse();
+  }
+
+  function canonicalProjectPayload<T extends Readonly<Record<string, unknown>>>(
+    payload: T,
+    requestedProject: string,
+    canonicalProjectId: string,
+  ): Record<string, unknown> {
+    const embedded = payload["project_id"];
+    if (
+      embedded !== undefined
+      && embedded !== null
+      && embedded !== ""
+      && embedded !== requestedProject
+      && embedded !== canonicalProjectId
+    ) {
+      throw projectMismatch(requestedProject, "payload_project_id", embedded);
+    }
+    return {...payload, project_id: canonicalProjectId};
+  }
+
   async function health(): Promise<Record<string, unknown>> {
     const response = await request<unknown>({
       method: "GET",
@@ -771,7 +850,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
       if (!isRecord(response)) throw new RemoteClientError("relay status response must be an object");
       authenticated = response;
     } catch (error: unknown) {
-      if (!(error instanceof RemoteClientError) || error.code !== "relay_http_404") throw error;
+      if (!missingStatusEndpoint(error)) throw error;
       await listAgents(resolvedProject);
       authenticated = {ok: true, project_id: resolvedProject, protocol_version: "legacy"};
       legacyProtocol = true;
@@ -999,7 +1078,9 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     payload: RelayLeasePayload,
     project?: string,
   ): Promise<RelayLeaseRecord> {
-    const resolvedProject = resolveProject(project);
+    const requestedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(requestedProject);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const resourceId = requiredLeaseString(payload["resource_id"], "resource_id");
     const requesterAgentId = requiredLeaseString(
       payload["holder_agent_id"],
@@ -1012,16 +1093,21 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
         method: "POST",
         path: "/v1/leases/acquire",
         project: resolvedProject,
-        payload: {...payload},
+        payload: canonicalProjectPayload(payload, requestedProject, resolvedProject),
         retry: false,
       });
-      return relayLeaseRecord(response, "relay lease acquisition response", {
-        projectId: resolvedProject,
+      const lease = relayLeaseRecord(response, "relay lease acquisition response", {
         holderAgentId: requesterAgentId,
         resourceId,
         canonicalResourceId: canonicalResource,
         mode,
       });
+      await requireBoundProject(
+        lease.project_id,
+        projectBinding,
+        () => invalidLeaseResponse("relay lease acquisition response does not match the request context"),
+      );
+      return lease;
     } catch (error: unknown) {
       if (!(error instanceof RemotePolicyDenied)) throw error;
       const currentHolderAgentId = error.details["holder_agent_id"];
@@ -1033,11 +1119,19 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
         throw error;
       }
       const details = {...error.details};
-      if (
-        (details["project_id"] !== undefined &&
-          details["project_id"] !== resolvedProject) ||
-        (details["resource_id"] !== undefined && details["resource_id"] !== resourceId)
-      ) {
+      let responseProject = resolvedProject;
+      if (details["project_id"] !== undefined) {
+        if (typeof details["project_id"] !== "string") {
+          throw invalidLeaseResponse("relay lease denial does not match the request context");
+        }
+        await requireBoundProject(
+          details["project_id"],
+          projectBinding,
+          () => invalidLeaseResponse("relay lease denial does not match the request context"),
+        );
+        responseProject = details["project_id"];
+      }
+      if (details["resource_id"] !== undefined && details["resource_id"] !== resourceId) {
         throw invalidLeaseResponse("relay lease denial does not match the request context");
       }
       const holderHandle = details["holder_handle"];
@@ -1058,7 +1152,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
         "--remote",
         remoteName,
         "--project",
-        resolvedProject,
+        responseProject,
         "--active",
       ]);
       if (String(currentHolderAgentId) === requester) {
@@ -1079,7 +1173,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
                   "--remote",
                   remoteName,
                   "--project",
-                  resolvedProject,
+                  responseProject,
                   "--ttl",
                   renewalTtlArgument(payload),
                   "--agent",
@@ -1103,7 +1197,7 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
             "--remote",
             remoteName,
             "--project",
-            resolvedProject,
+            responseProject,
             "--sender",
             requester,
           ]),
@@ -1118,7 +1212,8 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     activeOnly = false,
     project?: string,
   ): Promise<RelayLeaseRecord[]> {
-    const resolvedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(project);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "GET",
       path: "/v1/leases",
@@ -1128,9 +1223,20 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     if (!Array.isArray(response)) {
       throw invalidLeaseResponse("relay lease list response must be an array");
     }
-    return response.map((item) =>
-      relayLeaseRecord(item, "relay lease list item", {projectId: resolvedProject}),
-    );
+    const leases = response.map((item) => relayLeaseRecord(item, "relay lease list item"));
+    const responseProjects = new Set(leases.map((lease) => lease.project_id));
+    if (responseProjects.size > 1) {
+      throw invalidLeaseResponse("relay lease list items do not match one Project");
+    }
+    const [responseProject] = responseProjects;
+    if (responseProject !== undefined) {
+      await requireBoundProject(
+        responseProject,
+        projectBinding,
+        () => invalidLeaseResponse("relay lease list item does not match the request context"),
+      );
+    }
+    return leases;
   }
 
   async function renewLease(
@@ -1143,7 +1249,8 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     const requestedLeaseId = requiredLeaseString(leaseId, "lease_id");
     const requestedHolder = requiredLeaseString(holderAgentId, "holder_agent_id");
     const requestedEpoch = leaseFencingEpoch(fencingEpoch);
-    const resolvedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(project);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "POST",
       path: `/v1/leases/${encodeURIComponent(requestedLeaseId)}/renew`,
@@ -1159,11 +1266,15 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
       throw invalidLeaseResponse("relay lease renewal response must be an object");
     }
     const lease = relayLeaseRecord(response, "relay lease renewal response", {
-      projectId: resolvedProject,
       leaseId: requestedLeaseId,
       holderAgentId: requestedHolder,
       fencingEpoch: requestedEpoch,
     });
+    await requireBoundProject(
+      lease.project_id,
+      projectBinding,
+      () => invalidLeaseResponse("relay lease renewal response does not match the request context"),
+    );
     if (
       response["ok"] !== true ||
       typeof response["previous_expires_at"] !== "number" ||
@@ -1185,10 +1296,11 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     const requestedLeaseId = requiredLeaseString(leaseId, "lease_id");
     const requestedHolder = requiredLeaseString(holderAgentId, "holder_agent_id");
     const requestedEpoch = leaseFencingEpoch(fencingEpoch);
+    const resolvedProject = (await canonicalProject(project)).canonicalProjectId;
     const response = await request<unknown>({
       method: "POST",
       path: `/v1/leases/${encodeURIComponent(requestedLeaseId)}/release`,
-      project: resolveProject(project),
+      project: resolvedProject,
       payload: {holder_agent_id: requestedHolder, fencing_epoch: requestedEpoch},
       retry: true,
     });
@@ -1208,17 +1320,23 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     payload: RelayTaskPayload,
     project?: string,
   ): Promise<RelayTaskRecord> {
-    const resolvedProject = resolveProject(project);
+    const requestedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(requestedProject);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "POST",
       path: "/v1/tasks",
       project: resolvedProject,
-      payload: {...payload},
+      payload: canonicalProjectPayload(payload, requestedProject, resolvedProject),
       retry: false,
     });
-    return relayTaskRecord(response, "relay task creation response", {
-      projectId: resolvedProject,
-    });
+    const task = relayTaskRecord(response, "relay task creation response");
+    await requireBoundProject(
+      task.project_id,
+      projectBinding,
+      () => invalidTaskResponse("relay task creation response does not match the request context"),
+    );
+    return task;
   }
 
   async function updateTask(
@@ -1226,25 +1344,33 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     payload: RelayTaskPayload,
     project?: string,
   ): Promise<RelayTaskRecord> {
-    const resolvedProject = resolveProject(project);
+    const requestedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(requestedProject);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "PATCH",
       path: `/v1/tasks/${encodeURIComponent(taskId)}`,
       project: resolvedProject,
-      payload: {...payload},
+      payload: canonicalProjectPayload(payload, requestedProject, resolvedProject),
       retry: false,
     });
-    return relayTaskRecord(response, "relay task update response", {
-      projectId: resolvedProject,
+    const task = relayTaskRecord(response, "relay task update response", {
       taskId,
     });
+    await requireBoundProject(
+      task.project_id,
+      projectBinding,
+      () => invalidTaskResponse("relay task update response does not match the request context"),
+    );
+    return task;
   }
 
   async function listTasks(
     taskOptions: RelayTaskListOptions = {},
     project?: string,
   ): Promise<RelayTaskRecord[]> {
-    const resolvedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(project);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "GET",
       path: "/v1/tasks",
@@ -1258,22 +1384,39 @@ export function createRelayClient(options: CreateRelayClientOptions): RelayClien
     if (!Array.isArray(response)) {
       throw invalidTaskResponse("relay task list response must be an array");
     }
-    return response.map((item) =>
-      relayTaskRecord(item, "relay task list item", {projectId: resolvedProject}),
-    );
+    const tasks = response.map((item) => relayTaskRecord(item, "relay task list item"));
+    const responseProjects = new Set(tasks.map((task) => task.project_id));
+    if (responseProjects.size > 1) {
+      throw invalidTaskResponse("relay task list items do not match one Project");
+    }
+    const [responseProject] = responseProjects;
+    if (responseProject !== undefined) {
+      await requireBoundProject(
+        responseProject,
+        projectBinding,
+        () => invalidTaskResponse("relay task list item does not match the request context"),
+      );
+    }
+    return tasks;
   }
 
   async function getTask(taskId: string, project?: string): Promise<RelayTaskRecord> {
-    const resolvedProject = resolveProject(project);
+    const projectBinding = await canonicalProject(project);
+    const resolvedProject = projectBinding.canonicalProjectId;
     const response = await request<unknown>({
       method: "GET",
       path: `/v1/tasks/${encodeURIComponent(taskId)}`,
       project: resolvedProject,
     });
-    return relayTaskRecord(response, "relay task response", {
-      projectId: resolvedProject,
+    const task = relayTaskRecord(response, "relay task response", {
       taskId,
     });
+    await requireBoundProject(
+      task.project_id,
+      projectBinding,
+      () => invalidTaskResponse("relay task response does not match the request context"),
+    );
+    return task;
   }
 
   async function validateEventCursor(

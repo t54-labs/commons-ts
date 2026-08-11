@@ -98,6 +98,7 @@ export interface CreateRelayConsoleOperationsOptions {
   database: Database.Database;
   now: DateFactory;
   nowSeconds: () => number;
+  resolveProjectId(projectId: string): string;
 }
 
 interface ProjectRow {
@@ -1310,20 +1311,40 @@ export function createRelayConsoleOperations(
     consoleProjects,
     consoleVillage,
     consoleDirectory,
-    consoleDayActivity,
-    consoleProject,
-    consoleProjectSummary,
-    consoleProjectOverview,
-    consoleAgents,
-    consoleAgentsPage,
-    consoleTasks,
-    consoleTasksPage,
-    consoleMessages,
-    consoleMessagesPage,
-    consoleLeases,
-    consoleLeasesPage,
-    consoleActivity,
-    consoleAgentDetail,
-    consoleEventsAfter,
+    consoleDayActivity: (date, dayOptions = {}) =>
+      consoleDayActivity(date, {
+        ...dayOptions,
+        ...(dayOptions.projectId
+          ? {projectId: options.resolveProjectId(dayOptions.projectId)}
+          : {}),
+      }),
+    consoleProject: (projectId) => consoleProject(options.resolveProjectId(projectId)),
+    consoleProjectSummary: (projectId) =>
+      consoleProjectSummary(options.resolveProjectId(projectId)),
+    consoleProjectOverview: (projectId) =>
+      consoleProjectOverview(options.resolveProjectId(projectId)),
+    consoleAgents: (projectId) => consoleAgents(options.resolveProjectId(projectId)),
+    consoleAgentsPage: (projectId, listOptions) =>
+      consoleAgentsPage(options.resolveProjectId(projectId), listOptions),
+    consoleTasks: (projectId, limit) => consoleTasks(options.resolveProjectId(projectId), limit),
+    consoleTasksPage: (projectId, listOptions) =>
+      consoleTasksPage(options.resolveProjectId(projectId), listOptions),
+    consoleMessages: (projectId, limit, audience) =>
+      consoleMessages(options.resolveProjectId(projectId), limit, audience),
+    consoleMessagesPage: (projectId, audience, listOptions) =>
+      consoleMessagesPage(options.resolveProjectId(projectId), audience, listOptions),
+    consoleLeases: (projectId, limit) => consoleLeases(options.resolveProjectId(projectId), limit),
+    consoleLeasesPage: (projectId, listOptions) =>
+      consoleLeasesPage(options.resolveProjectId(projectId), listOptions),
+    consoleActivity: (projectId, limit, afterEventId) =>
+      consoleActivity(options.resolveProjectId(projectId), limit, afterEventId),
+    consoleAgentDetail: (projectId, agentId, listOptions) =>
+      consoleAgentDetail(options.resolveProjectId(projectId), agentId, listOptions),
+    consoleEventsAfter: (projectId, afterEventId, limit) =>
+      consoleEventsAfter(
+        projectId === null ? null : options.resolveProjectId(projectId),
+        afterEventId,
+        limit,
+      ),
   };
 }

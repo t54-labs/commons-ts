@@ -19,12 +19,12 @@ function makeTemporaryDirectory(): string {
   return directory;
 }
 
-function clientFor(root: string, url: string): RelayClient {
+function clientFor(root: string, url: string, project = "fixture"): RelayClient {
   const config = createRemoteConfigStore({
     paths: createCommonsPaths({COMMONS_HOME: join(root, "client-home")}),
     environment: {COMMONS_RELAY_TOKEN: "fixture-secret"},
   });
-  config.add({name: "team", url, project: "fixture"});
+  config.add({name: "team", url, project});
   const client = createRelayClient({config, remote: "team", environment: {}});
   clients.push(client);
   return client;
@@ -59,6 +59,54 @@ afterEach(async () => {
 });
 
 describe("Relay lease client", () => {
+  it("refreshes a canonical binding when Project creation races a lease denial", async () => {
+    let statusRequests = 0;
+    let acquireRequests = 0;
+    const server = createServer((request, response) => {
+      request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        statusRequests += 1;
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          ok: true,
+          project_id: statusRequests === 1 ? "Engineering Team" : "core",
+        }));
+        return;
+      }
+      if (request.method === "POST" && request.url === "/v1/leases/acquire") {
+        acquireRequests += 1;
+        response.writeHead(409, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({
+          error: "lease conflict",
+          error_code: "lease_conflict",
+          error_source: "commons-relay",
+          details: {
+            project_id: "core",
+            resource_id: "path:race",
+            holder_agent_id: "agent_holder",
+          },
+        }));
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    rawServers.push(server);
+    const client = clientFor(
+      makeTemporaryDirectory(),
+      await listenRaw(server),
+      "Engineering Team",
+    );
+
+    await expect(
+      client.acquireLease({resource_id: "path:race", holder_agent_id: "agent_requester"}),
+    ).rejects.toMatchObject({
+      code: "lease_conflict",
+      details: expect.objectContaining({project_id: "core"}),
+    });
+    expect(statusRequests).toBe(2);
+    expect(acquireRequests).toBe(1);
+  });
+
   it("coordinates acquire, conflict guidance, renewal, listing, and release", async () => {
     const root = makeTemporaryDirectory();
     const server = createRelayServer({
@@ -164,6 +212,11 @@ describe("Relay lease client", () => {
     };
     const server = createServer((request, response) => {
       request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({ok: true, project_id: "fixture"}));
+        return;
+      }
       response.writeHead(200, {"Content-Type": "application/json"});
       if (request.method === "GET") {
         response.end(JSON.stringify([{...record, project_id: "another-project"}]));
@@ -208,6 +261,11 @@ describe("Relay lease client", () => {
   it("rejects policy details that point at another Project", async () => {
     const server = createServer((request, response) => {
       request.resume();
+      if (request.method === "GET" && request.url?.startsWith("/v1/status")) {
+        response.writeHead(200, {"Content-Type": "application/json"});
+        response.end(JSON.stringify({ok: true, project_id: "fixture"}));
+        return;
+      }
       response.writeHead(409, {"Content-Type": "application/json"});
       response.end(
         JSON.stringify({

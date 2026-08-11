@@ -8,6 +8,7 @@ import type {CommonsPaths} from "../config/index.js";
 import {ConsoleLoginRequestSchema, RelayDenied, RelayError} from "../contracts/index.js";
 import type {ConsoleWorkspace, RelayLeasePayload} from "../contracts/index.js";
 import {canonicalJson} from "../core/index.js";
+import {trimProjectId} from "../core/project.js";
 import {openRelayStore} from "../storage/index.js";
 import type {RelayAgentPayload, RelayStore} from "../storage/index.js";
 import {
@@ -78,7 +79,7 @@ function bearerToken(request: FastifyRequest): string {
 
 function projectHeader(request: FastifyRequest): string {
   const value = request.headers["x-commons-project"];
-  return (Array.isArray(value) ? (value[0] ?? "") : (value ?? "")).trim();
+  return trimProjectId(Array.isArray(value) ? (value[0] ?? "") : (value ?? ""));
 }
 
 function optionalHeader(request: FastifyRequest, name: string): string | null {
@@ -121,7 +122,7 @@ function eventCursorBinding(
 }
 
 function reconcileProjectContext(primary: unknown, header: string): string {
-  const bodyOrQuery = String(primary ?? "").trim();
+  const bodyOrQuery = trimProjectId(String(primary ?? ""));
   if (bodyOrQuery && header && bodyOrQuery !== header) {
     throw new RelayError("project context mismatch", {
       code: "project_context_mismatch",

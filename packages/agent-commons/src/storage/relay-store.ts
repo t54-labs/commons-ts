@@ -31,6 +31,7 @@ import {
   utcTimestamp,
 } from "../core/index.js";
 import type {CommonsIdPrefix, DateFactory, UserProfile} from "../core/index.js";
+import {normalizeProjectKey, trimProjectId} from "../core/project.js";
 import {withFileLockAcquisitionMutex} from "../process/file-lock-mutex.js";
 import {openPrivateSqliteDatabase} from "../process/private-sqlite.js";
 import {normalizeRegisteredRuntime} from "../runtime/index.js";
@@ -321,6 +322,34 @@ function humanizeProjectId(projectId: string): string {
   return display || projectId;
 }
 
+function resolveProjectId(database: Database.Database, projectId: string): string {
+  const raw = trimProjectId(projectId);
+  if (!raw) return projectId;
+  // Resolution is intentionally lookup-only. Existing duplicate rows may own
+  // related state and must not be merged without a backed-up data migration.
+  const exactProjectId = database
+    .prepare("SELECT project_id FROM projects WHERE project_id = ?")
+    .get(raw) as {project_id: string} | undefined;
+  if (exactProjectId) return exactProjectId.project_id;
+  const exactDisplayName = database
+    .prepare("SELECT project_id FROM projects WHERE display_name = ? ORDER BY created_at, project_id")
+    .get(raw) as {project_id: string} | undefined;
+  if (exactDisplayName) return exactDisplayName.project_id;
+  const requested = normalizeProjectKey(raw);
+  const projects = database
+    .prepare("SELECT project_id, display_name FROM projects ORDER BY created_at")
+    .all() as Array<{project_id: string; display_name: string}>;
+  for (const project of projects) {
+    if (
+      normalizeProjectKey(project.project_id) === requested
+      || normalizeProjectKey(project.display_name) === requested
+    ) {
+      return project.project_id;
+    }
+  }
+  return raw;
+}
+
 function required(payload: RelayAgentPayload, key: string): string {
   const value = payload[key];
   if (value === null || value === undefined || value === "") {
@@ -354,6 +383,7 @@ function ensureProjectRecord(
   projectId: string,
   timestamp: string,
 ): void {
+  projectId = resolveProjectId(database, projectId);
   database
     .prepare(
       `INSERT INTO projects(project_id, display_name, created_at, updated_at, last_activity_at)
@@ -585,7 +615,10 @@ function appendRelayAudit(
   actorAgentId: string | null,
   resourceId: string | null = null,
 ): void {
-  if (projectId) ensureProjectRecord(database, projectId, createdAt);
+  if (projectId) {
+    projectId = resolveProjectId(database, projectId);
+    ensureProjectRecord(database, projectId, createdAt);
+  }
   const head = advanceAuditEventChain(database);
   const previousHash = head.event_hash;
   if (!/^[0-9a-f]{64}$/u.test(previousHash)) {
@@ -1075,7 +1108,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   }
 
   const registerAgent = database.transaction((payload: RelayAgentPayload): RelayAgentRecord => {
-    const projectId = required(payload, "project_id");
+    const projectId = resolveProjectId(database, required(payload, "project_id"));
     const agentId = payload["agent_id"] ? String(payload["agent_id"]) : makeId("agent");
     const runtime = normalizeRegisteredRuntime(payload["runtime"]);
     const requestedHandle = normalizeRelayHandle(payload["handle"]);
@@ -1280,7 +1313,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
   });
 
   const heartbeatAgent = database.transaction((payload: RelayAgentPayload): RelayAgentPresence => {
-    const projectId = required(payload, "project_id");
+    const projectId = resolveProjectId(database, required(payload, "project_id"));
     const agentId = required(payload, "agent_id");
     const status = payload["status"] ? String(payload["status"]) : "online";
     if (!new Set(["online", "busy", "idle", "offline"]).has(status)) {
@@ -1316,6 +1349,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     database,
     now,
     makeId,
+    resolveProjectId: (projectId) => resolveProjectId(database, projectId),
     appendAudit: (eventType, payload, createdAt, projectId, actorAgentId) =>
       appendRelayAudit(
         database,
@@ -1337,6 +1371,7 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
       return {timestamp: utcTimestamp(() => date), seconds};
     },
     makeId,
+    resolveProjectId: (projectId) => resolveProjectId(database, projectId),
     appendAudit: (eventType, payload, createdAt, projectId, actorAgentId, resourceId) =>
       appendRelayAudit(
         database,
@@ -1352,10 +1387,16 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     database,
     now,
     makeId,
+    resolveProjectId: (projectId) => resolveProjectId(database, projectId),
     appendAudit: (eventType, payload, createdAt, projectId, actorAgentId) =>
       appendRelayAudit(database, eventType, payload, createdAt, projectId, actorAgentId),
   });
-  const consoleOperations = createRelayConsoleOperations({database, now, nowSeconds});
+  const consoleOperations = createRelayConsoleOperations({
+    database,
+    now,
+    nowSeconds,
+    resolveProjectId: (projectId) => resolveProjectId(database, projectId),
+  });
 
   function eventHashForId(eventId: number): string | null {
     const value = database
@@ -1567,17 +1608,20 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
     },
     registerAgent: (payload) => registerAgent.immediate(payload),
     heartbeatAgent: (payload) => heartbeatAgent.immediate(payload),
-    listAgents: (projectId) =>
-      (
+    listAgents: (projectId) => {
+      projectId = resolveProjectId(database, projectId);
+      return (
         database
           .prepare("SELECT * FROM agents WHERE project_id = ? ORDER BY heartbeat_at DESC")
           .all(projectId) as RelayAgentRecord[]
-      ).map((agent) => agentWithPresence(agent, now)),
+      ).map((agent) => agentWithPresence(agent, now));
+    },
     ...messages,
     ...leases,
     ...tasks,
     ...consoleOperations,
     eventsAfter: (projectId, afterEventId, limit = 100) => {
+      projectId = resolveProjectId(database, projectId);
       const effectiveLimit = Math.max(1, Math.min(Math.trunc(limit), 500));
       const rows = database
         .prepare(
@@ -1607,45 +1651,53 @@ export function openRelayStore(options: OpenRelayStoreOptions): RelayStore {
         created_at: event.created_at,
       }));
     },
-    eventStreamDescriptor,
-    validateEventCursor,
-    status: (projectId) => ({
-      ok: true,
-      service: "commons-relay",
-      protocol_version: 1,
-      project_id: projectId,
-      agents: Number(
-        database.prepare("SELECT COUNT(*) FROM agents WHERE project_id = ?").pluck().get(projectId),
-      ),
-      active_leases: Number(
-        database
-          .prepare(
-            "SELECT COUNT(*) FROM leases WHERE project_id = ? AND state = 'active' AND expires_at > ?",
-          )
-          .pluck()
-          .get(projectId, nowSeconds()),
-      ),
-      event_stream: eventStreamDescriptor(projectId),
-      features: {
-        inbox_envelope: true,
-        message_audience: true,
-        message_receipts: true,
-        sequence_cursor: true,
-        fenced_release: true,
-        fenced_renewal: true,
-        remote_tasks: true,
-        durable_events: true,
-        sse_events: true,
-        bound_event_cursors: true,
-        console: true,
-      },
-      security_model: {
-        authentication: "shared_bearer_token",
-        actor_bound: false,
-        project_authorization: "trusted_team_namespace",
-        trust_boundary: "single_trusted_team",
-      },
-    }),
+    eventStreamDescriptor: (projectId) =>
+      eventStreamDescriptor(resolveProjectId(database, projectId)),
+    validateEventCursor: (projectId, eventId, streamId, eventHash) =>
+      validateEventCursor(resolveProjectId(database, projectId), eventId, streamId, eventHash),
+    status: (projectId) => {
+      projectId = resolveProjectId(database, projectId);
+      return {
+        ok: true,
+        service: "commons-relay",
+        protocol_version: 1,
+        project_id: projectId,
+        agents: Number(
+          database
+            .prepare("SELECT COUNT(*) FROM agents WHERE project_id = ?")
+            .pluck()
+            .get(projectId),
+        ),
+        active_leases: Number(
+          database
+            .prepare(
+              "SELECT COUNT(*) FROM leases WHERE project_id = ? AND state = 'active' AND expires_at > ?",
+            )
+            .pluck()
+            .get(projectId, nowSeconds()),
+        ),
+        event_stream: eventStreamDescriptor(projectId),
+        features: {
+          inbox_envelope: true,
+          message_audience: true,
+          message_receipts: true,
+          sequence_cursor: true,
+          fenced_release: true,
+          fenced_renewal: true,
+          remote_tasks: true,
+          durable_events: true,
+          sse_events: true,
+          bound_event_cursors: true,
+          console: true,
+        },
+        security_model: {
+          authentication: "shared_bearer_token",
+          actor_bound: false,
+          project_authorization: "trusted_team_namespace",
+          trust_boundary: "single_trusted_team",
+        },
+      };
+    },
     close: () => {
       if (closed) return;
       closed = true;
