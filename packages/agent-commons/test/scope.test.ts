@@ -10,15 +10,20 @@ import {
 } from "node:fs";
 import {mkdir, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {join, resolve} from "node:path";
+import {spawnSync} from "node:child_process";
 import {Worker} from "node:worker_threads";
+import {fileURLToPath} from "node:url";
 import {parse} from "smol-toml";
 import {afterEach, describe, expect, it} from "vitest";
 import {CommonsError} from "../src/contracts/index.js";
 import {createCommonsPaths, createScopeManager} from "../src/config/index.js";
+import {scopePathVariants} from "../src/config/scope.js";
 import type {GitInspector} from "../src/config/index.js";
 
 const temporaryDirectories: string[] = [];
+const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const commonsCli = join(packageRoot, "dist", "cli", "commons.js");
 
 function makeTemporaryDirectory(): string {
   const directory = mkdtempSync(join(tmpdir(), "commons-scope-test-"));
@@ -31,6 +36,16 @@ function fakeGit(root: string | null, remoteUrl: string | null = null): GitInspe
     findRoot: () => root,
     remoteUrl: () => remoteUrl,
   };
+}
+
+function invokeScopeCli(home: string, ...argv: string[]): Record<string, unknown> {
+  const result = spawnSync(process.execPath, [commonsCli, ...argv, "--json"], {
+    encoding: "utf8",
+    env: {...process.env, COMMONS_HOME: home},
+  });
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe("");
+  return JSON.parse(result.stdout) as Record<string, unknown>;
 }
 
 interface ScopeRuleWorker {
@@ -270,6 +285,155 @@ describe("scope-first workspace enrollment", () => {
     });
     expect(statSync(paths.config).mode & 0o777).toBe(0o600);
   });
+
+  it.runIf(process.platform !== "win32")(
+    "matches segment-aware /tmp aliases for Darwin roots, descendants, and globs",
+    () => {
+      const cases = [
+        {pattern: "/tmp", workspace: "/tmp", scope: "tmp-root"},
+        {pattern: "/tmp", workspace: "/private/tmp", scope: "private-tmp-root"},
+        {pattern: "/private/tmp", workspace: "/tmp", scope: "tmp-root-from-private"},
+        {pattern: "/private/tmp", workspace: "/private/tmp", scope: "private-tmp-root-self"},
+        {pattern: "/tmp/commons-scope-descendant", workspace: "/private/tmp/commons-scope-descendant", scope: "tmp-descendant"},
+        {pattern: "/private/tmp/commons-scope-descendant", workspace: "/tmp/commons-scope-descendant", scope: "private-tmp-descendant"},
+        {pattern: "/tmp/**", workspace: "/private/tmp/commons-scope-glob/nested", scope: "tmp-glob"},
+        {pattern: "/private/tmp/*", workspace: "/tmp/commons-scope-glob", scope: "private-tmp-glob"},
+      ];
+
+      for (const testCase of cases) {
+        const root = makeTemporaryDirectory();
+        const manager = createScopeManager({
+          paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+          git: fakeGit(null),
+          platform: "darwin",
+        });
+        manager.addRule({matchPath: testCase.pattern, mode: "local", scope: testCase.scope});
+        expect(manager.resolve(testCase.workspace)).toMatchObject({
+          mode: "local",
+          source: "global-rule",
+          scope: testCase.scope,
+        });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "does not alias lookalikes and preserves the first matching rule",
+    () => {
+      const root = makeTemporaryDirectory();
+      const manager = createScopeManager({
+        paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+        git: fakeGit(null),
+        platform: "darwin",
+      });
+
+      manager.addRule({matchPath: "/tmp/**", mode: "disabled", scope: "first"});
+      manager.addRule({matchPath: "/private/tmp/commons-scope-precedence", mode: "local", scope: "second"});
+
+      expect(manager.resolve("/private/tmp/commons-scope-precedence")).toMatchObject({
+        mode: "disabled",
+        source: "global-rule",
+        scope: "first",
+      });
+      for (const workspace of ["/tmpfoo/commons-scope", "/private/tmpfoo/commons-scope"]) {
+        expect(manager.resolve(workspace)).toMatchObject({
+          mode: "unknown",
+          source: "default",
+          needs_user_decision: true,
+        });
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps Linux /tmp spellings distinct for exact paths, globs, and rule precedence",
+    () => {
+      expect(scopePathVariants("/tmp", "linux")).toEqual(["/tmp"]);
+      expect(scopePathVariants("/private/tmp", "linux")).toEqual(["/private/tmp"]);
+      expect(scopePathVariants("/tmp/**", "linux")).toEqual(["/tmp/**"]);
+      expect(scopePathVariants("/private/tmp/**", "linux")).toEqual(["/private/tmp/**"]);
+
+      const root = makeTemporaryDirectory();
+      const manager = createScopeManager({
+        paths: createCommonsPaths({COMMONS_HOME: join(root, "home")}),
+        git: fakeGit(null),
+        platform: "linux",
+      });
+      manager.addRule({matchPath: "/private/tmp/**", mode: "local", scope: "private-first"});
+      manager.addRule({matchPath: "/tmp/**", mode: "disabled", scope: "tmp-second"});
+
+      expect(manager.resolve("/tmp/commons-scope-precedence")).toMatchObject({
+        mode: "disabled",
+        source: "global-rule",
+        scope: "tmp-second",
+      });
+      expect(manager.resolve("/private/tmp/commons-scope-precedence")).toMatchObject({
+        mode: "local",
+        source: "global-rule",
+        scope: "private-first",
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "preserves the existing descendant-only /var alias contract across platforms",
+    () => {
+      const descendantRoot = makeTemporaryDirectory();
+      const descendantManager = createScopeManager({
+        paths: createCommonsPaths({COMMONS_HOME: join(descendantRoot, "home")}),
+        git: fakeGit(null),
+        platform: "linux",
+      });
+      descendantManager.addRule({matchPath: "/var/**", mode: "local"});
+      expect(descendantManager.resolve("/private/var/commons-scope")).toMatchObject({
+        mode: "local",
+        source: "global-rule",
+      });
+
+      const exactRoot = makeTemporaryDirectory();
+      const exactManager = createScopeManager({
+        paths: createCommonsPaths({COMMONS_HOME: join(exactRoot, "home")}),
+        git: fakeGit(null),
+        platform: "darwin",
+      });
+      exactManager.addRule({matchPath: "/var", mode: "local"});
+      expect(exactManager.resolve("/private/var")).toMatchObject({
+        mode: "unknown",
+        source: "default",
+      });
+    },
+  );
+
+  it.runIf(process.platform === "darwin")(
+    "resolves a persisted /tmp global rule from its /private/tmp spelling in a CLI process",
+    () => {
+      const root = makeTemporaryDirectory();
+      const workspace = mkdtempSync("/tmp/commons-scope-process-");
+      temporaryDirectories.push(workspace);
+      const privateWorkspace = realpathSync.native(workspace);
+      const home = join(root, "home");
+
+      expect(privateWorkspace.startsWith("/private/tmp/")).toBe(true);
+      invokeScopeCli(
+        home,
+        "scope",
+        "rule",
+        "add",
+        "--match-path",
+        workspace,
+        "--mode",
+        "local",
+        "--scope",
+        "tmp-process",
+      );
+      expect(invokeScopeCli(home, "scope", "resolve", "--workspace", privateWorkspace)).toMatchObject({
+        mode: "local",
+        source: "global-rule",
+        scope: "tmp-process",
+        needs_user_decision: false,
+      });
+    },
+  );
 
   it("preserves every global rule during concurrent process writes", async () => {
     const root = makeTemporaryDirectory();

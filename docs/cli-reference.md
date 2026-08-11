@@ -37,6 +37,12 @@ commons scope rule add --match-path "$HOME/work/**" --mode disabled --json
 Scope resolution checks the workspace's `.commons/project.toml` first, then
 global path or Git-remote rules. Unknown scope requires a user decision.
 
+On macOS, global `--match-path` rules treat `/tmp` and `/private/tmp` as
+segment-aware aliases (including exact roots, descendants, and glob patterns).
+Existing `/var/...` and `/private/var/...` descendant alias behavior remains
+unchanged; names such as `/tmpfoo` never match a `/tmp` rule. On other operating
+systems, `/tmp` and `/private/tmp` remain distinct paths.
+
 ## Installation and diagnostics
 
 ```bash

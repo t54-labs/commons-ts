@@ -50,6 +50,7 @@ export interface WorkspaceRule {
 export interface ScopeManagerOptions {
   paths: CommonsPaths;
   git?: GitInspector;
+  platform?: NodeJS.Platform;
   processId?: number;
   writeFaultInjector?: AtomicFileWriteFaultInjector;
 }
@@ -123,18 +124,32 @@ function optionalString(value: unknown): string | null {
   return String(value);
 }
 
-function pathVariants(value: string): string[] {
+export function scopePathVariants(value: string, platform: NodeJS.Platform): string[] {
   const variants = new Set([value]);
   if (value.startsWith("/private/var/")) variants.add(value.replace("/private/var/", "/var/"));
   if (value.startsWith("/var/")) variants.add(value.replace("/var/", "/private/var/"));
+  if (platform === "darwin") {
+    for (const [source, alias] of [["/tmp", "/private/tmp"], ["/private/tmp", "/tmp"]] as const) {
+      if (value === source) {
+        variants.add(alias);
+      } else if (value.startsWith(`${source}/`)) {
+        variants.add(`${alias}${value.slice(source.length)}`);
+      }
+    }
+  }
   return [...variants];
 }
 
-function matchesRule(rule: UnknownTable, workspace: string, remoteUrl: string | null): boolean {
+function matchesRule(
+  rule: UnknownTable,
+  workspace: string,
+  remoteUrl: string | null,
+  platform: NodeJS.Platform,
+): boolean {
   const matchPath = optionalString(rule["match_path"]);
   if (matchPath) {
-    const patterns = pathVariants(expandUser(matchPath));
-    const workspaces = pathVariants(workspace);
+    const patterns = scopePathVariants(expandUser(matchPath), platform);
+    const workspaces = scopePathVariants(workspace, platform);
     if (
       workspaces.some((value) =>
         patterns.some((pattern) => minimatch(value, pattern, {dot: true, nocase: false, nonegate: true})),
@@ -192,6 +207,7 @@ function tomlString(value: unknown): string {
 export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
   const git = options.git ?? createDefaultGitInspector();
   const paths = options.paths;
+  const platform = options.platform ?? process.platform;
 
   function workspaceRoot(workspace = "."): string {
     const start = canonicalPath(workspace);
@@ -220,7 +236,7 @@ export function createScopeManager(options: ScopeManagerOptions): ScopeManager {
       const remoteUrl = git.remoteUrl(root);
       for (const candidate of rules) {
         const rule = asTable(candidate);
-        if (rule && matchesRule(rule, root, remoteUrl)) {
+        if (rule && matchesRule(rule, root, remoteUrl, platform)) {
           return normalizeEntry(rule, "global-rule", root, paths.config);
         }
       }
