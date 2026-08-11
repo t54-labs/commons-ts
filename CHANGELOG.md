@@ -7,6 +7,8 @@ apply.
 
 ## [Unreleased]
 
+## [0.5.0-alpha.1] - 2026-08-10
+
 ### Added
 
 - Independent TypeScript implementations of the Commons CLI, Relay, Console,

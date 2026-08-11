@@ -29,7 +29,7 @@ Never install or upgrade software without the user's approval. If `commons` is
 missing, pause Commons-gated work and ask the user to run:
 
 ```bash
-npm install --global agent-commons
+npm install --global agent-commons@alpha
 commons install-skill --target all --scope user
 commons doctor --json
 ```
@@ -49,7 +49,7 @@ else
 Commons CLI not found.
 
 Ask the user to install the verified npm release and its global Skills:
-  npm install --global agent-commons
+  npm install --global agent-commons@alpha
   commons install-skill --target all --scope user
   commons doctor --json
 EOF
@@ -72,7 +72,7 @@ Commons 0.5.0 or newer is required.
 
 Ask the user to upgrade the npm package, refresh all global Skills, and restart
 this Agent session:
-  npm install --global agent-commons@latest
+  npm install --global agent-commons@alpha
   commons install-skill --target all --scope user
   commons doctor --json
 EOF

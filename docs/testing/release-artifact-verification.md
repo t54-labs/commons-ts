@@ -67,6 +67,13 @@ public release step. See the official npm documentation for
 [provenance](https://docs.npmjs.com/generating-provenance-statements/) and
 [trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
+The explicitly approved first publication of `agent-commons@0.5.0-alpha.1`
+keeps the repository private and therefore has no npm provenance. Its
+source-to-registry binding is the retained candidate manifest, checksums, and
+required byte-for-byte registry download comparison. The publication command
+overrides provenance only for that exact alpha; `publishConfig.provenance`
+remains enabled as the ordinary-release guard.
+
 ## Extracted image interface
 
 The same checker accepts `--image-root` and `--image-policy` together. The

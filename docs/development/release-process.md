@@ -25,9 +25,11 @@ Use prerelease identifiers in this order as confidence increases:
 - `beta.N` for feature-complete adopter testing; and
 - `rc.N` for a frozen release shape with only release-blocking fixes allowed.
 
-The package version, signed tag, Changelog entry, documentation pins, tarball,
-container labels, checksums, SBOM, and provenance must identify the same
-release.
+For ordinary releases, the package version, signed tag, Changelog entry,
+documentation pins, tarball, container labels, checksums, SBOM, and provenance
+must identify the same release. The approved private first alpha has no release
+tag, container release, GitHub Release, or provenance; its Changelog, package,
+retained tarball, checksums, and SBOM must still identify `0.5.0-alpha.1`.
 
 ## Roles
 
@@ -97,7 +99,13 @@ published release tag. A correction receives a new version.
 
 ## Publication
 
-The npm release must use Trusted Publishing from the approved public
+The explicitly approved first publication of `agent-commons@0.5.0-alpha.1` is
+the sole exception to the ordinary path: the repository remains private and
+the exact retained tarball is published locally with `--tag alpha` and
+`--provenance=false`, as defined in the supply-chain controls. It does not
+authorize another version, `latest`, a stable tag, or a GitHub Release.
+
+Every ordinary npm release must use Trusted Publishing from the approved public
 repository workflow with short-lived OIDC credentials and npm provenance. Do
 not use a maintainer's long-lived npm token for an ordinary release. The
 workflow and registry attestation must bind the package digest, repository,
@@ -125,11 +133,12 @@ containment, and new evidence in the Changelog and release notes.
 
 Retain, without secrets:
 
-- approvals and signed tag verification;
+- approvals and signed tag verification when a release tag exists;
 - source commit, tree, and lockfile digest;
 - npm tarball name, size, and SHA-256;
 - image digests and SBOM digests;
-- provenance and registry verification;
+- provenance verification when generated, or the recorded approved absence of
+  provenance for the private first alpha, plus registry verification;
 - exact commands, platforms, results, and skips;
 - clean-room adopter evidence; and
 - rollback exercise results.
