@@ -1,0 +1,139 @@
+:root {
+  color: #082f31;
+  background: #b8dddd;
+  font-family: "Avenir Next", Avenir, "Helvetica Neue", Arial, sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --ink: #082f31;
+  --ink-soft: #476466;
+  --teal: #0c6161;
+  --teal-dark: #063d3e;
+  --aqua: #6fb9b8;
+  --aqua-soft: #e9f4f3;
+  --yellow: #ffc91c;
+  --yellow-soft: #fff3b8;
+  --coral: #ff786b;
+  --coral-soft: #ffe1dc;
+  --pink: #ed69b7;
+  --paper: #f7fbfa;
+  --white: #ffffff;
+  --line: #dce9e7;
+  --line-strong: #c8dcda;
+  --muted: #789091;
+  --shadow: 0 26px 70px rgba(24, 92, 92, 0.18);
+}
+
+* {
+  box-sizing: border-box;
+  letter-spacing: 0;
+}
+
+html {
+  min-width: 320px;
+  background: #b8dddd;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100dvh;
+  background: #b8dddd;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  letter-spacing: 0;
+}
+
+button,
+select {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid rgba(255, 201, 28, 0.58);
+  outline-offset: 2px;
+}
+
+button:active {
+  transform: translateY(1px);
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.brand-mark__disc {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  overflow: hidden;
+  border: 1px solid rgba(8, 47, 49, 0.12);
+  border-radius: 50%;
+  background: var(--white);
+}
+
+.brand-mark__disc::after {
+  position: absolute;
+  inset: 0 0 0 50%;
+  background: var(--ink);
+  content: "";
+}
+
+.brand-mark--compact .brand-mark__disc {
+  width: 30px;
+  height: 30px;
+  flex-basis: 30px;
+}
+
+.loading-screen {
+  display: grid;
+  min-height: 100dvh;
+  place-content: center;
+  gap: 22px;
+}
+
+.loading-line {
+  width: 124px;
+  height: 3px;
+  overflow: hidden;
+  background: rgba(8, 47, 49, 0.16);
+  border-radius: 2px;
+}
+
+.loading-line::after {
+  display: block;
+  width: 44%;
+  height: 100%;
+  background: var(--teal);
+  animation: loading-slide 1.1s ease-in-out infinite alternate;
+  content: "";
+}
+
+@keyframes loading-slide {
+  to { transform: translateX(128%); }
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}

@@ -1,0 +1,123 @@
+/* Activity calendar heat indicators */
+
+.activity-calendar button { height: 52px; row-gap: 1px; }
+
+.calendar-heat {
+  display: block;
+  width: 16px;
+  height: 5px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.calendar-heat--1 { background: #b5dcd4; }
+.calendar-heat--2 { background: var(--aqua); }
+.calendar-heat--3 { background: #2f8f85; }
+.calendar-heat--4 { background: var(--teal); }
+
+.activity-calendar .selected .calendar-heat { background: rgba(255, 255, 255, 0.35); }
+.activity-calendar .selected .calendar-heat--1 { background: #cdeae5; }
+.activity-calendar .selected .calendar-heat--2,
+.activity-calendar .selected .calendar-heat--3,
+.activity-calendar .selected .calendar-heat--4 { background: var(--yellow); }
+
+/* Clickable calendar days and day summary */
+
+.activity-calendar button { padding: 0; background: transparent; border: 1px solid transparent; }
+.activity-calendar button:disabled { cursor: default; }
+.activity-calendar button:hover:not(:disabled):not(.selected) { background: var(--aqua-soft); border-color: var(--aqua); }
+.activity-calendar .viewing { border-color: var(--teal); background: var(--aqua-soft); }
+.activity-calendar .selected.viewing { border-color: var(--yellow); background: linear-gradient(145deg, #075253, #0b6c69); }
+
+.day-summary__close {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  color: var(--teal);
+  background: var(--aqua-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.day-summary__close:hover { border-color: var(--aqua); }
+
+.day-summary { display: grid; gap: 16px; }
+
+.day-summary__window {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  font-size: 8.5px;
+}
+
+.day-summary__window button {
+  min-height: 28px;
+  padding: 0 9px;
+  color: var(--teal);
+  background: var(--aqua-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  font-size: 8.5px;
+  font-weight: 750;
+}
+
+.day-summary__window button:hover:not(:disabled) { border-color: var(--aqua); }
+.day-summary__window button:disabled { opacity: 0.55; cursor: wait; }
+
+.day-summary__group { display: grid; gap: 6px; }
+
+.day-summary__group-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 750;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.day-summary__group-heading small {
+  padding: 2px 7px;
+  color: var(--teal);
+  background: var(--aqua-soft);
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 750;
+}
+
+.day-summary__event {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 13px;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 11px;
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.day-summary__event:hover { border-color: var(--aqua); }
+.day-summary__event > svg { color: var(--teal); }
+
+.day-summary__event--task { border-left-color: #35b79f; }
+.day-summary__event--message { border-left-color: #7fb3e8; }
+.day-summary__event--warning { border-left-color: var(--yellow); }
+.day-summary__event--danger { border-left-color: var(--coral); }
+.day-summary__event--agent { border-left-color: var(--pink); }
+
+.day-summary__body { display: grid; gap: 2px; min-width: 0; }
+.day-summary__body strong { color: var(--ink); font-size: 10px; }
+.day-summary__body span { color: var(--ink-soft); font-size: 9.5px; }
+.day-summary__body small { color: var(--muted); font-size: 8px; }

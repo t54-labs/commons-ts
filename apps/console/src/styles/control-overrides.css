@@ -1,0 +1,25 @@
+/* Sharper control language */
+.console-shell,
+.login-shell { border-radius: 4px; }
+
+.nav-button,
+.icon-button,
+.search-field,
+.token-field,
+.primary-button,
+.error-banner,
+.error-banner button,
+.live-state,
+.activity-calendar button,
+.status-badge { border-radius: 2px; }
+
+.nav-button--active { background: linear-gradient(135deg, #043839, #0b6664); }
+.search-field { background: linear-gradient(135deg, #ffffff, #fbfefe); }
+.live-state { background: linear-gradient(135deg, #fff0ec, #ffd3cb); }
+.live-state--on { background: linear-gradient(135deg, #e5f8f3, #cceee5); }
+.activity-calendar .selected { background: linear-gradient(145deg, #075253, #0b6c69); }
+.status-badge { background: linear-gradient(135deg, #edf8f6, #d8efeb); }
+.status-badge--warning { background: linear-gradient(135deg, #fff8cf, #ffe98c); }
+.status-badge--danger { background: linear-gradient(135deg, #fff0ec, #ffd2ca); }
+.status-badge--success { background: linear-gradient(135deg, #e3f8f2, #cbeee5); }
+.status-badge--muted { background: linear-gradient(135deg, #f1f5f4, #e2e9e8); }
