@@ -111,6 +111,41 @@ processDescribe("Python and TypeScript parser failure contracts", () => {
     );
   });
 
+  it("matches root option-terminator command selection", () => {
+    for (const {argv, expectedMessage} of [
+      {argv: ["--"], expectedMessage: "the following arguments are required: cmd"},
+      {argv: ["--", "version"], expectedMessage: ""},
+      {
+        argv: ["--", "does-not-exist"],
+        expectedMessage: "argument cmd: invalid choice: 'does-not-exist'",
+      },
+    ]) {
+      const python = invoke("python", argv);
+      const typescript = invoke("typescript", argv);
+
+      expect({
+        exitCode: typescript.exitCode,
+        parserMessage: parserMessage(typescript.stderr),
+        wroteState: typescript.wroteState,
+      }).toEqual({
+        exitCode: python.exitCode,
+        parserMessage: parserMessage(python.stderr),
+        wroteState: python.wroteState,
+      });
+      if (expectedMessage === "") {
+        expect(parserMessage(typescript.stderr)).toBe("");
+        for (const result of [python, typescript]) {
+          const payload = JSON.parse(result.stdout) as {version?: unknown};
+          expect(Object.keys(payload)).toEqual(["version"]);
+          expect(typeof payload.version).toBe("string");
+        }
+      } else {
+        expect(parserMessage(typescript.stderr)).toContain(expectedMessage);
+        expect(typescript.stdout).toBe(python.stdout);
+      }
+    }
+  });
+
   it("rejects a safe unknown option before state initialization for every frozen leaf", () => {
     const mismatches: Array<Record<string, unknown>> = [];
     for (const row of commandManifest.rows) {

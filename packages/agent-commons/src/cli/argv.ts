@@ -10,6 +10,10 @@ export interface OptionDefinition {
   flag?: boolean;
 }
 
+export type TopLevelCommandSelection =
+  | {kind: "help"}
+  | {kind: "command"; command: string; rest: readonly string[]};
+
 export class CliUsageError extends Error {
   readonly usage: string;
 
@@ -37,6 +41,50 @@ export function normalizeArgv(raw: readonly string[]): NormalizedArgv {
     argv.push(item);
   }
   return {argv, jsonRequested};
+}
+
+function isUnknownTopLevelOption(value: string): boolean {
+  return value.startsWith("-") && !/^-(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value);
+}
+
+export function selectTopLevelCommand(
+  argv: readonly string[],
+  choices: readonly string[],
+  destination: string,
+  usage: string,
+): TopLevelCommandSelection {
+  const unknownOptions: string[] = [];
+  let optionsEnabled = true;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (token === undefined) continue;
+    if (optionsEnabled && token === "--") {
+      optionsEnabled = false;
+      continue;
+    }
+    if (optionsEnabled && (token === "-h" || token === "--help")) {
+      return {kind: "help"};
+    }
+    if (optionsEnabled && isUnknownTopLevelOption(token)) {
+      unknownOptions.push(token);
+      continue;
+    }
+
+    if (!choices.includes(token)) {
+      const renderedChoices = choices.map((choice) => `'${choice}'`).join(", ");
+      throw new CliUsageError(
+        `argument ${destination}: invalid choice: '${token}' (choose from ${renderedChoices})`,
+        usage,
+      );
+    }
+    if (unknownOptions.length > 0) {
+      throw new CliUsageError(`unrecognized arguments: ${unknownOptions.join(" ")}`, usage);
+    }
+    return {kind: "command", command: token, rest: argv.slice(index + 1)};
+  }
+
+  throw new CliUsageError(`the following arguments are required: ${destination}`, usage);
 }
 
 export function parseIntegerOption(

@@ -20,9 +20,14 @@ import {createLocalCoordinator} from "../local/index.js";
 import type {LocalCoordinator} from "../local/index.js";
 import {resolveRuntimeIdentity} from "../runtime/index.js";
 import {openLocalStore} from "../storage/index.js";
-import {CliUsageError, normalizeArgv, parseOptions} from "./argv.js";
+import {
+  CliUsageError,
+  normalizeArgv,
+  parseOptions,
+  selectTopLevelCommand,
+} from "./argv.js";
 import {helpForArgv, normalizeManifestArgv} from "./help.js";
-import {isTopLevelCommand, topLevelCommands, topLevelUsage} from "./manifest.js";
+import {topLevelCommands, topLevelUsage} from "./manifest.js";
 import {humanize, serializeJson} from "./output.js";
 import {executeLocalArtifactCommand} from "./local-artifact-command.js";
 import {executeLocalAuditCommand} from "./local-audit-command.js";
@@ -416,39 +421,11 @@ async function execute(
   signal?: AbortSignal,
   readStdin?: () => Promise<string>,
 ): Promise<CommandResult> {
-  const command = argv[0];
-  if (!command) {
-    throw new CliUsageError("the following arguments are required: cmd", topLevelUsage());
-  }
-  if (command === "-h" || command === "--help") {
+  const selected = selectTopLevelCommand(argv, topLevelCommands, "cmd", topLevelUsage());
+  if (selected.kind === "help") {
     return {value: topLevelUsage(), exitCode: 0};
   }
-  if (!isTopLevelCommand(command)) {
-    const argparseUnknownOption = (value: string): boolean =>
-      value !== "--"
-      && value.startsWith("-")
-      && !/^-(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value);
-    let selected = command;
-    if (argparseUnknownOption(command)) {
-      const commandIndex = argv.findIndex((value) => !argparseUnknownOption(value));
-      if (commandIndex < 0) {
-        throw new CliUsageError("the following arguments are required: cmd", topLevelUsage());
-      }
-      selected = argv[commandIndex] ?? command;
-      if (isTopLevelCommand(selected)) {
-        throw new CliUsageError(
-          `unrecognized arguments: ${argv.slice(0, commandIndex).join(" ")}`,
-          topLevelUsage(),
-        );
-      }
-    }
-    const choices = topLevelCommands.map((choice) => `'${choice}'`).join(", ");
-    throw new CliUsageError(
-      `argument cmd: invalid choice: '${selected}' (choose from ${choices})`,
-      topLevelUsage(),
-    );
-  }
-  const rest = argv.slice(1);
+  const {command, rest} = selected;
   if (command === "version") {
     parseOptions(rest, [], commandUsage(["version"]));
     return {value: {version: dependencies.version}, exitCode: 0};
