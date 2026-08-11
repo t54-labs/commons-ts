@@ -40,6 +40,8 @@ Run the smallest command that proves the affected boundary:
 | Build every workspace | `npm run build` |
 | Type-check every workspace | `npm run typecheck` |
 | Run ordinary source checks | `npm run check` |
+| Check runtime dependency cycles and architecture boundaries | `npm run check:architecture` |
+| Enforce the reviewed file/function maintainability ratchet | `npm run check:maintainability` |
 | Test the CLI, Relay, storage, daemon, and runtime package | `npm run test:core` |
 | Run frozen-Python interoperability and exact-package gates | `npm run test:compatibility` |
 | Build the Console | `npm run build:console` |

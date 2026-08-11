@@ -33,7 +33,9 @@ export interface EntrypointFinding {
 export const canonicalRootScripts = {
   build: "npm run build --workspaces --if-present",
   "build:console": "npm run build --workspace @agent-commons/console",
-  check: "npm run typecheck && npm run test",
+  check: "npm run typecheck && npm run check:architecture && npm run check:maintainability && npm run test",
+  "check:architecture": "npm run check:architecture --workspace @agent-commons/repository-tools",
+  "check:maintainability": "npm run check:maintainability --workspace @agent-commons/repository-tools",
   "check:docs": "npm run check:docs --workspace @agent-commons/repository-tools",
   "check:entrypoints": "npm run check:entrypoints --workspace @agent-commons/repository-tools",
   "check:parity": "npm run check:parity --workspace @agent-commons/repository-tools",

@@ -1,0 +1,652 @@
+{
+  "schema_version": 1,
+  "thresholds": {
+    "production_file_lines": 600,
+    "production_function_complexity": 25,
+    "production_function_lines": 200,
+    "test_file_lines": 800,
+    "test_function_complexity": 25,
+    "test_function_lines": 400
+  },
+  "exceptions": {
+    "apps/console/scripts/village/geometry.ts": {
+      "functions": {
+        "function-declaration:validateAtlasLevel": {
+          "complexity": 40
+        }
+      }
+    },
+    "apps/console/scripts/village/image.ts": {
+      "functions": {
+        "function-declaration:drawPillowPolygonMask": {
+          "complexity": 37
+        }
+      }
+    },
+    "apps/console/src/AgentVillage.tsx": {
+      "lines": 1288,
+      "functions": {
+        "function-declaration:AgentVillage": {
+          "function_lines": 271,
+          "complexity": 26
+        }
+      }
+    },
+    "deploy/self-hosting/prepare-context.mjs": {
+      "lines": 1126,
+      "functions": {
+        "function-declaration:candidate": {
+          "complexity": 30
+        },
+        "function-declaration:main": {
+          "function_lines": 237
+        },
+        "function-declaration:relayInstallFiles": {
+          "complexity": 34
+        }
+      }
+    },
+    "examples/multi-agent-demo/src/demo-cli.ts": {
+      "functions": {
+        "function-declaration:main": {
+          "complexity": 30
+        }
+      }
+    },
+    "examples/multi-agent-demo/test/relay-matrix.test.ts": {
+      "lines": 803
+    },
+    "packages/agent-commons/scripts/verify-skill-tarball.mjs": {
+      "lines": 1528
+    },
+    "packages/agent-commons/src/cli/guarded-command.ts": {
+      "functions": {
+        "function-declaration:executeGuardedCommand": {
+          "complexity": 32
+        }
+      }
+    },
+    "packages/agent-commons/src/cli/help.ts": {
+      "functions": {
+        "function-declaration:normalizeLeafArguments": {
+          "complexity": 30
+        }
+      }
+    },
+    "packages/agent-commons/src/cli/remote-subscription-command.ts": {
+      "functions": {
+        "function-declaration:executeRemoteSubscriptionCommand": {
+          "function_lines": 254,
+          "complexity": 27
+        }
+      }
+    },
+    "packages/agent-commons/src/cli/run.ts": {
+      "lines": 621,
+      "functions": {
+        "function-declaration:execute": {
+          "complexity": 45
+        }
+      }
+    },
+    "packages/agent-commons/src/cli/runtime-command.ts": {
+      "functions": {
+        "function-declaration:executeNativeHook": {
+          "complexity": 26
+        },
+        "function-declaration:executeRuntimeCommand": {
+          "complexity": 30
+        }
+      }
+    },
+    "packages/agent-commons/src/client/event-subscriber.ts": {
+      "functions": {
+        "function-declaration:runEventSubscriber": {
+          "complexity": 39
+        }
+      }
+    },
+    "packages/agent-commons/src/client/remote-reconciliation.ts": {
+      "functions": {
+        "function-declaration:collectInbox": {
+          "complexity": 28
+        }
+      }
+    },
+    "packages/agent-commons/src/client/sse.ts": {
+      "functions": {
+        "function-declaration:parseRelayEventStream": {
+          "complexity": 34
+        }
+      }
+    },
+    "packages/agent-commons/src/config/event-cursor-store.ts": {
+      "lines": 633,
+      "functions": {
+        "function-declaration:createEventCursorStore": {
+          "function_lines": 250
+        },
+        "function-declaration:createEventCursorStore/function-declaration:save": {
+          "complexity": 29
+        }
+      }
+    },
+    "packages/agent-commons/src/config/filesystem.ts": {
+      "functions": {
+        "function-declaration:readBoundedTextFile": {
+          "complexity": 61
+        }
+      }
+    },
+    "packages/agent-commons/src/contracts/console-artifacts.ts": {
+      "functions": {
+        "function-declaration:consoleOpenApiDocument": {
+          "function_lines": 251
+        }
+      }
+    },
+    "packages/agent-commons/src/daemon/control.ts": {
+      "lines": 941,
+      "functions": {
+        "function-declaration:daemonSubscriptions": {
+          "complexity": 36
+        },
+        "function-declaration:openDaemonLogForAppend": {
+          "complexity": 36
+        },
+        "function-declaration:startDaemonBackground": {
+          "complexity": 36
+        },
+        "function-declaration:stopDaemon": {
+          "complexity": 27
+        }
+      }
+    },
+    "packages/agent-commons/src/daemon/runtime-wake-supervisor.ts": {
+      "functions": {
+        "function-declaration:startRuntimeWakeSupervisor": {
+          "function_lines": 324
+        },
+        "function-declaration:startRuntimeWakeSupervisor/function-declaration:synchronize": {
+          "complexity": 32
+        }
+      }
+    },
+    "packages/agent-commons/src/daemon/server.ts": {
+      "functions": {
+        "function-declaration:startCommonsDaemonServer": {
+          "function_lines": 235
+        },
+        "function-declaration:startCommonsDaemonServer/callback:createServer%3A%20arguments%5B0%5D": {
+          "complexity": 32
+        }
+      }
+    },
+    "packages/agent-commons/src/daemon/subscription-supervisor.ts": {
+      "functions": {
+        "function-declaration:startRemoteSubscriptionSupervisor": {
+          "function_lines": 258
+        }
+      }
+    },
+    "packages/agent-commons/src/diagnostics/doctor.ts": {
+      "lines": 1840,
+      "functions": {
+        "function-declaration:daemonReport": {
+          "complexity": 28
+        },
+        "function-declaration:renderDoctorReport": {
+          "complexity": 33
+        },
+        "function-declaration:runtimeAdapters": {
+          "function_lines": 227,
+          "complexity": 76
+        }
+      }
+    },
+    "packages/agent-commons/src/local/coordinator.ts": {
+      "lines": 764,
+      "functions": {
+        "function-declaration:createLocalCoordinator": {
+          "function_lines": 495
+        }
+      }
+    },
+    "packages/agent-commons/src/relay/operational-observability.ts": {
+      "functions": {
+        "function-declaration:createRelayOperationalObserver": {
+          "function_lines": 259
+        }
+      }
+    },
+    "packages/agent-commons/src/relay/server.ts": {
+      "lines": 1105,
+      "functions": {
+        "function-declaration:createRelayServer": {
+          "function_lines": 738
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/lifecycle.ts": {
+      "functions": {
+        "function-declaration:createRuntimeLifecycleService/anonymous-object:argument/property-function:transition": {
+          "complexity": 33
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/preflight.ts": {
+      "functions": {
+        "function-declaration:createRuntimePreflightService": {
+          "function_lines": 270
+        },
+        "function-declaration:createRuntimePreflightService/anonymous-object:argument/property-function:preflight": {
+          "function_lines": 264,
+          "complexity": 48
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/resource-mapping.ts": {
+      "lines": 861
+    },
+    "packages/agent-commons/src/runtime-adapters/runtime-owned-file.ts": {
+      "lines": 898,
+      "functions": {
+        "function-declaration:readOwnedTextFile": {
+          "complexity": 28
+        },
+        "function-declaration:recoverRuntimeFileTransaction": {
+          "complexity": 29
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/state-store.ts": {
+      "lines": 1221,
+      "functions": {
+        "function-declaration:openRuntimeHookStateStore": {
+          "function_lines": 907
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/wake-runner.ts": {
+      "lines": 804,
+      "functions": {
+        "function-declaration:deliverPendingRuntimeWake": {
+          "function_lines": 285,
+          "complexity": 63
+        }
+      }
+    },
+    "packages/agent-commons/src/runtime-adapters/wake-worker-protocol.ts": {
+      "functions": {
+        "function-declaration:isRuntimeWakeWorkerOutput": {
+          "complexity": 36
+        }
+      }
+    },
+    "packages/agent-commons/src/self-test/runtime-smoke.ts": {
+      "lines": 607,
+      "functions": {
+        "function-declaration:readRuntimeManifest": {
+          "complexity": 27
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/local-messages.ts": {
+      "functions": {
+        "function-declaration:createLocalMessageOperations": {
+          "function_lines": 338
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/local-resources.ts": {
+      "lines": 680,
+      "functions": {
+        "function-declaration:createLocalResourceOperations": {
+          "function_lines": 480
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/local-store.ts": {
+      "lines": 630,
+      "functions": {
+        "function-declaration:openLocalStore": {
+          "function_lines": 339
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/relay-console.ts": {
+      "lines": 1350,
+      "functions": {
+        "function-declaration:createRelayConsoleOperations": {
+          "function_lines": 1046
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/relay-leases.ts": {
+      "functions": {
+        "function-declaration:createRelayLeaseOperations": {
+          "function_lines": 408
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/relay-messages.ts": {
+      "functions": {
+        "function-declaration:createRelayMessageOperations": {
+          "function_lines": 333
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/relay-store.ts": {
+      "lines": 1711,
+      "functions": {
+        "function-declaration:advanceAuditEventChain": {
+          "complexity": 38
+        },
+        "function-declaration:openRelayStore": {
+          "function_lines": 728
+        },
+        "function-declaration:openRelayStore/callback:database.transaction%3A%20arguments%5B0%5D": {
+          "function_lines": 204,
+          "complexity": 46
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/relay-tasks.ts": {
+      "functions": {
+        "function-declaration:createRelayTaskOperations": {
+          "function_lines": 328
+        },
+        "function-declaration:createRelayTaskOperations/callback:database.transaction%3A%20arguments%5B0%5D/duplicate:2": {
+          "complexity": 28
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/remote-subscription-store.ts": {
+      "lines": 635,
+      "functions": {
+        "function-declaration:openRemoteSubscriptionStore": {
+          "function_lines": 344
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/runtime-wake-store.ts": {
+      "lines": 2348,
+      "functions": {
+        "function-declaration:openRuntimeWakeStore": {
+          "function_lines": 1637
+        },
+        "function-declaration:openRuntimeWakeStore/callback:database.transaction%3A%20arguments%5B0%5D/duplicate:2": {
+          "function_lines": 217
+        },
+        "function-declaration:openRuntimeWakeStore/callback:database.transaction%3A%20arguments%5B0%5D/duplicate:3": {
+          "complexity": 33
+        }
+      }
+    },
+    "packages/agent-commons/src/storage/sqlite-backup.ts": {
+      "lines": 686
+    },
+    "packages/agent-commons/src/testing/adopter-workflow-runner.ts": {
+      "lines": 653,
+      "functions": {
+        "function-declaration:verifyRemoteCollaboration": {
+          "function_lines": 282
+        }
+      }
+    },
+    "packages/agent-commons/src/testing/authenticated-codex-host-runner.ts": {
+      "lines": 839
+    },
+    "packages/agent-commons/src/testing/authenticated-host-support.ts": {
+      "functions": {
+        "function-declaration:copyPrivateExecutable": {
+          "complexity": 29
+        }
+      }
+    },
+    "packages/agent-commons/src/testing/evidence-identity.ts": {
+      "functions": {
+        "function-declaration:verifyReleaseCandidate": {
+          "complexity": 26
+        }
+      }
+    },
+    "packages/agent-commons/src/testing/performance-benchmark-runner.ts": {
+      "lines": 1277
+    },
+    "packages/agent-commons/src/testing/runtime-recovery-process.ts": {
+      "lines": 1208,
+      "functions": {
+        "function-declaration:runRuntimeRecoveryProcessMatrix": {
+          "function_lines": 478,
+          "complexity": 26
+        }
+      }
+    },
+    "packages/agent-commons/src/testing/soak-runner.ts": {
+      "lines": 1047,
+      "functions": {
+        "function-declaration:main": {
+          "function_lines": 273,
+          "complexity": 26
+        }
+      }
+    },
+    "packages/agent-commons/test/cli-runtime-claude.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Claude%20Code%20runtime%20CLI": {
+          "function_lines": 578
+        }
+      }
+    },
+    "packages/agent-commons/test/cli-runtime-codex.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Codex%20runtime%20CLI": {
+          "function_lines": 466
+        }
+      }
+    },
+    "packages/agent-commons/test/cli-test-command.test.ts": {
+      "functions": {
+        "callback:describe%3A%20built-in%20Commons%20test%20commands": {
+          "function_lines": 487
+        }
+      }
+    },
+    "packages/agent-commons/test/daemon-process.test.ts": {
+      "lines": 817,
+      "functions": {
+        "callback:describe%3A%20commonsd%20real%20process%20lifecycle": {
+          "function_lines": 654
+        }
+      }
+    },
+    "packages/agent-commons/test/daemon-subscription-process.test.ts": {
+      "lines": 1035,
+      "functions": {
+        "callback:describe%3A%20supervised%20daemon%20remote%20subscription": {
+          "function_lines": 679
+        }
+      }
+    },
+    "packages/agent-commons/test/doctor.test.ts": {
+      "lines": 965,
+      "functions": {
+        "callback:describe%3A%20Commons%20doctor": {
+          "function_lines": 889
+        }
+      }
+    },
+    "packages/agent-commons/test/event-subscriber.test.ts": {
+      "functions": {
+        "callback:describe%3A%20durable%20reconnecting%20event%20subscriber": {
+          "function_lines": 432
+        }
+      }
+    },
+    "packages/agent-commons/test/guarded-command-process.test.ts": {
+      "lines": 956,
+      "functions": {
+        "callback:describe%3A%20guarded%20command%20process%20contract": {
+          "function_lines": 784
+        }
+      }
+    },
+    "packages/agent-commons/test/guarded-remote-process.test.ts": {
+      "lines": 1096,
+      "functions": {
+        "callback:describe%3A%20Relay-backed%20guarded%20process%20execution": {
+          "function_lines": 776
+        }
+      }
+    },
+    "packages/agent-commons/test/local-process-matrix.test.ts": {
+      "lines": 3067,
+      "functions": {
+        "callback:matrixDescribe%3A%20Python%200.4%20and%20TypeScript%20local%20process%20interoperability": {
+          "function_lines": 1304
+        },
+        "callback:matrixDescribe%3A%20Python%200.4%20and%20TypeScript%20local%20process%20interoperability/callback:it%3A%20alternates%20writers%20against%20one%20SQLite%20database%20and%20filesystem%20Board": {
+          "function_lines": 513
+        }
+      }
+    },
+    "packages/agent-commons/test/local-store.test.ts": {
+      "functions": {
+        "callback:describe%3A%20local%20SQLite%20store": {
+          "function_lines": 533
+        }
+      }
+    },
+    "packages/agent-commons/test/relay-agent.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Relay%20Agent%20identity%20and%20presence": {
+          "function_lines": 407
+        }
+      }
+    },
+    "packages/agent-commons/test/relay-console-store.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Relay%20Console%20SQLite%20read%20model": {
+          "function_lines": 461
+        }
+      }
+    },
+    "packages/agent-commons/test/relay-identity-matrix.test.ts": {
+      "lines": 1400,
+      "functions": {
+        "callback:matrixDescribe%3A%20Python%200.4%20and%20TypeScript%20coordination%20interoperability": {
+          "function_lines": 547
+        },
+        "function-declaration:successfulRemoteCommandContract": {
+          "function_lines": 546
+        }
+      }
+    },
+    "packages/agent-commons/test/relay-lease.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Relay%20leases": {
+          "function_lines": 503
+        }
+      }
+    },
+    "packages/agent-commons/test/relay-store.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Relay%20SQLite%20store%20migrations": {
+          "function_lines": 497
+        }
+      }
+    },
+    "packages/agent-commons/test/remote-client.test.ts": {
+      "functions": {
+        "callback:describe%3A%20Relay%20HTTP%20client": {
+          "function_lines": 687
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-hook-state-store.test.ts": {
+      "lines": 803,
+      "functions": {
+        "callback:describe%3A%20runtime-hook%20state%20store": {
+          "function_lines": 755
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-preflight.test.ts": {
+      "lines": 1006,
+      "functions": {
+        "callback:describe%3A%20shared%20runtime%20preflight": {
+          "function_lines": 922
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-side-effect-guard.test.ts": {
+      "functions": {
+        "callback:describe%3A%20shared%20runtime%20side-effect%20guard": {
+          "function_lines": 442
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-wake-runner.test.ts": {
+      "functions": {
+        "callback:describe%3A%20runtime%20wake%20runner": {
+          "function_lines": 493
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-wake-store.test.ts": {
+      "lines": 1046,
+      "functions": {
+        "callback:describe%3A%20runtime%20wake%20store": {
+          "function_lines": 994
+        }
+      }
+    },
+    "packages/agent-commons/test/runtime-wake-supervisor.test.ts": {
+      "functions": {
+        "callback:describe%3A%20runtime%20wake%20supervisor": {
+          "function_lines": 498
+        }
+      }
+    },
+    "tools/repository/src/check-public-tree.ts": {
+      "lines": 733
+    },
+    "tools/repository/src/check-release.ts": {
+      "lines": 855,
+      "functions": {
+        "function-declaration:inspectNpmTarball": {
+          "complexity": 34
+        },
+        "function-declaration:validateReleaseSource": {
+          "complexity": 47
+        },
+        "function-declaration:verifyProvenanceStatement": {
+          "complexity": 27
+        }
+      }
+    },
+    "tools/repository/src/check-test-parity.ts": {
+      "functions": {
+        "function-declaration:checkPythonTestParity": {
+          "complexity": 39
+        }
+      }
+    },
+    "tools/repository/src/create-release-sbom.ts": {
+      "functions": {
+        "function-declaration:createReleaseSbom": {
+          "complexity": 26
+        }
+      }
+    },
+    "tools/repository/test/self-hosting-artifacts.test.ts": {
+      "lines": 1043,
+      "functions": {
+        "callback:describe%3A%20self-hosting%20artifacts": {
+          "function_lines": 673
+        }
+      }
+    }
+  }
+}
