@@ -123,7 +123,7 @@ export function createRelayTransport(options: CreateRelayClientOptions): RelayTr
   const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
   const fetch = options.fetch ?? undiciFetch;
   const sleep = options.sleep ?? delay;
-  const userAgent = options.userAgent ?? "Commons/0.5.0-alpha.2";
+  const userAgent = options.userAgent ?? "Commons/0.5.0-alpha.3";
 
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new RemoteClientError("relay timeout must be a positive integer", {

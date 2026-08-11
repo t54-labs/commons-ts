@@ -269,7 +269,7 @@ function inferRepository(workspace: string): string | null {
 
 export function createLocalCoordinator(options: CreateLocalCoordinatorOptions): LocalCoordinator {
   const system = options.system ?? defaultSystem;
-  const version = options.version ?? "0.5.0-alpha.2";
+  const version = options.version ?? "0.5.0-alpha.3";
 
   function requireBoard(): FilesystemBoard {
     if (!options.board) {

@@ -24,15 +24,17 @@ ambient interpreter.
 `source-baseline.json` identifies the exact source tree and the complete Python
 surface that must be replaced before the zero-Python gate can close.
 
-`reports/typescript-0.5.0-alpha.1.json` is retained compatibility evidence for
-the immutable alpha.1 package. `reports/typescript-0.5.0-alpha.2.json` is the
-current M10 compatibility decision for the independent TypeScript product. It
-links every accepted extension or safety correction to its ADR, migration
-note, and version decision. `npm run check:compatibility-report` selects the
-report matching `packages/agent-commons/package.json`, then verifies that
-report, the frozen oracle digest, and the closed migration ledger. These
-reports are interoperability evidence; they are not a T54 production migration
-or a Python retirement plan.
+`reports/typescript-0.5.0-alpha.1.json` and
+`reports/typescript-0.5.0-alpha.2.json` are retained compatibility evidence for
+the immutable alpha.1 and alpha.2 packages.
+`reports/typescript-0.5.0-alpha.3.json` is the current M10 compatibility
+decision for the independent TypeScript product. It links every accepted
+extension or safety correction to its ADR, migration note, and version
+decision. `npm run check:compatibility-report` selects the report matching
+`packages/agent-commons/package.json`, then verifies that report, the frozen
+oracle digest, and the closed migration ledger. These reports are
+interoperability evidence; they are not a T54 production migration or a Python
+retirement plan.
 
 `fixtures/console/python-0.4.json` captures all 14 authenticated responses used
 by the frozen Python Console fixture. Human owner, handle prefix, and host

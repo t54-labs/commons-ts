@@ -46,7 +46,7 @@ system.
 mkdir -p /tmp/commons-team-install
 cd /tmp/commons-team-install
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.2.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.3.tgz"
 command -v commons
 commons version --json
 commons install-skill --target all --scope user --json

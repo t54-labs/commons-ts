@@ -27,11 +27,11 @@ Use prerelease identifiers in this order as confidence increases:
 
 For ordinary releases, the package version, signed tag, Changelog entry,
 documentation pins, tarball, container labels, checksums, SBOM, and provenance
-must identify the same release. The completed private alpha.1 and separately
-approved private alpha.2 publication have no release tag, container release,
-GitHub Release, or provenance. Their Changelog entries, package versions,
-retained tarballs, checksums, and SBOMs must each identify their exact immutable
-version.
+must identify the same release. The completed private alpha.1 and alpha.2
+publications, and the separately approved private alpha.3 publication, have no
+release tag, container release, GitHub Release, or provenance. Their Changelog
+entries, package versions, retained tarballs, checksums, and SBOMs must each
+identify their exact immutable version.
 
 ## Roles
 
@@ -101,12 +101,14 @@ published release tag. A correction receives a new version.
 
 ## Publication
 
-The first publication of `agent-commons@0.5.0-alpha.1` is complete. The exact
-retained `agent-commons@0.5.0-alpha.2` tarball is separately authorized for
-local publication from the private repository with `--tag alpha` and
+The `agent-commons@0.5.0-alpha.1` and `agent-commons@0.5.0-alpha.2`
+publications are complete and immutable. The exact retained
+`agent-commons@0.5.0-alpha.3` tarball is separately authorized for local
+publication from the private repository with `--tag alpha` and
 `--provenance=false`, as defined in the supply-chain controls. npm `latest`
-must remain `0.5.0-alpha.1`. This authorization does not cover any later
-version, another dist-tag, a Git tag, GitHub Release, or container release.
+must remain `0.5.0-alpha.1`; only the `alpha` dist-tag may move from alpha.2 to
+alpha.3. This authorization does not cover any later version, another dist-tag,
+a Git tag, GitHub Release, or container release.
 
 Every ordinary npm release must use Trusted Publishing from the approved public
 repository workflow with short-lived OIDC credentials and npm provenance. Do
@@ -141,7 +143,7 @@ Retain, without secrets:
 - npm tarball name, size, and SHA-256;
 - image digests and SBOM digests;
 - provenance verification when generated, or the recorded approved absence of
-  provenance for the exact private alpha.1 and alpha.2 exceptions, plus
+  provenance for the exact private alpha.1, alpha.2, and alpha.3 exceptions, plus
   registry verification;
 - exact commands, platforms, results, and skips;
 - clean-room adopter evidence; and

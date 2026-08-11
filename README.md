@@ -15,13 +15,13 @@ line.
 
 ## Status
 
-Commons TypeScript is in prerelease at `0.5.0-alpha.2`. The core implementation
+Commons TypeScript is in prerelease at `0.5.0-alpha.3`. The core implementation
 and local M0-M12.8 acceptance gates are complete, including exact-package
 macOS/Linux validation and standalone self-hosting recovery. The npm package is
 published only as a prerelease: `latest` intentionally remains
-`0.5.0-alpha.1`, and alpha.2 has a separate private-repository publication
-approval. A GA tag remains pending. Do not treat either dist-tag as a
-general-availability release.
+`0.5.0-alpha.1`, alpha.2 is immutable history, and alpha.3 has a separate
+private-repository publication approval. A GA tag remains pending. Do not
+treat either dist-tag as a general-availability release.
 
 During prerelease, install only an exact retained npm tarball whose checksum
 and release-candidate manifest you have verified. Publication of a source
@@ -87,7 +87,7 @@ sleeps, a daemon restarts, or a connection disappears.
 
 A release owner supplies one retained candidate directory containing at least:
 
-- `agent-commons-0.5.0-alpha.2.tgz`
+- `agent-commons-0.5.0-alpha.3.tgz`
 - `SHA256SUMS`
 - `RELEASE-CANDIDATE.json`
 
@@ -95,7 +95,7 @@ From a neutral directory outside a source checkout:
 
 ```bash
 shasum -a 256 --check SHA256SUMS
-npm install --global "$PWD/agent-commons-0.5.0-alpha.2.tgz"
+npm install --global "$PWD/agent-commons-0.5.0-alpha.3.tgz"
 command -v commons
 commons version --json
 commons doctor --json
@@ -213,6 +213,7 @@ permissions or replace Commons policy. See
 
 - [Contributing](CONTRIBUTING.md)
 - [Development commands](docs/development/commands.md)
+- [Project structure and code placement](docs/development/project-structure.md)
 - [Testing guide](docs/development/testing.md)
 - [Module ownership](docs/development/module-ownership.md)
 - [ADR process](docs/development/adr-process.md)

@@ -67,8 +67,9 @@ public release step. See the official npm documentation for
 [provenance](https://docs.npmjs.com/generating-provenance-statements/) and
 [trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
-The published `agent-commons@0.5.0-alpha.1` and separately approved
-`agent-commons@0.5.0-alpha.2` private-repository exceptions have no npm
+The published `agent-commons@0.5.0-alpha.1` and
+`agent-commons@0.5.0-alpha.2`, plus the separately approved
+`agent-commons@0.5.0-alpha.3`, are private-repository exceptions with no npm
 provenance. For each version, source-to-registry binding is the retained
 candidate manifest, checksums, and required byte-for-byte registry download
 comparison. The command-line override applies only to those exact versions;
