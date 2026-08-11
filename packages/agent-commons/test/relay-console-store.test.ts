@@ -34,6 +34,98 @@ afterEach(() => {
 });
 
 describe("Relay Console SQLite read model", () => {
+  it("keeps overview and village Projects in stable case-insensitive ID order", () => {
+    const root = makeTemporaryDirectory();
+    const paths = createCommonsPaths({COMMONS_HOME: join(root, "home")});
+    const store = openRelayStore({
+      paths,
+      now: () => new Date("2026-08-10T04:00:00Z"),
+      nowSeconds: () => new Date("2026-08-10T04:00:00Z").getTime() / 1_000,
+      requireUserPrefix: false,
+    });
+    const database = new Database(paths.relayDatabase);
+    const insertProject = database.prepare(
+      `INSERT INTO projects(project_id, display_name, created_at, updated_at, last_activity_at)
+       VALUES(?, ?, ?, ?, ?)`,
+    );
+    insertProject.run(
+      "zeta",
+      "Zeta",
+      "2026-08-10T01:00:00Z",
+      "2026-08-10T03:00:00Z",
+      "2026-08-10T03:00:00Z",
+    );
+    insertProject.run(
+      "alpha",
+      "alpha",
+      "2026-08-10T01:00:00Z",
+      "2026-08-10T02:00:00Z",
+      "2026-08-10T02:00:00Z",
+    );
+    insertProject.run(
+      "Alpha",
+      "Alpha",
+      "2026-08-10T01:00:00Z",
+      "2026-08-10T01:00:00Z",
+      "2026-08-10T01:00:00Z",
+    );
+    const insertAgent = database.prepare(
+      `INSERT INTO agents(
+         project_id, agent_id, handle, runtime, status, registered_at, heartbeat_at
+       ) VALUES(?, ?, ?, 'codex', 'online', ?, ?)`,
+    );
+    for (const [projectId, count] of [["zeta", 3], ["alpha", 2], ["Alpha", 1]] as const) {
+      for (let index = 0; index < count; index += 1) {
+        insertAgent.run(
+          projectId,
+          `${projectId}-agent-${String(index)}`,
+          `${projectId}-agent-${String(index)}`,
+          "2026-08-10T03:59:00Z",
+          "2026-08-10T03:59:00Z",
+        );
+      }
+    }
+
+    const workspace = {id: "fixture", name: "Fixture Team", relay: "commons-relay"};
+    const expectedOrder = store
+      .consoleOverview(workspace)
+      .projects.map((project) => project.project_id);
+    expect(expectedOrder.map((projectId) => projectId.toLowerCase())).toEqual([
+      "alpha",
+      "alpha",
+      "zeta",
+    ]);
+    expect(
+      store.consoleVillage(workspace).projects.map((entry) => entry.project.project_id),
+    ).toEqual(expectedOrder);
+
+    database
+      .prepare(
+        `UPDATE projects SET last_activity_at = CASE project_id
+           WHEN 'Alpha' THEN '2026-08-10T04:03:00Z'
+           WHEN 'alpha' THEN '2026-08-10T04:02:00Z'
+           ELSE '2026-08-10T04:01:00Z'
+         END`,
+      )
+      .run();
+    insertAgent.run(
+      "Alpha",
+      "Alpha-agent-extra",
+      "Alpha-agent-extra",
+      "2026-08-10T03:59:00Z",
+      "2026-08-10T03:59:00Z",
+    );
+
+    expect(
+      store.consoleOverview(workspace).projects.map((project) => project.project_id),
+    ).toEqual(expectedOrder);
+    expect(
+      store.consoleVillage(workspace).projects.map((entry) => entry.project.project_id),
+    ).toEqual(expectedOrder);
+    database.close();
+    store.close();
+  });
+
   it("builds authenticated Console views, cursors, directory attribution, and global activity", () => {
     const root = makeTemporaryDirectory();
     const current = new Date("2026-08-08T12:00:00Z");

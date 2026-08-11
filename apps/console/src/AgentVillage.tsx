@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import type { Agent, Message, ProjectSummary, VillageProject, VillageSnapshot } from "./types";
 import { footPointIsBlocked, VILLAGE_LEVEL, type MapPoint } from "./villageLevel";
 import { navigationDiagnostics, planRandomPath, stationExitDiagnostics, type RandomPathState } from "./villageNavigation";
+import { rankProjects } from "./villageProjectOrder";
 import { groundedSpriteY, SHADOW_CENTER_Y, SHADOW_HEIGHT, SHADOW_WIDTH } from "./villageSpriteGeometry";
 
 const PROJECTS_PER_DISTRICT = 6;
@@ -208,14 +209,6 @@ function latestMessagesBySender(messages: Message[]): Map<string, Message> {
     if (Number.isFinite(created) && created >= cutoff) result.set(message.sender_agent_id, message);
   });
   return result;
-}
-
-function rankProjects(projects: VillageProject[]): VillageProject[] {
-  return [...projects].sort((left, right) => (
-    right.project.active_agent_count - left.project.active_agent_count
-    || right.project.last_activity_at.localeCompare(left.project.last_activity_at)
-    || left.project.project_id.localeCompare(right.project.project_id)
-  ));
 }
 
 function countBlockedAgentSlots(): number {
