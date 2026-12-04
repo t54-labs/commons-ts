@@ -65,6 +65,8 @@
   },
   "overrides": {
     "cross-spawn": "7.1.0",
-    "ws": "8.23.0"
+    "@remotion/renderer": {
+      "ws": "8.23.0"
+    }
   }
 }

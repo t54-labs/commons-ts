@@ -613,7 +613,7 @@
       "lines": 733
     },
     "tools/repository/src/check-release.ts": {
-      "lines": 855,
+      "lines": 812,
       "functions": {
         "function-declaration:inspectNpmTarball": {
           "complexity": 34
