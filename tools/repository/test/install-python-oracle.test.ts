@@ -8,7 +8,7 @@ import {
 } from "node:fs";
 import {tmpdir} from "node:os";
 import {dirname, join} from "node:path";
-import {create as createTar} from "tar";
+import {createSync as createTar} from "tar";
 import {afterEach, describe, expect, it} from "vitest";
 import {sha256File} from "../src/check-release.ts";
 import {
@@ -92,7 +92,6 @@ function fixture(): PythonOracleInstallOptions & {githubEnvironment: string} {
       file: archive,
       gzip: true,
       portable: true,
-      sync: true,
     },
     ["commons-python-oracle"],
   );
@@ -161,7 +160,6 @@ describe("TypeScript frozen Python oracle bootstrap", () => {
         file: options.archive,
         gzip: true,
         portable: true,
-        sync: true,
       },
       ["commons-python-oracle"],
     );

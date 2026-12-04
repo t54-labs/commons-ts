@@ -16,8 +16,7 @@ import {
 import {basename, isAbsolute, relative, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
-import {Parser} from "tar";
-import type {ReadEntry} from "tar";
+import {entries as archiveEntries} from "tar";
 import {defaultRepositoryRoot, git, repositoryPath, sha256} from "./repository.ts";
 
 const canonicalRepository = "https://github.com/t54-labs/commons-ts";
@@ -402,80 +401,38 @@ async function readTarball(path: string, limits: ArtifactInspectionLimits): Prom
   const failures: ReleaseFailure[] = [];
   let unpackedBytes = 0;
   let entryCount = 0;
-  let parser: Parser;
-  parser = new Parser({
-    file: path,
-    strict: true,
-    onReadEntry: (entry: ReadEntry): void => {
-      entryCount += 1;
-      if (entryCount > limits.maximumEntries) {
-        entry.resume();
-        parser.abort(new ArchiveLimitError("archive entry limit exceeded"));
-        return;
-      }
-      const archivePath = entry.path;
-      const regularFile = entry.type === "File" || entry.type === "OldFile";
-      if (regularFile) unpackedBytes += entry.size;
-      if (unpackedBytes > limits.maximumArchiveBytes) {
-        entry.resume();
-        parser.abort(new ArchiveLimitError("archive unpacked size limit exceeded"));
-        return;
-      }
-      const collectContent =
-        regularFile &&
-        entry.size <= limits.maximumFileBytes &&
-        unpackedBytes <= limits.maximumArchiveBytes;
-      const chunks: Buffer[] = [];
-      let collectedBytes = 0;
-      entry.on("data", (chunk: Buffer) => {
-        collectedBytes += chunk.length;
-        if (collectContent && collectedBytes <= limits.maximumFileBytes) chunks.push(chunk);
-      });
-      entry.on("error", (error: unknown) => {
-        parser.abort(error instanceof Error ? error : new Error("archive entry stream failed"));
-      });
-      entry.on("end", () => {
-        if (!safeArchivePath(archivePath)) {
-          addFailure(failures, "archive_path_unsafe", `sha256:${sha256(archivePath)}`);
-          return;
-        }
-        if (entry.type === "Directory") return;
-        if (entry.type !== "File" && entry.type !== "OldFile") {
-          addFailure(failures, "archive_entry_type", archivePath);
-          return;
-        }
-        if (entries.has(archivePath)) addFailure(failures, "archive_duplicate_path", archivePath);
-        const content = Buffer.concat(chunks);
-        if (!collectContent || content.length !== entry.size) {
-          addFailure(failures, "artifact_file_too_large", archivePath);
-        } else {
-          entries.set(archivePath, {content, mode: entry.mode ?? 0, path: archivePath});
-        }
-      });
-      entry.resume();
-    },
-  });
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    const input = createReadStream(path);
-    let settled = false;
-    const fail = (error: Error): void => {
-      if (settled) return;
-      settled = true;
-      input.destroy();
-      rejectPromise(error);
-    };
-    parser.once("error", fail);
-    parser.once("end", () => {
-      if (settled) return;
-      settled = true;
-      resolvePromise();
-    });
-    input.once("error", (error) => {
-      parser.abort(error);
-      fail(error);
-    });
-    input.pipe(parser as unknown as NodeJS.WritableStream);
-  });
+  for await (const entry of archiveEntries(createReadStream(path), {file: path, strict: true})) {
+    entryCount += 1;
+    if (entryCount > limits.maximumEntries) {
+      throw new ArchiveLimitError("archive entry limit exceeded");
+    }
+    const archivePath = entry.path;
+    const regularFile = entry.type === "File" || entry.type === "OldFile";
+    if (regularFile) unpackedBytes += entry.size;
+    if (unpackedBytes > limits.maximumArchiveBytes) {
+      throw new ArchiveLimitError("archive unpacked size limit exceeded");
+    }
+    if (!safeArchivePath(archivePath)) {
+      addFailure(failures, "archive_path_unsafe", `sha256:${sha256(archivePath)}`);
+      continue;
+    }
+    if (entry.type === "Directory") continue;
+    if (!regularFile) {
+      addFailure(failures, "archive_entry_type", archivePath);
+      continue;
+    }
+    if (entries.has(archivePath)) addFailure(failures, "archive_duplicate_path", archivePath);
+    if (entry.size > limits.maximumFileBytes) {
+      addFailure(failures, "artifact_file_too_large", archivePath);
+      continue;
+    }
+    const content = Buffer.from(await entry.bytes());
+    if (content.length !== entry.size) {
+      addFailure(failures, "artifact_file_too_large", archivePath);
+    } else {
+      entries.set(archivePath, {content, mode: entry.mode ?? 0, path: archivePath});
+    }
+  }
   return {entries, failures, unpackedBytes};
 }
 

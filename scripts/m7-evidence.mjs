@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import {basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep} from "node:path";
 import {tmpdir} from "node:os";
-import {extract as extractTar} from "tar";
+import {extractSync as extractTar} from "tar";
 
 export const m12EnvironmentNames = [
   "COMMONS_M7_CANDIDATE_ATTESTATION",
@@ -326,7 +326,6 @@ export function installCandidateRuntime({
       file: candidate.path,
       preservePaths: false,
       strict: true,
-      sync: true,
     });
   } catch (error) {
     rmSync(root, {force: true, recursive: true});

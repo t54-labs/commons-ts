@@ -29,7 +29,7 @@
     "@types/node": "24.13.3",
     "mdast-util-from-markdown": "2.0.3",
     "sigstore": "4.1.1",
-    "tar": "7.5.22",
+    "tar": "8.0.2",
     "typescript": "7.0.2",
     "vitest": "4.1.10"
   }

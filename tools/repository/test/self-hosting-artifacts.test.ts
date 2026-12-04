@@ -19,7 +19,7 @@ import {
 import {tmpdir} from "node:os";
 import {basename, dirname, join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
-import {c as createTar} from "tar";
+import {createSync as createTar} from "tar";
 import {afterEach, describe, expect, it} from "vitest";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
@@ -180,7 +180,7 @@ function candidateTarball(root: string): Buffer {
   mkdirSync(packageRoot, {recursive: true});
   writeFileSync(join(packageRoot, "package.json"), `${JSON.stringify(packageManifest, null, 2)}\n`);
   createTar(
-    {cwd: archiveRoot, file: tarball, gzip: true, noMtime: true, portable: true, sync: true},
+    {cwd: archiveRoot, file: tarball, gzip: true, noMtime: true, portable: true},
     ["package/package.json"],
   );
   return readFileSync(tarball);
