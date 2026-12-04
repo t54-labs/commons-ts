@@ -18,7 +18,8 @@
     "lucide-react": "1.26.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "remotion": "4.0.499"
+    "remotion": "4.0.499",
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@remotion/cli": "4.0.499",

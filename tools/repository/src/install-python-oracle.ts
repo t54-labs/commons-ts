@@ -15,7 +15,7 @@ import {
 import {basename, dirname, join, relative, resolve, sep} from "node:path";
 import {fileURLToPath} from "node:url";
 import {parseArgs} from "node:util";
-import {extract as extractTar} from "tar";
+import {extractSync as extractTar} from "tar";
 import {defaultRepositoryRoot, repositoryPath} from "./repository.ts";
 import {sha256File} from "./check-release.ts";
 
@@ -191,7 +191,6 @@ function extractOracleSource(archive: string, target: string): string {
     noMtime: true,
     preservePaths: false,
     strict: true,
-    sync: true,
   });
   const source = join(sourceContainer, "commons-python-oracle");
   if (!existsSync(join(source, "pyproject.toml"))) {
